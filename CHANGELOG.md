@@ -59,6 +59,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   said holes are found missing, but an MP3's frames carry no times, and
   ffmpeg reads an Ogg file no further than a long hole, so a song made
   from such an Ogg file ends at the hole.
+- **`set` and `remove` find a song by any spelling of its key**: a
+  `manual:` key written by hand with a doubled `/` or in decomposed
+  Unicode synced, but `set` said the song was no longer listed, `remove`
+  said it removed the song and left the list as it was, and `remove
+  --purge` moved the file to the trash while the song stayed listed.
+  `remove` no longer trashes a file whose song is still listed.
+- **A `tags` that is no table is refused by its song**: `tags =
+  "genre=Folk"` was read as no tags without a word, and `set` on that
+  song said nothing changed and set nothing.
+- **A comment of yours above the song list's header stays, once**: the
+  next write put a second 50-line header above it, which stayed. A
+  comment in place of the header's last line was taken for the header
+  and deleted. A list that holds the header twice is written with one.
+- **Your comments in a song survive `sync`, `set`, `remove`, `restore`
+  and `add`**: a comment on a `[song.tags]` line or after an inline
+  `tags = { ... }` went at the first write; `set` dropped the comments
+  around the tag it set and moved it last; `remove` dropped those on
+  the `[[song]]` line and above `sources`; and a source joined, dropped,
+  renamed or put back rewrote `sources` on one line, without the
+  comments in it or after it.
+- **`Manual:<path>` names a file of yours, as `manual:<path>` does**: it
+  was read as a source fetched from a site named `manual`, and the next
+  `sync` renamed it `manual:<path> → manual:<path>`, which then read as
+  the file.
 
 ## [0.11.2] - 2026-11-27
 
