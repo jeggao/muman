@@ -1576,15 +1576,7 @@ fn checked(doc: &DocumentMut, overrides: &[Override]) -> Result<Settings> {
     {
         bail!("`edition` must be a whole number of {FIRST} or more");
     }
-    for (name, program) in [
-        ("ffmpeg", &settings.tools.ffmpeg),
-        ("ffprobe", &settings.tools.ffprobe),
-        ("yt-dlp", &settings.tools.yt_dlp),
-    ] {
-        if program.command.first().is_none_or(|p| p.trim().is_empty()) {
-            bail!("[tools.{name}] command names no program");
-        }
-    }
+    programs(&settings)?;
     let prefer = &settings.lyrics.prefer;
     if let Some((_, p)) = prefer
         .iter()
@@ -1636,11 +1628,30 @@ fn checked(doc: &DocumentMut, overrides: &[Override]) -> Result<Settings> {
     settings.cover.pick.check()?;
     settings.cover.check()?;
     settings.lyrics.check()?;
+    Ok(settings)
+}
+
+/// Refuse what would leave a program unnamed, or that yt-dlp or aria2c
+/// would refuse or never stop on.
+fn programs(settings: &Settings) -> Result<()> {
+    for (name, program) in [
+        ("ffmpeg", &settings.tools.ffmpeg),
+        ("ffprobe", &settings.tools.ffprobe),
+        ("yt-dlp", &settings.tools.yt_dlp),
+        ("aria2c", &settings.tools.aria2c),
+    ] {
+        if program.command.first().is_none_or(|p| p.trim().is_empty()) {
+            bail!("[tools.{name}] command names no program");
+        }
+    }
+    if settings.ytdlp.concurrent_fragments == 0 {
+        bail!("[ytdlp] concurrent_fragments must be 1 or more, as yt-dlp refuses 0");
+    }
     // aria2c counts its stop in whole seconds, and 0 as never stopping.
     if settings.torrent.stall < std::time::Duration::from_secs(1) {
         bail!("[torrent] stall must be at least 1 s; under it, a fetch would wait for ever");
     }
-    Ok(settings)
+    Ok(())
 }
 
 /// `error`, which names a line of `text`, the settings alone, named by
@@ -2031,6 +2042,28 @@ mod tests {
             );
         }
         assert!(settings("[torrent]\nstall = \"1 s\"\n").is_ok());
+    }
+
+    #[test]
+    fn a_setting_yt_dlp_or_aria2c_would_refuse_is_refused() {
+        for (text, said) in [
+            (
+                "[ytdlp]\nconcurrent_fragments = 0\n",
+                "[ytdlp] concurrent_fragments must be 1 or more",
+            ),
+            (
+                "[tools.aria2c]\ncommand = []\n",
+                "[tools.aria2c] command names no program",
+            ),
+            (
+                "[tools.aria2c]\ncommand = [\" \"]\n",
+                "[tools.aria2c] command names no program",
+            ),
+        ] {
+            let e = format!("{:#}", settings(text).unwrap_err());
+            assert!(e.contains(said), "{e}");
+        }
+        assert!(settings("[ytdlp]\nconcurrent_fragments = 1\n").is_ok());
     }
 
     #[test]

@@ -236,6 +236,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A frequency too large says what is wrong**: `[audio.pick.bandwidth]
   step = 1e12` was refused with `1000000000000 Hz` alone; it says the
   number is not a frequency, as a whole number does.
+- **Settings yt-dlp or aria2c cannot run with are refused**: `[ytdlp]
+  concurrent_fragments = 0`, which yt-dlp refuses, and an empty
+  `[tools.aria2c] command` passed every check; a fetch then failed, and
+  `info` said the command `names , which is no program found`. Both
+  stop with exit code 2, as an empty command for ffmpeg does.
 
 ## [0.11.2] - 2026-11-27
 
