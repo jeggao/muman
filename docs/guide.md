@@ -138,7 +138,7 @@ tags.genre = ""
 | `audio`, `cover`, `lyrics` | A pin: that part from that source, whatever the measures say. `lyrics = false` takes none |
 | `lyrics_offset` | Moves the lyrics later by this time, on top of the offset measured; a negative time moves them earlier |
 | `lookups` | `false` asks no provider anything for the song; `lookups.<provider> = false` asks that one nothing ([lookups](library.md#lookups)) |
-| `tags.<name>` | A tag set over what the sources offer; an empty value sets nothing |
+| `tags.<name>` | A tag set over what the sources offer; an empty value sets nothing. A `tags` that is no table is refused |
 | `held."<key>"` | What a source held when the song was built, written by muman ([a source that changes](#a-source-that-changes)) |
 | `[[album]]` | A YouTube Music album added whole: its key as `source`, as `youtube.com:playlist/<id>`, how many songs it holds as `tracks`, and `tags.<name>` over what its tracks offer |
 | `[torrents."<hash>"]` | A torrent whose files songs list: its `name`, `trackers` and `v2` hash, from which it is fetched again ([torrents](#torrents)) |
