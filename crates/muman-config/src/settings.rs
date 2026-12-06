@@ -1789,6 +1789,17 @@ mod tests {
     }
 
     #[test]
+    fn a_site_that_contradicts_itself_is_said_at_its_own_table() {
+        let text = "version = 1\n[sites.\"a.example\"]\nextractors = { a = \"\" }\n\n\
+                    [sites.\"b.example\"]\nkinds = [{ prefix = \"\" }, { prefix = \"\" }]\n";
+        let e = format!("{:#}", settings(text).unwrap_err());
+        assert!(
+            e.contains("line 5, `[sites.\"b.example\"]`: [sites.\"b.example\"] lists the prefix"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn a_date_where_a_table_goes_is_refused_at_its_line() {
         for (text, said) in [
             (

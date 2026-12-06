@@ -220,6 +220,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   TOML date read as a table of one odd entry, so a sync went on, and
   the trust prompt showed `extractor_args."$__toml_private_datetime"`.
   It stops with exit code 2 and names the line, as a number there does.
+- **A `[sites]` table that contradicts itself is named at its own
+  line**: a prefix listed twice, a `fetch` without `{id}` or a bad
+  extractor or alias was reported at the line of the first `[sites]`
+  table in the file, whichever table was at fault.
 
 ## [0.11.2] - 2026-11-27
 

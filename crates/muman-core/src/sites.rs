@@ -49,6 +49,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde::Deserialize;
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
 
 use crate::source::{SourceKey, domain_of};
 
@@ -97,8 +98,7 @@ struct Site {
 }
 
 /// Every site the song list describes, by domain.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(try_from = "BTreeMap<String, Written>")]
+#[derive(Debug, Clone)]
 pub struct Sites {
     written: BTreeMap<String, Written>,
     sites: BTreeMap<String, Site>,
@@ -123,56 +123,10 @@ impl TryFrom<BTreeMap<String, Written>> for Sites {
 
 impl Sites {
     fn build(written: BTreeMap<String, Written>) -> Result<Self> {
-        let mut sites = BTreeMap::new();
-        for (domain, w) in &written {
-            if domain_of(domain).as_deref() != Some(domain.as_str()) {
-                bail!("[sites] `{domain}` is no domain, lower-cased and without `www.`");
-            }
-            let mut kinds = Vec::new();
-            for k in &w.kinds {
-                if kinds.iter().any(|seen: &Kind| seen.prefix == k.prefix) {
-                    bail!("[sites.\"{domain}\"] lists the prefix {:?} twice", k.prefix);
-                }
-                if k.fetch.as_deref().is_some_and(|f| !f.contains("{id}")) {
-                    bail!("[sites.\"{domain}\"] a `fetch` address must hold {{id}}");
-                }
-                let id =
-                    k.id.as_deref()
-                        .map(Regex::new)
-                        .transpose()
-                        .with_context(|| format!("[sites.\"{domain}\"] `id`"))?;
-                kinds.push(Kind {
-                    prefix: k.prefix.clone(),
-                    id,
-                    fetch: k.fetch.clone(),
-                });
-            }
-            for (extractor, prefix) in &w.extractors {
-                if *extractor != extractor.to_ascii_lowercase() {
-                    bail!("[sites.\"{domain}\"] extractor `{extractor}` must be lower-case");
-                }
-                if !kinds.is_empty() && !kinds.iter().any(|k| k.prefix == *prefix) {
-                    bail!(
-                        "[sites.\"{domain}\"] extractor `{extractor}` takes a prefix no kind has"
-                    );
-                }
-            }
-            for alias in &w.aliases {
-                if domain_of(alias).as_deref() != Some(alias.as_str()) || alias == domain {
-                    bail!(
-                        "[sites.\"{domain}\"] alias `{alias}` is no other domain, lower-cased and without `www.`"
-                    );
-                }
-            }
-            sites.insert(
-                domain.clone(),
-                Site {
-                    extractors: w.extractors.clone(),
-                    kinds,
-                    aliases: w.aliases.clone(),
-                },
-            );
-        }
+        let sites = written
+            .iter()
+            .map(|(domain, w)| Ok((domain.clone(), site(domain, w)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut named = BTreeMap::new();
         for (domain, site) in &sites {
             for alias in &site.aliases {
@@ -193,6 +147,91 @@ impl Sites {
             }
         }
         Ok(Self { written, sites })
+    }
+}
+
+/// The site `w` writes for `domain`, or what in it contradicts itself.
+fn site(domain: &str, w: &Written) -> Result<Site> {
+    if domain_of(domain).as_deref() != Some(domain) {
+        bail!("[sites] `{domain}` is no domain, lower-cased and without `www.`");
+    }
+    let mut kinds = Vec::new();
+    for k in &w.kinds {
+        if kinds.iter().any(|seen: &Kind| seen.prefix == k.prefix) {
+            bail!("[sites.\"{domain}\"] lists the prefix {:?} twice", k.prefix);
+        }
+        if k.fetch.as_deref().is_some_and(|f| !f.contains("{id}")) {
+            bail!("[sites.\"{domain}\"] a `fetch` address must hold {{id}}");
+        }
+        let id =
+            k.id.as_deref()
+                .map(Regex::new)
+                .transpose()
+                .with_context(|| format!("[sites.\"{domain}\"] `id`"))?;
+        kinds.push(Kind {
+            prefix: k.prefix.clone(),
+            id,
+            fetch: k.fetch.clone(),
+        });
+    }
+    for (extractor, prefix) in &w.extractors {
+        if *extractor != extractor.to_ascii_lowercase() {
+            bail!("[sites.\"{domain}\"] extractor `{extractor}` must be lower-case");
+        }
+        if !kinds.is_empty() && !kinds.iter().any(|k| k.prefix == *prefix) {
+            bail!("[sites.\"{domain}\"] extractor `{extractor}` takes a prefix no kind has");
+        }
+    }
+    for alias in &w.aliases {
+        if domain_of(alias).as_deref() != Some(alias.as_str()) || alias == domain {
+            bail!(
+                "[sites.\"{domain}\"] alias `{alias}` is no other domain, lower-cased and without `www.`"
+            );
+        }
+    }
+    Ok(Site {
+        extractors: w.extractors.clone(),
+        kinds,
+        aliases: w.aliases.clone(),
+    })
+}
+
+impl<'de> Deserialize<'de> for Sites {
+    /// The song list's tables over the built-in ones, each site checked as
+    /// it is read, so an error names the table at fault.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Own;
+        impl<'de> Visitor<'de> for Own {
+            type Value = BTreeMap<String, Written>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut own = BTreeMap::new();
+                while let Some(domain) = map.next_key::<String>()? {
+                    let w = map.next_value_seed(Checked(&domain))?;
+                    own.insert(domain, w);
+                }
+                Ok(own)
+            }
+        }
+        let own = d.deserialize_map(Own)?;
+        Self::try_from(own).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A site's table, read and checked for the domain it is listed under.
+struct Checked<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for Checked<'_> {
+    type Value = Written;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Written, D::Error> {
+        let w = Written::deserialize(d)?;
+        site(self.0, &w).map_err(serde::de::Error::custom)?;
+        Ok(w)
     }
 }
 
