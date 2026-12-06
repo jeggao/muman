@@ -142,6 +142,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   anew were stamped with the time they were made, so each export's zip
   differed. Each takes the time of its song's library file, or of the
   song list.
+- **`add --verbose` names a JSON tag file's value that is no text**: an
+  object, as `"artist": {"name": …}`, or a number in a list of names was
+  dropped unsaid.
 
 ## [0.11.2] - 2026-11-27
 

@@ -26,7 +26,8 @@
 //! Vorbis name Picard writes it as. What beets keeps of its own, as the
 //! file's path, bitrate and length, is no tag of the song and sets none;
 //! any other field, which no Vorbis name stands for, is reported as
-//! skipped rather than dropped unsaid.
+//! skipped rather than dropped unsaid, as is a field's value that is no
+//! text, number or `true`, as an object, which beets never writes.
 //!
 //! A name is given at most `MOST_VALUES` values, and a song or an
 //! album at most `MOST_NAMES` names, the rest reported as skipped; a
@@ -562,6 +563,11 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
             .collect(),
         _ => Vec::new(),
     };
+    let unreadable = |v: &Value| {
+        v.is_object()
+            || v.as_array()
+                .is_some_and(|a| a.iter().any(|v| !v.is_string()))
+    };
     let listed = |name: &str| map.get(name).map(text).is_some_and(|v| !v.is_empty());
     for (name, key) in BEETS {
         if CREDITS
@@ -570,7 +576,11 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
         {
             continue;
         }
-        for value in map.get(name).map(text).unwrap_or_default() {
+        let value = map.get(name);
+        if value.is_some_and(unreadable) {
+            sheet.skip(format!("{name:?}, a value of which is no text"));
+        }
+        for value in value.map(text).unwrap_or_default() {
             sheet.add(&mut tags, key, &value);
         }
     }
@@ -594,7 +604,8 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
     };
     for (name, value) in map {
         let read = BEETS.iter().any(|(n, _)| n == name) || BEETS_OWN.contains(&name.as_str());
-        if !read && !dated(name) && text(value).iter().any(|v| !v.trim().is_empty()) {
+        let held = text(value).iter().any(|v| !v.trim().is_empty()) || unreadable(value);
+        if !read && !dated(name) && held {
             sheet.skip(format!("{name:?}, which has no Vorbis name muman knows"));
         }
     }
@@ -804,6 +815,24 @@ mod tests {
                 "TRACKNUMBER = \"abc\" is no number: give one as 3, or 3/12",
                 "DISCNUMBER = \"-1\" is below 1: tracks and discs count from 1, as 3 or 3/12",
                 "DISCTOTAL = \"x\" is no count: give one as 12",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_json_value_that_is_no_text_is_skipped_and_said() {
+        let text = r#"{"title": "Copper Moth", "artist": {"name": "Marlo Venn"},
+            "composer": ["Kiri Hoshino", 3], "mood": {"of": "x"}, "label": "", "comp": false}"#;
+        let sheet = read(Path::new("x.json"), text).unwrap();
+        let tags = &sheet.tracks[0].tags;
+        assert_eq!(values(tags, "ARTIST"), [] as [&str; 0]);
+        assert_eq!(values(tags, "COMPOSER"), ["Kiri Hoshino"]);
+        assert_eq!(
+            sheet.skipped,
+            [
+                "\"artist\", a value of which is no text",
+                "\"composer\", a value of which is no text",
+                "\"mood\", which has no Vorbis name muman knows",
             ]
         );
     }
