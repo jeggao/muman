@@ -2797,7 +2797,7 @@ mod tests {
                 store::stamp_text(&d.library.join("A/cover.jpg"))
             )]
         );
-        assert!(back.outputs[Path::new("A/z.opus")].sidecars.is_empty());
+        assert_eq!(back.outputs[Path::new("A/z.opus")].sidecars, vec![]);
     }
 
     #[test]
