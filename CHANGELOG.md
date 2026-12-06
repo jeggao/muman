@@ -308,6 +308,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   made 24-bit, it won on its bits too. Such a copy now counts no wider
   than the lower-rate lossless copy it may have been made from and
   ranks after it.
+- **A print of a short exact loop matches itself**: a half-word found
+  more than 32 times in a print does not vote for an offset, so a print
+  made of a few seconds repeated exactly had nothing to vote and came
+  out different from itself and from its copies. When every half-word
+  two prints share is that common, the rarest now vote.
 
 ## [0.11.2] - 2026-11-27
 

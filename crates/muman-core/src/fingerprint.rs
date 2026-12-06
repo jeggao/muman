@@ -23,6 +23,9 @@
 //! of words that never change is silence or a held note, alike in any
 //! two songs. The offsets tried are those exactly equal half-words vote
 //! for, so a comparison costs the prints' lengths, not their product.
+//! A half-word too common to place anything does not vote, unless all
+//! the prints share are: a loop of a few seconds repeated exactly would
+//! otherwise vote for nothing and differ from itself.
 //!
 //! | Agreeing words, of the shorter print's sounding ones | Span of the longer | Verdict |
 //! |---|---|---|
@@ -94,7 +97,9 @@ const AKIN: f64 = 0.1;
 /// Offsets verified, the most voted for.
 const CANDIDATES: usize = 8;
 /// A half-word found more often than this in one print votes for
-/// nothing: it is too common to place anything.
+/// nothing: it is too common to place anything. When every half-word
+/// the prints share is that common, as in a print of a short exact loop,
+/// the rarest of them vote instead.
 const COMMON: usize = 32;
 
 /// A source's print, kept in the state file as base64 of its words.
@@ -363,16 +368,15 @@ impl<'a> Indexed<'a> {
         } else {
             sounding_b
         };
-        // `a[i]` against `b[i - offset]`, voted for by equal half-words.
-        let mut votes: HashMap<isize, usize> = HashMap::new();
-        for (j, w) in b.iter().enumerate().filter(|(j, _)| keep_b[*j]) {
-            for h in halves(*w) {
-                let Some(is) = self.at.get(&h).filter(|is| is.len() <= COMMON) else {
-                    continue;
-                };
-                for i in is {
-                    *votes.entry(i.cast_signed() - j.cast_signed()).or_default() += 1;
-                }
+        let mut votes = self.votes(b, keep_b, COMMON);
+        if votes.is_empty() {
+            let rarest = (b.iter().zip(keep_b))
+                .filter(|(_, keep)| **keep)
+                .flat_map(|(w, _)| halves(*w))
+                .filter_map(|h| self.at.get(&h).map(Vec::len))
+                .min();
+            if let Some(most) = rarest {
+                votes = self.votes(b, keep_b, most);
             }
         }
         let mut ranked: Vec<(isize, usize)> = votes.into_iter().collect();
@@ -388,6 +392,23 @@ impl<'a> Indexed<'a> {
             share: real(words) / real(shorter),
             coverage: real(overlap) / real(a.len().max(b.len())),
         })
+    }
+
+    /// Votes for `a[i]` against `b[i - offset]`, keyed by offset, one
+    /// for each equal half-word found at most `most` times in this print.
+    fn votes(&self, b: &[u32], keep_b: &[bool], most: usize) -> HashMap<isize, usize> {
+        let mut votes: HashMap<isize, usize> = HashMap::new();
+        for (j, w) in b.iter().enumerate().filter(|(j, _)| keep_b[*j]) {
+            for h in halves(*w) {
+                let Some(is) = self.at.get(&h).filter(|is| is.len() <= most) else {
+                    continue;
+                };
+                for i in is {
+                    *votes.entry(i.cast_signed() - j.cast_signed()).or_default() += 1;
+                }
+            }
+        }
+        votes
     }
 
     /// The words agreeing at `offset`, and the overlap's length.
@@ -555,6 +576,20 @@ mod tests {
         let m = compare(&Print(master), &Print(song)).unwrap();
         assert!((0.15..0.25).contains(&m.share), "{m:?}");
         assert_eq!(m.verdict(), Verdict::Unsure);
+    }
+
+    #[test]
+    fn an_exact_loop_is_the_same_as_itself_and_its_copy() {
+        let bar = words(16, 14);
+        let song: Vec<u32> = bar.iter().copied().cycle().take(16 * 120).collect();
+        let m = compare(&Print(song.clone()), &Print(song.clone())).unwrap();
+        assert_eq!(m.verdict(), Verdict::Same, "{m:?}");
+        let copy = noisy(&song[5..], 2);
+        let m = compare(&Print(copy), &Print(song)).unwrap();
+        assert_eq!(m.verdict(), Verdict::Same, "{m:?}");
+        let other: Vec<u32> = words(16, 15).into_iter().cycle().take(16 * 120).collect();
+        let m = compare(&Print(other), &Print(bar.repeat(120))).unwrap();
+        assert_eq!(m.verdict(), Verdict::Different, "{m:?}");
     }
 
     #[test]
