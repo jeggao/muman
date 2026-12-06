@@ -76,7 +76,7 @@ use crate::lyrics::{self, Kind};
 
 /// What the rules write, raised whenever a rule writes otherwise than
 /// before, so every song with lyrics is written again.
-pub const EDITION: u32 = 5;
+pub const EDITION: u32 = 6;
 
 /// One rule: what it does to the lyrics, knowing the song.
 type Edit = fn(&mut Lyrics, &Context<'_>);
@@ -268,6 +268,7 @@ impl Lyrics {
                 } else if opened.times.is_empty() {
                     Line::Other(line.to_string())
                 } else {
+                    let line = line.trim_start();
                     Line::Timed {
                         stamps: line[..line.len() - rest.len()].to_string(),
                         ms: opened.times,

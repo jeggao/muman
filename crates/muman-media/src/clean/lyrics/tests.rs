@@ -278,7 +278,7 @@ const SAMPLES: [&str; 9] = [
     "[00:08.00]I don't\n[00:09.00]I don't know\n[00:09.50]I don't know what it is\n[00:11.00]to feel\n",
     "[00:01.00]Marlo Venn feat. Ada Quill\n[00:02.00]Voice  Rin Hollow\n[00:03.00]The lamps\n",
     "[00:01.00]灯台の夢\u{3000}雨\u{200b}\n[00:02.00]*GuitarSolo*\n[00:03.00]詞：ほしのきり\n",
-    "[ar:Lantern Hollow]\n[ar:Marlo Venn]\n[00:01.00]Paper comets\n",
+    "[ar:Lantern Hollow]\n[ar:Marlo Venn]\n [00:01.00]Paper comets\n[00:02.00] [00:04.00]Lanterns\n",
     "[00:00.00]These captions are made for desktop players.\n[00:01.00]Why are you\n\
      [00:01.00]drifting there?\n[00:02.00][Quiet buzzing of a lamp]\n[00:03.00]The lamps along the quay\n",
     "Verse 1:\nPaper comets\n{Chorus}\nCHORUS x2\nLantern weather\n\u{a9} 2024 Marlo Venn\n",
@@ -288,8 +288,8 @@ const SAMPLES: [&str; 9] = [
 /// rule's output changes it: raise [`EDITION`], so every song with lyrics
 /// is written again, then record the new digest here.
 const WRITTEN: (u32, &str) = (
-    5,
-    "8916a79645d00a3dedd4f3d95954e48cc82ccee0a2eea6dd05bbb0e53b3054cd",
+    6,
+    "66998b2ad0c0ccdb486a034b0940c9be6ad4c8da7f49aa3351da8e8af49d47f2",
 );
 
 #[test]

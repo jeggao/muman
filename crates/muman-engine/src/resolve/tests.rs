@@ -3297,8 +3297,8 @@ fn every_format() -> Vec<Format> {
 /// Digests of the stored form and the plan key of a plan with every part
 /// in [`every_format`], as the last release kept them.
 const KEPT: (&str, &str) = (
-    "97232ce538816ce7c7c2622ebeb42dc636161ea0772c9d48f78a6311321998ea",
-    "04715b91e7fe915080b17b8c40c13e8d84faf5d478177d122234dacc5305e824",
+    "f78ed67136ee5fcfab36dc91647ecdc3bb616fefd5e8f68101855251d0e2f6ae",
+    "7e957faffcc8a21e2de7853169b6c45c4ab43371c30e2111a1f3936530b03d71",
 );
 
 #[test]

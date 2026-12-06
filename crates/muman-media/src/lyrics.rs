@@ -82,7 +82,7 @@ use crate::info::VideoInfo;
 use crate::probe::Subtitle;
 
 /// How a song's lyrics are read, moved and written; see the module docs.
-pub const WRITING: u32 = 6;
+pub const WRITING: u32 = 7;
 
 /// What a stream or file of lyrics is known to be written in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1470,6 +1470,8 @@ pub(crate) fn rewrite_word_times(
 /// none follows them, as `[00:-3.00]` or `[01:00:00.00]`. Such a line is
 /// damaged: no lyric, no header, and not written on. Every reader of a
 /// line's times reads them here, so none takes a damaged time for text.
+/// A space before a time, as in an indented line or in `[00:10.00]
+/// [00:20.00]`, is read past.
 pub(crate) struct Opened<'a> {
     pub times: Vec<i64>,
     pub rest: &'a str,
@@ -1479,7 +1481,7 @@ pub(crate) struct Opened<'a> {
 pub(crate) fn opened(line: &str) -> Opened<'_> {
     let mut rest = line;
     let mut times = Vec::new();
-    while let Some((ms, after)) = rest.strip_prefix('[').and_then(lrc_time) {
+    while let Some((ms, after)) = rest.trim_start().strip_prefix('[').and_then(lrc_time) {
         times.push(ms);
         rest = after;
     }
@@ -1773,6 +1775,33 @@ mod tests {
             "{cleaned}"
         );
         assert_eq!(timing(lrc).map(|t| t.lines), Some(1));
+    }
+
+    #[test]
+    fn a_time_after_a_space_or_a_tab_reads_as_a_time() {
+        let lrc = "[ti:Lantern Weather]\n [00:01.00]first\n\t[00:05.00]second\n\
+                   [00:09.00] [00:20.00]twice\n";
+        assert_eq!(sung(lrc), "first\nsecond\ntwice\n");
+        assert_eq!(
+            timing(lrc),
+            Some(Timing {
+                lines: 4,
+                first_ms: 1000,
+                last_ms: 20_000
+            })
+        );
+        assert_eq!(
+            shift_lrc(lrc, 0, 0),
+            "[ti:Lantern Weather]\n[00:01.00]first\n[00:05.00]second\n[00:09.00][00:20.00]twice\n"
+        );
+        assert_eq!(until(lrc, 10_000), (lrc.replace(" [00:20.00]", ""), 0));
+        let ctx = crate::clean::lyrics::Context::default();
+        let cleaned = crate::clean::lyrics::clean(lrc, &ctx, &[]);
+        assert_eq!(cleaned.damaged, 0);
+        assert_eq!(
+            cleaned.text,
+            "[ti:Lantern Weather]\n[00:01.00]first\n[00:05.00]second\n[00:09.00] [00:20.00]twice\n"
+        );
     }
 
     #[test]

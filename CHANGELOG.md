@@ -248,6 +248,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **`restrict = "ascii"` leaves nothing outside ASCII in a path**: a
   `:` or `?` the `[library] template` spells itself became its
   full-width lookalike; it becomes `_`, as in a tag value.
+- **A timed lyrics line indented by a space or a tab is read**: such a
+  line, and one with a space between two times, as `[00:10.00]
+  [00:20.00]`, was left out as opening with a time that reads as none,
+  so an `.lrc` indented throughout was added but wrote no lyrics, and
+  `status` called it untimed. Every song's lyrics are written once
+  again.
 
 ## [0.11.2] - 2026-11-27
 
