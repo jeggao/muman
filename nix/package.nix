@@ -11,6 +11,7 @@
   ffmpeg-headless,
   yt-dlp,
   aria2,
+  sqlite,
   withYtDlp ? true,
   withAria2 ? true,
 }:
@@ -41,6 +42,10 @@ rustPlatform.buildRustPackage {
     installShellFiles
     makeBinaryWrapper
   ];
+
+  # nixpkgs' cargo hook sets LIBSQLITE3_SYS_USE_PKG_CONFIG, which takes
+  # precedence over rusqlite's bundled SQLite.
+  buildInputs = [ sqlite ];
 
   # The smoke test generates its audio with the ffmpeg on PATH, the
   # yt-dlp test hands yt-dlp muman's command line, and the torrent test
