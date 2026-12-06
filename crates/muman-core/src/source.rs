@@ -1,9 +1,7 @@
 //! A source's key, as the song list names it: `<domain>:<id>` for what
 //! yt-dlp fetched, `manual:<path>` for a file in the manual folder,
 //! `torrent:<hash>/<path>` for a file of a torrent ([`crate::torrent`]),
-//! and `<provider>:<id>` for a record a lookup keeps. The part before
-//! the `:` reads in any case and is written in lower case, so a key
-//! reads back as the key it was read as.
+//! and `<provider>:<id>` for a record a lookup keeps.
 //!
 //! A fetched source is named by the site it came from and the ID yt-dlp
 //! gives it there, so `archive.org:<id>` reads as the address it is: a
@@ -161,7 +159,7 @@ impl SourceKey {
         let Some((scheme, rest)) = text.split_once(':') else {
             bail!("`{text}` names no source: expected `youtube.com:<id>` or `manual:<path>`");
         };
-        if scheme.eq_ignore_ascii_case(MANUAL) {
+        if scheme == MANUAL {
             if !is_plain_relative(Path::new(rest)) {
                 bail!("`{text}`: a manual source is a path inside the manual folder");
             }
@@ -444,24 +442,6 @@ mod tests {
         assert_eq!(unknown.to_string(), "funkwhale:abc");
         assert!(unknown.is_old(), "renamed by a sync");
         assert!(!SourceKey::parse("lrclib:7").unwrap().is_old());
-    }
-
-    #[test]
-    fn a_key_reads_back_as_it_prints_whatever_the_case_of_its_scheme() {
-        for text in [
-            "Manual:tide",
-            "MANUAL:A/b c.flac",
-            "LrcLib:7",
-            "Torrent:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/a.flac",
-        ] {
-            let key = SourceKey::parse(text).unwrap();
-            assert_eq!(SourceKey::parse(&key.to_string()).unwrap(), key, "{text}");
-        }
-        assert_eq!(
-            SourceKey::parse("Manual:tide").unwrap(),
-            SourceKey::Manual("tide".into())
-        );
-        assert!(SourceKey::parse("Manual:../x.flac").is_err());
     }
 
     #[test]

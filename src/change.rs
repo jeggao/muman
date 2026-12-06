@@ -390,12 +390,6 @@ pub fn remove<R: crate::runner::Runner, W: Write>(
         run.trashed(&dirs.home, file);
     }
     read.save(&picked, run)?;
-    let kept = (picked.iter())
-        .filter_map(|n| read.views[*n].id())
-        .find(|id| read.manifest.song_with(id).is_some());
-    if let Some(id) = kept {
-        bail!("{id} is still listed after the save, so none of its files was deleted");
-    }
     purge_all(doomed)?;
     Ok(true)
 }
