@@ -58,7 +58,7 @@ use crate::source::{SourceKey, domain_of};
 struct Written {
     /// yt-dlp's extractors, lower-cased, each with the prefix its IDs
     /// take in a key.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::units::serde_as::table")]
     extractors: BTreeMap<String, String>,
     #[serde(default)]
     kinds: Vec<WrittenKind>,

@@ -112,6 +112,7 @@ pub struct Ytdlp {
     pub args: Vec<String>,
     /// yt-dlp's `--extractor-args`, by extractor, for a fetch and the
     /// check of what a source offers upstream.
+    #[serde(deserialize_with = "serde_as::table")]
     pub extractor_args: BTreeMap<String, String>,
     /// How long an unfinished download is kept to resume.
     #[serde(deserialize_with = "serde_as::duration")]

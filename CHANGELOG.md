@@ -215,6 +215,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   that was no TOML reopened with the error atop it, and the line the
   error named was its number before those lines were put there, five
   or so too few.
+- **A date where a settings table goes is refused**: `[library]
+  replace`, `[ytdlp] extractor_args` or a site's `extractors` set to a
+  TOML date read as a table of one odd entry, so a sync went on, and
+  the trust prompt showed `extractor_args."$__toml_private_datetime"`.
+  It stops with exit code 2 and names the line, as a number there does.
 
 ## [0.11.2] - 2026-11-27
 

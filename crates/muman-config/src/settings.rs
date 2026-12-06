@@ -158,6 +158,7 @@ pub struct Library {
     pub template: String,
     /// Characters replaced in every tag value before it is put in a
     /// path, merged over the defaults.
+    #[serde(deserialize_with = "serde_as::table")]
     pub replace: BTreeMap<String, String>,
     pub restrict: Restrict,
     /// The longest file name kept, in UTF-8 bytes, which bounds it on
@@ -1785,6 +1786,31 @@ mod tests {
 
     fn settings(text: &str) -> Result<Settings> {
         read(&text.parse().unwrap())
+    }
+
+    #[test]
+    fn a_date_where_a_table_goes_is_refused_at_its_line() {
+        for (text, said) in [
+            (
+                "[library]\nreplace = 1979-05-27\n",
+                "line 3, `replace = 1979-05-27`: date `1979-05-27`, expected a map",
+            ),
+            (
+                "[ytdlp]\nextractor_args = 1979-05-27\n",
+                "line 3, `extractor_args = 1979-05-27`: date `1979-05-27`, expected a map",
+            ),
+            (
+                "[sites.\"tunes.example\"]\nextractors = 1979-05-27T07:32:00Z\n",
+                "line 3, `extractors = 1979-05-27T07:32:00Z`: date `1979-05-27T07:32:00Z`, \
+                 expected a map",
+            ),
+        ] {
+            let e = format!(
+                "{:#}",
+                settings(&format!("version = 1\n{text}")).unwrap_err()
+            );
+            assert!(e.contains(said), "{e}");
+        }
     }
 
     #[test]
