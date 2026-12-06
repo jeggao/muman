@@ -13,9 +13,12 @@
 //! of megabytes, and still well past what a soft cover holds. A release
 //! group whose releases have no front has none; a 404 is nothing found.
 //! A body that is no JPEG, PNG or WebP, as an error page served as found
-//! is, fails the lookup rather than being kept as the cover: a [`Cover`]
-//! is made only from an image. A tag's release ID that is no MBID asks
-//! the archive nothing, and the album is searched for by its names.
+//! is, or one cut short of the end its own segments or chunks promise,
+//! fails the lookup rather than being kept as the cover: a [`Cover`] is
+//! made only from an image. Its pixels are not decoded here, so one whole
+//! in form that does not decode is kept, and is no cover of its songs, as
+//! any picture that does not decode. A tag's release ID that is no MBID
+//! asks the archive nothing, and the album is searched for by its names.
 //! While `[providers.musicbrainz]` is off, MusicBrainz is searched for
 //! nothing, and an album whose tags name no ID finds no cover.
 //!
@@ -51,9 +54,9 @@ pub struct Query {
     pub release: Option<String>,
 }
 
-/// A front cover, by the ID it was found under: bytes a JPEG, PNG or
-/// WebP begins with, made only by [`Cover::of`], so no other answer is
-/// ever kept as a cover.
+/// A front cover, by the ID it was found under: a JPEG, PNG or WebP that
+/// runs whole to its end, made only by [`Cover::of`], so no other answer
+/// is ever kept as a cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cover {
     id: Mbid,
@@ -91,11 +94,84 @@ impl Cover {
 }
 
 /// The extension of an image by its first bytes, if it is a JPEG, PNG
-/// or WebP.
+/// or WebP that runs whole to its end.
 fn image_extension(b: &[u8]) -> Option<&'static str> {
-    crate::picture::sniff(b)
-        .and_then(crate::picture::ImageFormat::of_mimetype)
-        .map(crate::picture::ImageFormat::extension)
+    use crate::picture::ImageFormat;
+
+    let format = crate::picture::sniff(b).and_then(ImageFormat::of_mimetype)?;
+    let whole = match format {
+        ImageFormat::Jpeg => jpeg_whole(b),
+        ImageFormat::Png => png_whole(b),
+        ImageFormat::Webp => webp_whole(b),
+    };
+    whole.then(|| format.extension())
+}
+
+/// Whether a JPEG's segments, each as long as it says, run to a scan
+/// that an end marker follows. Its pixels are not decoded.
+fn jpeg_whole(b: &[u8]) -> bool {
+    let mut at = 2;
+    loop {
+        if b.get(at) != Some(&0xFF) {
+            return false;
+        }
+        while b.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let Some(&marker) = b.get(at) else {
+            return false;
+        };
+        at += 1;
+        match marker {
+            0x01 | 0xD0..=0xD7 => continue,
+            0x00 | 0xD9 => return false,
+            _ => {}
+        }
+        let Some(&[hi, lo]) = b.get(at..at + 2) else {
+            return false;
+        };
+        let length = usize::from(u16::from_be_bytes([hi, lo]));
+        at += length;
+        if length < 2 || at > b.len() {
+            return false;
+        }
+        if marker == 0xDA {
+            return b[at..].windows(2).any(|w| w == [0xFF, 0xD9]);
+        }
+    }
+}
+
+/// Whether a PNG's chunks, each as long as it says, run to its `IEND`.
+fn png_whole(b: &[u8]) -> bool {
+    if !b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut at = 8;
+    while let Some(&[l0, l1, l2, l3, ref kind @ ..]) = b.get(at..at + 8) {
+        let Some(end) = usize::try_from(u32::from_be_bytes([l0, l1, l2, l3]))
+            .ok()
+            .and_then(|length| at.checked_add(12)?.checked_add(length))
+            .filter(|end| *end <= b.len())
+        else {
+            return false;
+        };
+        if kind == b"IEND" {
+            return true;
+        }
+        at = end;
+    }
+    false
+}
+
+/// Whether a WebP holds as many bytes as its RIFF header says.
+fn webp_whole(b: &[u8]) -> bool {
+    let Some(&[s0, s1, s2, s3]) = b.get(4..8) else {
+        return false;
+    };
+    usize::try_from(u32::from_le_bytes([s0, s1, s2, s3]))
+        .ok()
+        .and_then(|size| size.checked_add(8))
+        .is_some_and(|total| total <= b.len())
 }
 
 /// The archive, asked through `transport` at the pace of `throttle`,
@@ -198,7 +274,10 @@ mod tests {
     use crate::lrclib::testing::Server;
 
     const GROUP: &str = "00000000-0000-4000-8000-0000000000aa";
-    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0";
+    /// The least a JPEG runs to: its start, a scan and its end.
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xDA\x00\x02\xFF\xD9";
+    /// The least a PNG runs to: its signature and its last chunk.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xAE\x42\x60\x82";
 
     fn find(server: &Server, q: &Query) -> Option<Cover> {
         found(server, q).unwrap()
@@ -260,7 +339,7 @@ mod tests {
         );
         let server = Server::default()
             .answer("/ws/2/release-group?query=", &search)
-            .answer_bytes(&format!("/release-group/{GROUP}/front-1200"), b"\x89PNG");
+            .answer_bytes(&format!("/release-group/{GROUP}/front-1200"), PNG);
         let cover = find(&server, &query()).unwrap();
         assert_eq!(cover.id().as_str(), GROUP, "the exact title wins");
         assert!(find(&Server::default(), &query()).is_none());
@@ -309,5 +388,29 @@ mod tests {
         };
         let err = found(&server, &q).unwrap_err();
         assert!(format!("{err:#}").contains("no image"), "{err:#}");
+    }
+
+    #[test]
+    fn a_body_cut_short_or_only_starting_as_an_image_fails_the_lookup() {
+        let q = Query {
+            release_group: Some(GROUP.into()),
+            ..query()
+        };
+        let webp = |size: u32| [b"RIFF".as_slice(), &size.to_le_bytes(), b"WEBPVP8 "].concat();
+        for bytes in [
+            b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xDB\x00\x43\x00"
+                .to_vec(),
+            JPEG[..JPEG.len() - 2].to_vec(),
+            PNG[..PNG.len() - 4].to_vec(),
+            webp(40),
+        ] {
+            let server = Server::default()
+                .answer_bytes(&format!("/release-group/{GROUP}/front-1200"), &bytes);
+            let err = found(&server, &q).unwrap_err();
+            assert!(format!("{err:#}").contains("no image"), "{bytes:?}: {err:#}");
+        }
+        let server =
+            Server::default().answer_bytes(&format!("/release-group/{GROUP}/front-1200"), &webp(4));
+        assert_eq!(find(&server, &q).unwrap().extension(), "webp");
     }
 }

@@ -171,6 +171,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   line of muman's own. It shows as `�`, as a carriage return does.
 - **An LRCLIB record's length below zero is not written**: the lyrics
   kept from such a record stated it as `[length:00:00.-40]`.
+- **A cover cut short fails its lookup**: a body from the Cover Art
+  Archive that only began as a JPEG, PNG or WebP was kept and listed as
+  found, then said not to decode, and the lookup was not made again
+  before its recheck. A cover whose segments or chunks stop short of
+  the end they promise now fails the lookup as an error page does.
 
 ## [0.11.2] - 2026-11-27
 

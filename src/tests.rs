@@ -9421,7 +9421,7 @@ fn an_album_with_a_soft_cover_finds_one_on_the_cover_art_archive_once() {
         .answer("/ws/2/release-group?query=", &search)
         .answer_bytes(
             &format!("/release-group/{GROUP}/front-1200"),
-            b"\xFF\xD8\xFF\xE0",
+            b"\xFF\xD8\xFF\xDA\x00\x02\xFF\xD9",
         );
     let (ok, text) = s.run_against(&server, &["sync", "--new"]);
     assert!(ok, "{text}");
