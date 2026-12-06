@@ -46,6 +46,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   states, as with a large APEv2 tag at its end, was judged cut off by
   the length ffmpeg guesses for it from its bitrate, and encoded to
   Opus. Every source's damage is measured again, by one decode.
+- **A lossless file cut off by less than a second is damaged**: FLAC,
+  WavPack, TTA and PCM in WAVE, AIFF, Sun AU or CAF state their length
+  to the sample, and are held to it. A FLAC cut to 99% of its bytes
+  passed as whole, was copied with its last frame broken and a length
+  it did not hold, and won over a whole copy.
 
 ## [0.11.2] - 2026-11-27
 
