@@ -161,6 +161,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   any other site but YouTube asked no provider, and `status` said it had
   no source of its own to ask from. It now asks what a file of your own
   asks.
+- **A `Retry-After` too large for 64 bits counts as refusing**: such a
+  wait was read as none, so muman asked again three times on its own
+  backoff, where a service asking for more than two minutes counts as
+  refusing.
 
 ## [0.11.2] - 2026-11-27
 
