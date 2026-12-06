@@ -6147,6 +6147,50 @@ fn check_decode_measures_each_source_afresh_and_names_its_damage() {
 }
 
 #[test]
+fn restore_onto_an_album_no_longer_listed_is_refused_before_it_says_anything() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    s.file("home/sources/manual/b.flac");
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    let album = "youtube.com:playlist/PLinvented0000000001";
+    let table = format!("\n[[album]]\nsource = \"{album}\"\n");
+    edit_list(
+        &s,
+        "sources = [\"manual:a.flac\"]",
+        &format!("album = \"{album}\"\ntrack = 1\nsources = [\"manual:a.flac\"]"),
+    );
+    let songs = s.dir.path().join("home/songs.toml");
+    let with_album = std::fs::read_to_string(&songs).unwrap() + &table;
+    std::fs::write(&songs, with_album).unwrap();
+    for args in [&["sync"][..], &["remove", "-y", "manual:a.flac"]] {
+        let (ok, text) = s.run(&flacs(), args);
+        assert!(ok, "{args:?}: {text}");
+    }
+    edit_list(&s, table.trim_start(), "");
+    let before = std::fs::read_to_string(&songs).unwrap();
+    let mut out = Vec::new();
+    let e = run_with(
+        &s.job(&["restore", "-y", "manual:a.flac"]),
+        &flacs(),
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    let said = format!("{e:#}");
+    assert!(
+        said.contains(album) && said.contains("[[album]]") && said.contains("`album`"),
+        "{said}"
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(!out.contains("comes back"), "{out}");
+    assert_eq!(std::fs::read_to_string(&songs).unwrap(), before);
+}
+
+#[test]
 fn restore_puts_removed_songs_back_where_they_were() {
     let s = Setup::new();
     for n in 1..=4 {

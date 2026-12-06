@@ -211,6 +211,36 @@ fn a_tag_set_by_hand_is_read_as_its_field_holds_it() {
 }
 
 #[test]
+fn tags_that_are_no_table_are_refused_by_their_song_or_album() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, at) in [
+        (
+            "[[song]]\nsources = [\"manual:a.flac\"]\ntags = \"genre=Folk\"\n",
+            "song 1 (manual:a.flac)",
+        ),
+        (
+            "[[song]]\nsources = [\"manual:a.flac\"]\ntags = [\"Folk\"]\n",
+            "song 1 (manual:a.flac)",
+        ),
+        (
+            "[[album]]\nsource = \"youtube.com:playlist/OLAK5uy_abcdef\"\ntags = 5\n",
+            "album 1",
+        ),
+        (
+            "[[removed]]\nnote = \"x\"\nsources = [\"manual:b.flac\"]\ntags = true\n",
+            "removed song 1",
+        ),
+    ] {
+        write(dir.path(), body);
+        let e = format!("{:#}", Manifest::load(dir.path()).unwrap_err());
+        assert!(
+            e.contains(&format!("{at}: `tags` must be a table")),
+            "{body}: {e}"
+        );
+    }
+}
+
+#[test]
 fn a_song_turns_its_lookups_off_whole_or_by_provider() {
     let dir = tempfile::tempdir().unwrap();
     write(
@@ -787,6 +817,28 @@ fn a_user_s_leading_comment_stays_below_the_header() {
 }
 
 #[test]
+fn a_user_s_comment_above_the_header_or_after_one_cut_short_stays_once() {
+    let mine = format!("{HEADER}# mine\nversion = 1\n");
+    let above = format!("# mine\n{HEADER}version = 1\n");
+    assert_eq!(with_header(&above), Some(mine.clone()));
+    let twice = format!("{HEADER}# mine\n{HEADER}version = 1\n");
+    assert_eq!(
+        with_header(&twice),
+        Some(mine.clone()),
+        "one header is left"
+    );
+    let cut: String = HEADER
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with(HEADER_END))
+        .collect();
+    assert_eq!(
+        with_header(&format!("{cut}# mine\nversion = 1\n")),
+        Some(mine.clone())
+    );
+    assert_eq!(with_header(&mine), None);
+}
+
+#[test]
 fn tags_set_replace_every_spelling_and_keep_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     write(
@@ -1305,6 +1357,107 @@ fn tags_tables_are_written_back_as_dotted_keys_with_their_comments() {
 }
 
 #[test]
+fn a_song_s_comments_survive_its_tags_set_a_source_joined_and_its_removal_and_return() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "\n[[song]] # c01\n# c02\nsources = [ # c03\n  \"manual:a.flac\", # c04\n  # c05\n] # c06\n\
+         [song.tags] # c07\n# c08\ntitle = \"\" # c09\ngenre = \"Ambient\" # c10\n\n\
+         [[song]]\nsources = [\"manual:b.flac\"] # c12\n# c11\ntags = { genre = \"Ambient\" } # c13\n\n\
+         [[song]]\nsources = [\"manual:c.flac\"]\n# c16\ntags.title = \"\" # c17\n\
+         tags.genre = \"Ambient\" # c15\n",
+    );
+    let marks: Vec<String> = (1..=17)
+        .filter(|n| *n != 14)
+        .map(|n| format!("# c{n:02}"))
+        .collect();
+    let lost = |dir: &Path| -> Vec<String> {
+        let t = text(dir);
+        marks.iter().filter(|m| !t.contains(*m)).cloned().collect()
+    };
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let genre = |v: &str| vec![("genre".to_string(), vec![v.to_string()])];
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    m.edit(Edit::Tag {
+        key: key("manual:a.flac"),
+        tags: genre("Folk"),
+    });
+    m.edit(Edit::Tag {
+        key: key("manual:c.flac"),
+        tags: vec![
+            ("genre".to_string(), vec!["Folk".to_string()]),
+            ("title".to_string(), vec!["Tidal".to_string()]),
+        ],
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert!(
+        text(dir.path())
+            .contains("# c16\ntags.title = \"Tidal\" # c17\ntags.genre = \"Folk\" # c15\n"),
+        "each tag set where it stood: {}",
+        text(dir.path())
+    );
+    m.edit(Edit::Add {
+        sources: vec![key("manual:a.flac"), key("manual:a.lrc")],
+        album: None,
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert!(
+        text(dir.path()).contains("  \"manual:a.flac\", # c04\n  \"manual:a.lrc\",\n  # c05\n"),
+        "{}",
+        text(dir.path())
+    );
+    for k in ["manual:a.flac", "manual:b.flac"] {
+        m.edit(Edit::Remove {
+            key: key(k),
+            note: "gone".into(),
+        });
+    }
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    for k in ["manual:a.flac", "manual:b.flac"] {
+        m.edit(Edit::Restore(key(k)));
+    }
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert_eq!(m.songs.len(), 3);
+    assert_eq!(m.songs[0].tags, genre("Folk"));
+    assert_eq!(
+        m.songs[0].sources,
+        [key("manual:a.flac"), key("manual:a.lrc")]
+    );
+}
+
+#[test]
+fn a_source_dropped_or_renamed_leaves_the_comments_of_the_list_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "[[song]]\n# c1\nsources = [ # c2\n  \"manual:a.flac\", # c3\n  \"manual:b.flac\", # c4\n  \
+         \"manual:c.flac\",\n] # c5\n\n[[song]]\nsources = [\"manual:d.flac\", \"manual:e.flac\"]\n",
+    );
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.edit(Edit::Drop(SourceKey::Manual("b.flac".into())));
+    m.edit(Edit::Rename {
+        from: SourceKey::Manual("c.flac".into()),
+        to: SourceKey::Manual("z.flac".into()),
+    });
+    m.edit(Edit::Drop(SourceKey::Manual("d.flac".into())));
+    m.save(&mut Unrecorded).unwrap();
+    let t = text(dir.path());
+    assert!(
+        t.contains(
+            "# c1\nsources = [ # c2\n  \"manual:a.flac\", # c3\n  # c4\n  \"manual:z.flac\",\n] # c5\n"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("sources = [\"manual:e.flac\"]\n"), "{t}");
+}
+
+#[test]
 fn a_key_named_by_its_extractor_is_written_by_its_site() {
     let dir = tempfile::tempdir().unwrap();
     write(
@@ -1346,6 +1499,50 @@ fn a_key_named_by_its_extractor_is_written_by_its_site() {
     );
     assert!(t.contains("sources = [\"youtube.com:rrrrrrrrrrr\"]"), "{t}");
     assert!(Manifest::load(dir.path()).unwrap().respelled.is_empty());
+}
+
+#[test]
+fn a_key_written_in_another_spelling_names_its_song_in_every_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let decomposed = "Cafe\u{301} Tide.flac";
+    write(
+        dir.path(),
+        &format!(
+            "[[song]]\nsources = [\"manual:albumA//03 Tide.flac\", \"youtube.com:aaaaaaaaaaa\"]\n\
+             audio = \"manual:albumA//03 Tide.flac\"\n\
+             held.\"manual:albumA/03 Tide.flac\" = {{ audio = \"0000000000000001\" }}\n\n\
+             [[song]]\nsources = [\"manual:albumA/{decomposed}\"]\n\n\
+             [[song]]\nsources = [\"manual:albumA/04 Rooms.flac\"]\n"
+        ),
+    );
+    let tide = SourceKey::Manual("albumA/03 Tide.flac".into());
+    let cafe = SourceKey::Manual("albumA/Caf\u{e9} Tide.flac".into());
+    let mut m = Manifest::load(dir.path()).unwrap();
+    assert_eq!(m.songs[0].id(), Some(&tide));
+    assert_eq!(m.songs[1].id(), Some(&cafe));
+    let found = m.tables_by_id(&[tide.clone(), cafe.clone()]).unwrap();
+    assert_eq!(found.len(), 2, "each table is found by the key it names");
+    m.edit(Edit::Tag {
+        key: tide.clone(),
+        tags: vec![("genre".to_string(), vec!["Folk".to_string()])],
+    });
+    m.edit(Edit::Remove {
+        key: cafe.clone(),
+        note: "gone".into(),
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(m.songs.len(), 2, "{}", text(dir.path()));
+    assert_eq!(
+        m.songs[0].tags,
+        [("genre".to_string(), vec!["Folk".to_string()])]
+    );
+    assert!(m.songs[0].held.contains_key(&tide), "{}", text(dir.path()));
+    assert_eq!(m.removed.len(), 1);
+    assert_eq!(m.removed[0].sources, [cafe]);
+    m.edit(Edit::Drop(tide));
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(m.songs[0].sources, [yt("aaaaaaaaaaa")]);
+    assert_eq!(m.songs[0].audio, None, "the pin goes with its key");
 }
 
 #[test]
