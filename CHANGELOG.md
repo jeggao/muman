@@ -206,6 +206,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   headers and tokens in `[ytdlp] args`, `[torrent] args`,
   `extractor_args`, a hook or an address in clear, with `--trust` too,
   so a CI log kept them. It hides each as `export --redact` does.
+- **Every key `list` writes names its song**: a key holding a tab or a
+  line break was written with it as `\t` or `\n`, which a query read
+  as a backslash and a letter, so the key named no song; and a key
+  holding a backslash and a `t` was written the same. `list` writes a
+  backslash as `\\`, and a key term reads the escapes back.
 
 ## [0.11.2] - 2026-11-27
 

@@ -136,8 +136,9 @@ impl Query {
                     if extractors.contains(&scheme.to_ascii_lowercase()) && !is_field(scheme) =>
                 {
                     Test::Key(SourceKey::parse(&format!(
-                        "{}:{rest}",
-                        scheme.to_ascii_lowercase()
+                        "{}:{}",
+                        scheme.to_ascii_lowercase(),
+                        key_unescaped(rest)
                     ))?)
                 }
                 Some((field, rest)) if closed_field(field) && !rest.starts_with(':') => {
@@ -276,6 +277,45 @@ impl std::fmt::Display for Closed {
             Self::Has(tag) => write!(f, "has:{}", tags::song_list_name(tag)),
         }
     }
+}
+
+/// `key` on one line, as `list` writes it: each backslash, tab and line
+/// break escaped, as `\\`, `\t`, `\n` and `\r`, so a query reads the key
+/// back whole.
+#[must_use]
+pub fn key_escaped(key: &str) -> String {
+    key.chars().fold(String::new(), |mut out, c| {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+        out
+    })
+}
+
+/// `text`, a key as [`key_escaped`] writes it, read back; a backslash
+/// before any other character stays, as one typed in a file's name.
+fn key_unescaped(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = match chars.peek() {
+            Some('\\') if c == '\\' => '\\',
+            Some('t') if c == '\\' => '\t',
+            Some('n') if c == '\\' => '\n',
+            Some('r') if c == '\\' => '\r',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        chars.next();
+        out.push(escaped);
+    }
+    out
 }
 
 /// A query written as one string, as the song list's settings hold one:

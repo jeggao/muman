@@ -64,7 +64,9 @@ tags and `path` are its file's, not what the sync would write.
   separated by tabs. `-f` takes a template of `{field}`s instead,
   `--keys` writes the first key alone, and `--removed` lists the songs
   `remove` took out, each by the title and artist it had, which its
-  `[[removed]]` entry keeps once `--purge` deleted its sources.
+  `[[removed]]` entry keeps once `--purge` deleted its sources. A key
+  is written on one line, its backslashes, tabs and line breaks as
+  `\\`, `\t`, `\n` and `\r`, which a query reads back as they were.
 - **`set`** sets tags, pins and the lyrics offset. `genre=Folk` sets a
   tag, and given twice sets two values; `genre!` clears it so the
   sources' value shows. `audio=<key>` pins the audio to a source and
