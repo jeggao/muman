@@ -57,6 +57,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   the `[[song]]` line and above `sources`; and a source joined, dropped,
   renamed or put back rewrote `sources` on one line, without the
   comments in it or after it.
+- **`Manual:<path>` names a file of yours, as `manual:<path>` does**: it
+  was read as a source fetched from a site named `manual`, and the next
+  `sync` renamed it `manual:<path> → manual:<path>`, which then read as
+  the file.
 
 ## [0.11.2] - 2026-11-27
 
