@@ -31,11 +31,7 @@
 //! encoded into a pipe, has no length at all, and ffmpeg guesses none. An
 //! MP3's own header says whether it states its frames, as ffmpeg reads
 //! it: the Xing or Info tag, with its frame count, after the first frame's
-//! side information, or the VBRI tag 32 bytes in. ffmpeg drops a Xing or
-//! Info tag's count where the file runs more than a 16th past the bytes
-//! the tag states, taking it for files joined end to end, and guesses: a
-//! whole MP3 of 40 s with 60 KB of other bytes after its audio, as a large
-//! APEv2 tag, read as 44 s, and was judged cut off.
+//! side information, or the VBRI tag 32 bytes in.
 //!
 //! WAVE, CAF and ASF headers state a length too, but ffmpeg gives it only
 //! while the file holds all the header says: past that, as for a WAVE
@@ -647,10 +643,7 @@ fn asf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
 const MP3_HEAD: u64 = 8192;
 
 /// Whether an MP3's first frame carries a Xing or Info tag with its frame
-/// count, or a VBRI tag, as ffmpeg's demuxer finds them; not a Xing or
-/// Info tag stating the stream's bytes where the file runs more than a
-/// 16th past them, from the end of that frame's header, whose count
-/// ffmpeg drops.
+/// count, or a VBRI tag, as ffmpeg's demuxer finds them.
 fn mp3_counts_frames(mut file: impl Read + Seek) -> std::io::Result<bool> {
     let mut id3 = [0u8; 10];
     let mut skip = 0;
@@ -663,7 +656,7 @@ fn mp3_counts_frames(mut file: impl Read + Seek) -> std::io::Result<bool> {
     }
     file.seek(SeekFrom::Start(skip))?;
     let mut head = Vec::new();
-    file.by_ref().take(MP3_HEAD).read_to_end(&mut head)?;
+    file.take(MP3_HEAD).read_to_end(&mut head)?;
     let Some(at) = (0..head.len().saturating_sub(3)).find(|&i| mp3_frame(&head[i..i + 4])) else {
         return Ok(false);
     };
@@ -682,14 +675,9 @@ fn mp3_counts_frames(mut file: impl Read + Seek) -> std::io::Result<bool> {
     };
     let xing = 4 + side;
     if (tagged(xing, b"Xing") || tagged(xing, b"Info"))
-        && let Some(flags) = word(xing + 4).filter(|f| f & 1 == 1)
+        && word(xing + 4).is_some_and(|f| f & 1 == 1)
     {
-        let stated = u64::from(word(xing + 12).filter(|_| flags & 2 == 2).unwrap_or(0));
-        let past = file
-            .seek(SeekFrom::End(0))?
-            .saturating_sub(skip + at as u64 + 4);
-        let joined = stated > 0 && past.saturating_sub(stated) > stated >> 4;
-        return Ok(!joined && word(xing + 8).is_some_and(|frames| frames > 0));
+        return Ok(word(xing + 8).is_some_and(|frames| frames > 0));
     }
     Ok(tagged(36, b"VBRI") && word(36 + 14).is_some_and(|frames| frames > 0))
 }
@@ -874,24 +862,6 @@ mod tests {
             guessed::<Cursor<Vec<u8>>>("mp3", || Err(std::io::ErrorKind::NotFound.into())),
             "a file whose header cannot be read states nothing muman confirms"
         );
-    }
-
-    #[test]
-    fn an_mp3_running_past_the_bytes_its_xing_tag_states_states_no_length() {
-        let sized = |stated: u32, len: usize| {
-            let mut bytes = mp3_head(true, true, true, Some((b"Xing", 36, 0x0f, 1500)));
-            bytes[358..362].copy_from_slice(&stated.to_be_bytes());
-            bytes.resize(len, 0x55);
-            bytes
-        };
-        let header_end = 314;
-        assert!(
-            !mp3_guessed(sized(16_000, header_end + 17_000)),
-            "a 16th past"
-        );
-        assert!(mp3_guessed(sized(16_000, header_end + 17_001)), "more");
-        assert!(!mp3_guessed(sized(16_000, header_end + 4_000)), "cut");
-        assert!(!mp3_guessed(sized(0, header_end + 17_001)), "no size");
     }
 
     #[test]

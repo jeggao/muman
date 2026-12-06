@@ -1558,10 +1558,6 @@ fn media<R: Runner>(
     let found = Found {
         said: probed.audio.as_ref().and_then(|a| a.duration),
         guessed: probed.guessed,
-        exact: probed
-            .audio
-            .as_ref()
-            .is_some_and(|a| integrity::exact(&probed.format, &a.codec)),
         timeline,
     };
     let sounding = pass.sounding();
@@ -1856,9 +1852,6 @@ pub fn analyze<R: Runner>(
     let found = if integrity {
         let probed = probe::read(runner, &located.path).ok();
         let guessed = probed.as_ref().is_some_and(|p| p.guessed);
-        let exact = probed
-            .as_ref()
-            .is_some_and(|p| integrity::exact(&p.format, &audio.codec));
         let said = probed
             .and_then(|p| p.audio)
             .filter(|a| a.index == audio.index)
@@ -1870,7 +1863,6 @@ pub fn analyze<R: Runner>(
         Found {
             said,
             guessed,
-            exact,
             timeline,
         }
     } else {
@@ -1911,7 +1903,6 @@ pub fn integrity<R: Runner>(
     let found = Found {
         said: audio.duration,
         guessed: probed.guessed,
-        exact: integrity::exact(&probed.format, &audio.codec),
         timeline,
     };
     Ok(pass.finish(&found).integrity().copied())

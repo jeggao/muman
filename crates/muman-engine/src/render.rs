@@ -30,9 +30,8 @@
 //! sync clears the folders failures leave once every song is written.
 //!
 //! A FLAC copied from a stream whose STREAMINFO states no length, as a
-//! FLAC encoded into a pipe or an Ogg FLAC holds, or another than it
-//! holds, is given the count of its samples ([`crate::flac`]): ffmpeg
-//! copies the count as it is.
+//! FLAC encoded into a pipe or an Ogg FLAC holds, is given the count of
+//! its samples ([`crate::flac`]): ffmpeg copies the 0 as it is.
 //! A FLAC's tags and cover are written into padding ffmpeg reserves for
 //! them (`write_flac_blocks`), so the file is written once: `lofty`
 //! writes a tag of another length by moving every byte of audio after it,
@@ -850,8 +849,8 @@ fn set_opus_header(root: &Path, path: &Path, gain: Option<i16>) -> Result<()> {
 
 /// The sample count of the FLAC at `path`, in the library `root`, stated
 /// where its STREAMINFO states none, as a stream copied from a pipe's
-/// FLAC or an Ogg FLAC does ([`crate::flac`]), or another than it holds;
-/// one stating none that cannot be counted is said.
+/// FLAC or an Ogg FLAC does ([`crate::flac`]); one that cannot be counted
+/// is said.
 // Sets the count in a staged file's STREAMINFO in place.
 #[expect(clippy::disallowed_methods)]
 fn state_samples(root: &Path, path: &Path, problems: &mut Vec<String>) -> Result<()> {

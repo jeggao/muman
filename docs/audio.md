@@ -47,8 +47,8 @@ a `TXXX` frame or an iTunes freeform atom. A tag of several values, as
 two artists, is one MP4 atom holding each, as Picard writes it.
 
 A FLAC copied from one that states no length, as a FLAC encoded into a
-pipe or an Ogg FLAC (`.oga`) holds, or another than its audio plays, is
-given the length its audio plays, so a player shows it and seeks in it.
+pipe or an Ogg FLAC (`.oga`) holds, is given the length its audio
+plays, so a player shows it and seeks in it.
 
 ### What each codec holds
 

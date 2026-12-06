@@ -707,36 +707,6 @@ fn holes_in_its_packets_are_missing_audio() {
     assert!((seconds - 3.5).abs() < 0.01 && (holes - 3.5).abs() < 0.01);
 }
 
-#[test]
-fn a_flac_cut_off_under_a_second_short_is_cut_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = located(dir.path(), "A/Song.flac");
-    let said = FLAC.replace(
-        r#""sample_rate": "44100"}"#,
-        r#""sample_rate": "44100", "duration": "10.0"}"#,
-    );
-    let mut list = "#tb 0: 1/1000\n".to_string();
-    for pts in (0..9800).step_by(20) {
-        let _ = writeln!(list, "0, {pts}, {pts}, 20, 300, 0x0");
-    }
-    let fake = Fake {
-        timelines: vec![("Song.flac".into(), list)],
-        wavs: vec![("Song.flac".into(), wav_of(9.78))],
-        ..Fake::default()
-    }
-    .probe("Song.flac", &said);
-    let wanted = [crate::analysis::Kind::Integrity];
-    let facts = gather(&fake, &source, &dir.path().join("scratch"), &wanted).unwrap();
-    assert!(
-        matches!(
-            facts.damage(),
-            Some(crate::integrity::Damage::Cut { ends, .. }) if (ends - 9.8).abs() < 1e-9
-        ),
-        "{:?}",
-        facts.integrity()
-    );
-}
-
 /// `seconds` of quiet tone as an analysis decodes it.
 fn wav_of(seconds: f64) -> Vec<u8> {
     crate::testing::wav(

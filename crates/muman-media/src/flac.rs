@@ -5,19 +5,16 @@
 //! which cannot seek back to its header, or an Ogg FLAC, whose header goes
 //! out before its audio. ffmpeg's FLAC muxer writes the count only from
 //! what its encoder reports once it ends, so a stream copied with `-c copy`
-//! keeps the count it came with: of 0, players show no length and cannot
-//! seek by time, and one stated wrong is copied wrong, as a FLAC of 40 s
-//! stating 20 s was. [`state_samples`] counts them from the stream's last
+//! keeps the 0 it came with, and players then show no length and cannot
+//! seek by time. [`state_samples`] counts them from the stream's last
 //! frame, whose header states its first sample, in a stream of variable
 //! block sizes, or its number, in one of fixed blocks each STREAMINFO's
 //! largest, and its own block size. The last frame is the one at a frame
 //! sync, read back from the file's end, whose header's CRC-8 holds and
 //! whose CRC-16, over the frame to the end of the file, holds too; a
 //! frame is at most 65535 samples of 8 channels of 32 bits, so the file's
-//! last [`TAIL`] bytes hold it. A count stated where no last frame can be
-//! read is left as it is, as a file cut off in its last frame. Nothing but
-//! those 36 bits changes: the MD5 of the audio, which 0 says is unknown
-//! alike, is left as it is.
+//! last [`TAIL`] bytes hold it. Nothing but those 36 bits changes: the
+//! MD5 of the audio, which 0 says is unknown alike, is left as it is.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -33,14 +30,13 @@ const SAMPLES_AT: usize = 13;
 /// The most of the file's end read for its last frame.
 const TAIL: u64 = 4 << 20;
 
-/// Set the sample count `file`'s STREAMINFO states from its last frame,
-/// where it states none or another: the count set, or `None` where it
-/// stated that one, or one no last frame can be read to confirm.
+/// Set the sample count `file`'s STREAMINFO states, where it states none,
+/// from its last frame: the count set, or `None` where it stated one.
 ///
 /// # Errors
 ///
-/// When `file` is no FLAC, it states no count and its last frame cannot be
-/// found, or it cannot be read or written.
+/// When `file` is no FLAC, its last frame cannot be found, or it cannot
+/// be read or written.
 pub fn state_samples<F: Read + Write + Seek>(file: &mut F) -> Result<Option<u64>> {
     let mut head = [0; STREAMINFO_AT as usize + STREAMINFO_LEN];
     file.rewind()?;
@@ -49,20 +45,20 @@ pub fn state_samples<F: Read + Write + Seek>(file: &mut F) -> Result<Option<u64>
         bail!("no FLAC STREAMINFO");
     }
     let info = &head[STREAMINFO_AT as usize..];
-    let stated = samples(info);
+    if samples(info) != 0 {
+        return Ok(None);
+    }
     let block = u64::from(u16::from_be_bytes([info[2], info[3]]));
     let len = file.seek(SeekFrom::End(0))?;
     let from = len.saturating_sub(TAIL).max(head.len() as u64);
     file.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
-    let total = match (0..tail.len())
+    let Some(total) = (0..tail.len())
         .rev()
         .find_map(|at| frame_end(&tail[at..], block))
-    {
-        Some(total) if total != stated => total,
-        None if stated == 0 => bail!("its last frame could not be read"),
-        _ => return Ok(None),
+    else {
+        bail!("its last frame could not be read");
     };
     let mut field = [0; 5];
     field.copy_from_slice(&info[SAMPLES_AT..SAMPLES_AT + 5]);
@@ -266,20 +262,5 @@ mod tests {
             "its last frame could not be read"
         );
         assert!(state_samples(&mut Cursor::new(b"OggS".repeat(20))).is_err());
-    }
-
-    #[test]
-    fn a_count_stated_wrong_is_made_good_unless_the_end_is_broken() {
-        let frames = [frame(false, 0, 4096), frame(false, 1, 4096)];
-        for wrong in [4096, 3 * 4096] {
-            let mut file = Cursor::new(flac(wrong, &frames));
-            assert_eq!(state_samples(&mut file).unwrap(), Some(8192), "{wrong}");
-            assert_eq!(samples(&file.into_inner()[8..42]), 8192);
-        }
-        let mut cut = flac(4096, &frames);
-        cut.pop();
-        let mut file = Cursor::new(cut.clone());
-        assert_eq!(state_samples(&mut file).unwrap(), None);
-        assert_eq!(file.into_inner(), cut);
     }
 }
