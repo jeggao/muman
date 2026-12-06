@@ -138,7 +138,7 @@ tags.genre = ""
 | `audio`, `cover`, `lyrics` | A pin: that part from that source, whatever the measures say. `lyrics = false` takes none |
 | `lyrics_offset` | Moves the lyrics later by this time, on top of the offset measured; a negative time moves them earlier |
 | `lookups` | `false` asks no provider anything for the song; `lookups.<provider> = false` asks that one nothing ([lookups](library.md#lookups)) |
-| `tags.<name>` | A tag set over what the sources offer; an empty value sets nothing |
+| `tags.<name>` | A tag set over what the sources offer; an empty value sets nothing. A `tags` that is no table is refused |
 | `held."<key>"` | What a source held when the song was built, written by muman ([a source that changes](#a-source-that-changes)) |
 | `[[album]]` | A YouTube Music album added whole: its key as `source`, as `youtube.com:playlist/<id>`, how many songs it holds as `tracks`, and `tags.<name>` over what its tracks offer |
 | `[torrents."<hash>"]` | A torrent whose files songs list: its `name`, `trackers` and `v2` hash, from which it is fetched again ([torrents](#torrents)) |
@@ -432,29 +432,29 @@ fetch would bring other audio or tags, before any copy is lost
 
 ### Damaged sources
 
-muman decodes every source whole once, and that decode finds two kinds
-of damage:
+Decoding every source whole once, muman finds two kinds of damage:
 
-- **Cut off:** the audio's packets end before its stream says, as a
-  copy or download stopped short leaves them. The length a file states
-  counts every stream in it, so a subtitle running past the audio is no
-  cut. Only a format known to state its length is held to it, as FLAC,
-  MP4, Matroska or WavPack, an MP3 only with a Xing or VBRI header, and a
-  WAVE only of PCM or with a `fact` chunk. Any other, as a raw AAC or AC-3
-  stream, is never cut off, and plays as long as its packets run.
-- **Missing:** less audio decodes than the packets span, as from holes
-  a download that lost pieces leaves, or packets too corrupt to decode.
+- **Cut off:** the audio's packets end before its own stream says, as a
+  copy or download stopped short leaves them, or a long hole in an MP3
+  or Ogg file; a subtitle running past the audio is no cut. Only a
+  format known to state its length is held to it, as FLAC, MP4, Matroska
+  or WavPack, an MP3 only with a Xing or VBRI header it runs no more
+  than a 16th past, and a WAVE only of PCM or with a `fact` chunk:
+  lossless audio counted in samples, as FLAC or PCM, to the sample, any
+  other to a second. A raw AAC or AC-3 stream plays to its last packet.
+- **Missing:** less audio decodes than the packets span, as from holes a
+  download that lost pieces leaves, or packets too corrupt to decode.
 
 A cut-off source is encoded rather than copied, so its song ends
-cleanly. A damaged source ranks below any whole copy of the recording,
-however little it lacks. Audio a hole lost plays as if never there, so
-everything after it comes early; muman compares a damaged copy with the
-others allowing for that, and it stays the same recording. A damaged
-download is fetched again, at once and then less often, up to five times
-or until `sync --retry`. A torrent's file is not when the torrent itself
-holds the damage ([torrents](#torrents)). The whole copy a fetch brings
-is taken without `--accept`, since nobody chose the damage. A damaged
-file of your own is named and left for you to replace.
+cleanly; from Ogg, at the hole. A damaged source ranks below any whole
+copy of the recording, however little it lacks. Audio a hole lost plays
+as if never there, so everything after it comes early; muman compares a
+damaged copy with the others allowing for that, and it stays the same
+recording. A damaged download is fetched again, at once and then less
+often, up to five times or until `sync --retry`. A torrent's file is not
+when the torrent itself holds the damage ([torrents](#torrents)). The
+whole copy a fetch brings is taken without `--accept`, since nobody
+chose the damage. A damaged file of yours is named for you to replace.
 
 When a source's audio changed and the new audio is damaged, muman does
 not follow it. The song keeps its file, or stays unwritten where none

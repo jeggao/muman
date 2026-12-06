@@ -53,7 +53,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
-use toml_edit::{InlineTable, Item, Table, Value, value};
+use toml_edit::{InlineTable, Item, Table, value};
 
 use crate::facts::Facts;
 use crate::manifest::{Edit, Manifest};
@@ -327,13 +327,14 @@ pub fn read(song: &Table, sources: &[SourceKey], what: &str) -> Result<BTreeMap<
         bail!("{what}: `held` must be a table of source keys");
     };
     let mut held = BTreeMap::new();
-    for (key, item) in table.iter() {
+    for (written, item) in table.iter() {
+        let key = crate::manifest::spelled(written);
         let Some(source) = sources.iter().find(|s| s.to_string() == key) else {
             continue;
         };
         held.insert(
             source.clone(),
-            Held::read(item, &format!("{what}: held.\"{key}\""))?,
+            Held::read(item, &format!("{what}: held.\"{written}\""))?,
         );
     }
     Ok(held)
@@ -342,16 +343,7 @@ pub fn read(song: &Table, sources: &[SourceKey], what: &str) -> Result<BTreeMap<
 /// Set `key`'s record in a song table, as a dotted `held."<key>"` line,
 /// dropping any of a key the song no longer lists.
 pub fn set(song: &mut Table, key: &SourceKey, held: &Held) {
-    let listed: Vec<String> = song
-        .get("sources")
-        .and_then(Item::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let listed = crate::manifest::listed_keys(song);
     let entry = song.entry("held").or_insert_with(|| {
         let mut t = Table::new();
         t.set_dotted(true);
@@ -364,7 +356,7 @@ pub fn set(song: &mut Table, key: &SourceKey, held: &Held) {
     let stale: Vec<String> = table
         .iter()
         .map(|(k, _)| k.to_string())
-        .filter(|k| !listed.contains(k))
+        .filter(|k| !listed.contains(&crate::manifest::spelled(k)))
         .collect();
     for k in stale {
         table.remove(&k);

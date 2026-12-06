@@ -37,6 +37,57 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **The sample-by-sample comparison counts up to its total**: for one
   song of two copies its progress read `Comparing: 2/1`, recordings
   decoded counted against songs.
+- **A damaged source is never said to lack more in holes than it
+  lacks**: a FLAC with flipped bits read as lacking `41 s of its audio,
+  52 s of it in holes`, where corrupt frame headers listed packets
+  apart that decoded all the same.
+- **A whole MP3 with other bytes after its audio is copied whole**: an
+  MP3 with a Xing header running more than a 16th past the bytes it
+  states, as with a large APEv2 tag at its end, was judged cut off by
+  the length ffmpeg guesses for it from its bitrate, and encoded to
+  Opus. Every source's damage is measured again, by one decode.
+- **A lossless file cut off by less than a second is damaged**: FLAC,
+  WavPack, TTA and PCM in WAVE, AIFF, Sun AU or CAF state their length
+  to the sample, and are held to it. A FLAC cut to 99% of its bytes
+  passed as whole, was copied with its last frame broken and a length
+  it did not hold, and won over a whole copy.
+- **A FLAC copied from one whose STREAMINFO understates its length
+  states the whole length**: a FLAC of 40 s stating 20 s was copied
+  stating 20 s, the length players show and seek by. The count its last
+  frame gives is written, as for a FLAC stating none.
+- **The guide says a hole in an MP3 or Ogg file reads as a cut**: it
+  said holes are found missing, but an MP3's frames carry no times, and
+  ffmpeg reads an Ogg file no further than a long hole, so a song made
+  from such an Ogg file ends at the hole.
+- **`set` and `remove` find a song by any spelling of its key**: a
+  `manual:` key written by hand with a doubled `/` or in decomposed
+  Unicode synced, but `set` said the song was no longer listed, `remove`
+  said it removed the song and left the list as it was, and `remove
+  --purge` moved the file to the trash while the song stayed listed.
+  `remove` no longer trashes a file whose song is still listed.
+- **A `tags` that is no table is refused by its song**: `tags =
+  "genre=Folk"` was read as no tags without a word, and `set` on that
+  song said nothing changed and set nothing.
+- **A comment of yours above the song list's header stays, once**: the
+  next write put a second 50-line header above it, which stayed. A
+  comment in place of the header's last line was taken for the header
+  and deleted. A list that holds the header twice is written with one.
+- **Your comments in a song survive `sync`, `set`, `remove`, `restore`
+  and `add`**: a comment on a `[song.tags]` line or after an inline
+  `tags = { ... }` went at the first write; `set` dropped the comments
+  around the tag it set and moved it last; `remove` dropped those on
+  the `[[song]]` line and above `sources`; and a source joined, dropped,
+  renamed or put back rewrote `sources` on one line, without the
+  comments in it or after it.
+- **`Manual:<path>` names a file of yours, as `manual:<path>` does**: it
+  was read as a source fetched from a site named `manual`, and the next
+  `sync` renamed it `manual:<path> → manual:<path>`, which then read as
+  the file.
+- **`restore` refuses a song whose album no `[[album]]` lists, before it
+  says anything**: it said the song came back, then failed as the list
+  it wrote would not read. The refusal names the album and says how to
+  go on: put the `[[album]]` back, or delete `album` and `track` from
+  the song under `[[removed]]`.
 
 ## [0.11.2] - 2026-11-27
 
