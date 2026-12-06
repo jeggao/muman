@@ -73,9 +73,11 @@ pub const INFO: &str = r#"{"id": "aaaaaaaaaaa", "title": "Song / Wren", "uploade
     "upload_date": "20260527", "subtitles": {"en": [{"name": "English"}]}}"#;
 
 /// A v1 torrent's metainfo, of a folder `name` holding a byte-long
-/// file at each of `files`, a path in it with `/` between its parts.
+/// file at each of `files`, a path in it with `/` between its parts: each
+/// holds `x`, as a fake aria2c writes, its one piece hashed as that.
 #[must_use]
 pub fn metainfo(name: &str, files: &[&str]) -> Vec<u8> {
+    use sha1::Digest as _;
     let text = |t: &str| format!("{}:{t}", t.len());
     let list: Vec<String> = files
         .iter()
@@ -85,12 +87,17 @@ pub fn metainfo(name: &str, files: &[&str]) -> Vec<u8> {
         })
         .collect();
     let list = list.concat();
-    let info = format!(
-        "d5:filesl{list}e4:name{}12:piece lengthi16384e6:pieces20:{}e",
-        text(name),
-        "0".repeat(20)
-    );
-    format!("d4:info{info}e").into_bytes()
+    let mut info = format!(
+        "d5:filesl{list}e4:name{}12:piece lengthi16384e6:pieces20:",
+        text(name)
+    )
+    .into_bytes();
+    info.extend(sha1::Sha1::digest("x".repeat(files.len())));
+    info.push(b'e');
+    let mut bytes = b"d4:info".to_vec();
+    bytes.extend(info);
+    bytes.push(b'e');
+    bytes
 }
 
 #[derive(Default)]

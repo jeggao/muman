@@ -184,6 +184,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   names it among the files it could not add, as it does a file of your
   own. It was listed as a song with no artist or title, which every
   `sync` failed to write.
+- **A torrent's file is kept only once its pieces check**, whatever
+  aria2c says: an aria2c that ended well saying nothing, or said a
+  download finished, had its files kept as they were, so a damaged file
+  taken up with `--from` was listed and `check` found no problem.
 
 ## [0.11.2] - 2026-11-27
 

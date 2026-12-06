@@ -2976,7 +2976,7 @@ fn a_torrent_downloaded_already_is_taken_up_from_its_folder() {
     std::fs::write(&file, &bytes).unwrap();
     let downloads = s.dir.path().join("downloads");
     s.written("downloads/Lantern Weather/Paper Comets.flac", "x");
-    s.written("downloads/Lantern Weather/scan.png", "y");
+    s.written("downloads/Lantern Weather/scan.png", "x");
     let partial = s.dir.path().join("home/partial/torrent").join(&hash);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let saw = seen.clone();
@@ -3008,10 +3008,50 @@ fn a_torrent_downloaded_already_is_taken_up_from_its_folder() {
     );
     assert_eq!(
         *seen.lock().unwrap(),
-        [Some(b"x".to_vec()), Some(b"y".to_vec())],
+        [Some(b"x".to_vec()), Some(b"x".to_vec())],
         "the song, and the scan sharing its piece, copied in before aria2c checks them"
     );
     assert_eq!(s.songs().len(), 1, "{text}");
+}
+
+#[test]
+fn a_torrent_file_aria2c_says_it_finished_is_kept_only_if_its_pieces_check() {
+    let s = Setup::new();
+    let bytes = crate::testing::metainfo("Lantern Weather", &["Paper Comets.flac", "scan.png"]);
+    let hash = crate::torrent::Metainfo::read(&bytes)
+        .unwrap()
+        .hash()
+        .to_string();
+    let file = s.dir.path().join("a.torrent");
+    std::fs::write(&file, &bytes).unwrap();
+    let downloads = s.dir.path().join("downloads");
+    s.written("downloads/Lantern Weather/Paper Comets.flac", "y");
+    s.written("downloads/Lantern Weather/scan.png", "x");
+    // aria2c ends well, saying nothing, and leaves the copy as it was.
+    let fake = Fake::default().probe(".flac", FLAC);
+    let (ok, text) = s.run(
+        &fake,
+        &[
+            "add",
+            "--no-match",
+            "--from",
+            downloads.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("aria2c finished Paper Comets.flac, but its pieces do not check"),
+        "{text}"
+    );
+    assert!(s.songs().is_empty(), "{text}");
+    let torrents = s.dir.path().join("home/sources/torrent");
+    assert!(!torrents.join(&hash).join("Paper Comets.flac").exists());
+    let partial = s.dir.path().join("home/partial/torrent").join(&hash);
+    assert!(
+        partial.join("files").join("1.flac").exists(),
+        "kept to resume"
+    );
 }
 
 #[test]
@@ -3218,6 +3258,9 @@ fn a_torrent_no_peer_seeds_fails_alone_and_the_one_beside_it_arrives() {
         vec![(a.0.clone(), a.1.clone()), (b.0.clone(), b.1.clone())],
         Arc::default(),
     );
+    let stalled = (s.dir.path().join("home/partial/torrent").join(&a.0))
+        .join("files")
+        .join("1.flac");
     let fake = Fake {
         lines: vec![
             "Download Results:".into(),
@@ -3226,6 +3269,7 @@ fn a_torrent_no_peer_seeds_fails_alone_and_the_one_beside_it_arrives() {
         ],
         on_stream: Some(Box::new(move |args: &[String]| {
             (fetched.on_stream.as_ref().unwrap())(args);
+            std::fs::write(&stalled, b"y").unwrap();
             false
         })),
         ..Fake::default()
@@ -3823,7 +3867,7 @@ fn a_damaged_torrent_file_is_repaired_from_its_peers_and_taken() {
             seen.lock()
                 .unwrap()
                 .push(std::fs::read(&at).unwrap_or_default());
-            std::fs::write(&at, b"a whole copy").unwrap();
+            std::fs::write(&at, b"x").unwrap();
             true
         })),
         ..Fake::default()
@@ -3840,7 +3884,7 @@ fn a_damaged_torrent_file_is_repaired_from_its_peers_and_taken() {
         [b"a copy with holes".to_vec()],
         "aria2c starts from the damaged copy"
     );
-    assert_eq!(std::fs::read(&file).unwrap(), b"a whole copy");
+    assert_eq!(std::fs::read(&file).unwrap(), b"x");
     assert!(
         text.contains("taken, a whole copy in place of a damaged one"),
         "{text}"
@@ -3977,13 +4021,23 @@ fn a_damaged_torrent_file_fetched_back_as_it_was_is_not_fetched_again() {
     let s = Setup::new();
     // The piece reaches into the notes, which no song brings, so the
     // store alone cannot check it.
-    let (key, file, fake) = damaged_at_source(
+    let (key, file, mut fake) = damaged_at_source(
         &s,
         &[
             ("Paper Comets.flac", b"a copy with holes"),
             ("notes.nfo", b"notes"),
         ],
     );
+    let SourceKey::Torrent(t) = &key else {
+        unreachable!()
+    };
+    let notes = (s.dir.path().join("home/partial/torrent").join(t.hash()))
+        .join("files")
+        .join("2.nfo");
+    fake.on_stream = Some(Box::new(move |_: &[String]| {
+        std::fs::write(&notes, b"notes").unwrap();
+        true
+    }));
     let (_, text) = s.run(&fake, &["sync", "--offline"]);
     let state = crate::state::State::load(&s.dir.path().join("home")).unwrap();
     assert_eq!(
@@ -10723,10 +10777,13 @@ fn a_torrent_is_taken_up_through_no_link_out_of_its_folder() {
     let saw = seen.clone();
     let fake = Fake {
         on_stream: Some(Box::new(move |_: &[String]| {
+            let scan = partial.join("files").join("2.png");
             saw.lock().unwrap().extend([
                 std::fs::read(partial.join("files").join("1.flac")).ok(),
-                std::fs::read(partial.join("files").join("2.png")).ok(),
+                std::fs::read(&scan).ok(),
             ]);
+            // The scan's part of the song's piece, from its peers.
+            std::fs::write(scan, b"x").unwrap();
             true
         })),
         ..Fake::default()
