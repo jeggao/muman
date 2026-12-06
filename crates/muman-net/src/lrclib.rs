@@ -283,13 +283,15 @@ pub mod testing {
 
     /// Answers each GET from the first record whose path fragment the
     /// URL holds; 404 for any other. A `refusing` server answers every
-    /// GET with a 429, and an `unreachable` one is never reached, as on
-    /// a network that is down.
+    /// GET with a 429, as it does each GET whose URL holds a fragment of
+    /// `refuses`, and an `unreachable` one is never reached, as on a
+    /// network that is down.
     #[derive(Debug, Default)]
     pub struct Server {
         pub answers: Vec<(String, Vec<u8>)>,
         pub asked: Mutex<Vec<String>>,
         pub refusing: bool,
+        pub refuses: Vec<String>,
         pub unreachable: bool,
     }
 
@@ -302,6 +304,13 @@ pub mod testing {
         #[must_use]
         pub fn answer_bytes(mut self, fragment: &str, body: &[u8]) -> Self {
             self.answers.push((fragment.into(), body.to_vec()));
+            self
+        }
+
+        /// One service refusing while the others answer.
+        #[must_use]
+        pub fn refuse(mut self, fragment: &str) -> Self {
+            self.refuses.push(fragment.into());
             self
         }
     }
@@ -318,7 +327,7 @@ pub mod testing {
             if self.unreachable {
                 return Err(TransportError::Unreachable("connection refused".into()));
             }
-            if self.refusing {
+            if self.refusing || self.refuses.iter().any(|f| url.contains(f.as_str())) {
                 return Err(TransportError::Status {
                     code: 429,
                     body: "error code: 1015".into(),

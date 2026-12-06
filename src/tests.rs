@@ -7614,6 +7614,57 @@ fn lookups_on_a_network_that_is_down_wait_for_the_next_run_unrecorded() {
 }
 
 #[test]
+fn a_song_whose_acoustid_lookup_waits_for_the_next_run_is_not_searched_for_by_name() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = flacs().print("a.flac", words(1600, 1));
+    let sync = |server: &Server| {
+        let mut out = Vec::new();
+        let ok = run_with(
+            &s.job(&["sync"]),
+            &fake,
+            server,
+            None,
+            &mut out,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let searched = |server: &Server| {
+        server
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains("/ws/2/recording?"))
+    };
+    let refusing = Server::default()
+        .refuse("/v2/lookup")
+        .answer("/api/get?", RECORD);
+    let (_, text) = sync(&refusing);
+    assert!(
+        text.contains("AcoustID refuses requests for going too fast: 1 lookup(s) on acoustid wait"),
+        "{text}"
+    );
+    assert!(text.contains("lyrics from LRCLIB"), "{text}");
+    assert!(!searched(&refusing), "{text}");
+
+    let answer = format!(
+        r#"{{"status": "ok", "results": [{{"id": "x", "score": 0.95, "recordings": [
+            {{"id": "{MBID}", "title": "Song", "duration": 200, "sources": 9,
+              "artists": [{{"name": "Artist"}}]}}]}}]}}"#
+    );
+    let back = Server::default()
+        .answer("/v2/lookup?", &answer)
+        .answer(&format!("/ws/2/recording/{MBID}?"), &recording("tracks"));
+    let (ok, text) = sync(&back);
+    assert!(ok, "{text}");
+    assert!(text.contains("by its fingerprint on AcoustID"), "{text}");
+    assert!(!searched(&back), "{text}");
+}
+
+#[test]
 fn a_listed_record_no_longer_there_is_asked_for_again_only_when_due() {
     let s = Setup::new();
     s.file("home/sources/manual/a.flac");

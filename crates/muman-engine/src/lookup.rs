@@ -40,8 +40,10 @@
 //! network is down ([`crate::http::Unreachable`]), is recorded as nothing
 //! at all: it and the provider's other lookups that run, in its later
 //! rounds too, are put off to the next run, rather than each waiting out
-//! its timeout and then a failure's backoff. A service that answered with
-//! an error, or with what does not read, failed that lookup alone.
+//! its timeout and then a failure's backoff. A lookup put off is still
+//! due, so one that waits for it, as a search by name waits for AcoustID,
+//! waits to the next run too. A service that answered with an error, or
+//! with what does not read, failed that lookup alone.
 //!
 //! A listed record the store no longer holds is fetched again by its ID
 //! ([`refetch`]); one that fails, or that its service no longer has,
@@ -927,7 +929,9 @@ fn join(
 /// the lookups each source has made, and the providers whose service
 /// refused or could not be reached. A round asks [`ThisRun::admit`] alone,
 /// so a song makes at most one lookup per provider a run, such a provider
-/// is asked nothing more, and `per_run` counts the whole run.
+/// is asked nothing more, and `per_run` counts the whole run. A lookup
+/// such a provider put off counts as not made, so it is still due and
+/// what waits for it, as a search by name waits for AcoustID, waits on.
 #[derive(Debug, Default)]
 struct ThisRun {
     made: BTreeMap<Provider, usize>,
@@ -960,10 +964,12 @@ impl ThisRun {
         admitted
     }
 
-    /// `provider`'s service refused for going too fast, or could not be
-    /// reached: nothing more is asked of it.
-    fn refused(&mut self, provider: Provider) {
-        self.refusing.insert(provider);
+    /// `d`'s service refused for going too fast, or could not be reached:
+    /// nothing more is asked of it, and `d`, not made, stays due, so a
+    /// lookup that waits for it waits on to the next run.
+    fn put_off(&mut self, d: &Due) {
+        self.asked.remove(&(d.from.clone(), d.find));
+        self.refusing.insert(d.find);
     }
 }
 
@@ -1209,6 +1215,7 @@ pub fn run<R: Runner, W: Write>(
             if let Err(e) = &hit
                 && let Some(why) = http::put_off(e)
             {
+                this_run.put_off(&d);
                 put_off.entry(d.find).or_insert((0, why.to_string())).0 += 1;
                 continue;
             }
@@ -1457,7 +1464,6 @@ pub fn run<R: Runner, W: Write>(
             )?;
         }
         for (p, (n, why)) in put_off {
-            this_run.refused(p);
             crate::ui::warning(
                 acquire.out,
                 &format!("{why}: {n} lookup(s) on {p} wait for the next run"),

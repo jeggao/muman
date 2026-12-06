@@ -145,6 +145,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **`add --verbose` names a JSON tag file's value that is no text**: an
   object, as `"artist": {"name": …}`, or a number in a list of names was
   dropped unsaid.
+- **A song AcoustID puts off is not searched for by name**: when
+  AcoustID refused for going too fast, or could not be reached, its
+  lookups waited for the next run, but the same run searched MusicBrainz
+  for those songs by name, and AcoustID was never asked again, so a file
+  with wrong tags kept the wrong record.
 
 ## [0.11.2] - 2026-11-27
 

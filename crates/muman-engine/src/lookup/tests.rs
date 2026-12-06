@@ -324,10 +324,32 @@ fn a_run_makes_one_lookup_a_source_a_provider_and_asks_no_refusing_one() {
     assert_eq!(run.admit(all(), |_| 0).len(), 3);
     assert!(run.admit(all(), |_| 0).is_empty(), "each made already");
     let mut run = ThisRun::default();
-    run.refused(Provider::Lrclib);
+    run.put_off(&due_of(3, Provider::Lrclib));
     let left = run.admit(all(), |_| 0);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].find, Provider::MusicBrainz);
+}
+
+#[test]
+fn a_lookup_put_off_is_still_waited_for() {
+    let (_d, m, s, p) = own(true, &NAMED);
+    let mut run = ThisRun::default();
+    let first = run.admit(
+        due_in(&m, &s, &p, Ask::default(), &run.asked).unwrap(),
+        |_| 0,
+    );
+    let finds: Vec<Provider> = first.iter().map(|d| d.find).collect();
+    assert_eq!(finds, [Provider::Lrclib, Provider::AcoustId]);
+    run.put_off(&first[1]);
+    let next = run.admit(
+        due_in(&m, &s, &p, Ask::default(), &run.asked).unwrap(),
+        |_| 0,
+    );
+    assert_eq!(
+        next,
+        [],
+        "AcoustID waits for the next run, and its search by name with it"
+    );
 }
 
 #[test]

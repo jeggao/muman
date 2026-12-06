@@ -298,12 +298,12 @@ names the other mix, as `original stereo album mix` for a mono file.
 To send no fingerprints, set `enabled = false` under
 `[providers.acoustid]`.
 
-The search by name runs only when AcoustID finds nothing, and never
-for a song that lists a MusicBrainz record. A recording fits when it is
-no video, its length is within 3 s of the song's, and its names hold
-the song's. One titled exactly as the song wins over one whose title
-holds it, then one whose comment does not name the other mix than the
-song's audio. Then releases rank:
+The search by name runs only when AcoustID finds nothing or fails, not
+while it waits for the next run, nor for a song listing a MusicBrainz
+record. A recording fits when it is no video, its length is within 3 s
+of the song's, and its names hold the song's. One titled exactly as the
+song wins over one whose title holds it, then one whose comment does not
+name the other mix than the song's audio. Then releases rank:
 
 1. The song's own album, if it has one.
 1. A release that is no compilation, live album or soundtrack.
