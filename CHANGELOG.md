@@ -228,6 +228,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   to 9999, and `set` refused 0.4 but took 0.5, as both it and the
   message refusing a tempo now say: one that rounds to 1 to 9999, the
   whole number `TBPM` and `tmpo` hold.
+- **A query that opens a double quote and never closes it is
+  refused**: `muman list '"'` or `title:"paper` exited 0, matching only
+  songs holding a quote, where the same in a provider's `skip` was
+  refused. It exits 5 as other bad queries; a word may still start with
+  a single quote, as `'til`.
 
 ## [0.11.2] - 2026-11-27
 

@@ -28,11 +28,13 @@ Words quoted together, as `"paper comets"`, are still each a word of
 its own, so a script passing a query as one argument finds what the
 words typed apart find; all of them together may also name a file
 whole, as `"02 Tide.flac"`. Quotes read alike on the command line, where
-a script may pass them in one argument, and in a provider's `skip`. A field's text is one phrase:
-`title:"paper comets"` finds that title, not "Comets of Paper". A
-regular expression is matched against the field lower-cased and with
-its accents taken off, and its own accents are taken off too, so
-`title::^cafe` and `title::^café` both find "Café Noir".
+a script may pass them in one argument, and in a provider's `skip`, so a
+term that opens a double quote and never closes it is refused. A field's
+text is one phrase: `title:"paper comets"` finds that title, not
+"Comets of Paper". A regular expression is matched against the field
+lower-cased and with its accents taken off, and its own accents are
+taken off too, so `title::^cafe` and `title::^café` both find "Café
+Noir".
 
 A field is any tag, or one of these:
 

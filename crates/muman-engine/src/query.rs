@@ -10,9 +10,11 @@
 //! words typed apart find; all of it may still name a file whole, as
 //! `"02 tide.flac"`. Quotes around a term, or around a field's text, read
 //! alike whether a shell took them, as the song list's queries are split,
-//! or they reached muman in one argument. `field:text` a field containing
-//! the text, spaces and all, `field:=text` one equal to it, `field::regex`
-//! one matching it; `^` before any term negates it. A field, or a tag
+//! or they reached muman in one argument, so a word or a field's text
+//! that opens a double quote it never closes is refused, as a shell
+//! would; a single quote may start a word, as `'til`. `field:text` a
+//! field containing the text, spaces and all, `field:=text` one equal to
+//! it, `field::regex` one matching it; `^` before any term negates it. A field, or a tag
 //! `has:` asks for, that is no tag muman knows and that no song has is
 //! refused, so a misspelled one neither matches nothing nor, negated,
 //! every song.
@@ -830,6 +832,23 @@ mod tests {
         assert!(parse("title::(").is_err());
         assert!(parse(":x").is_err());
         assert!(parse("^").is_err());
+        for open in [
+            "\"",
+            "\"paper",
+            "^\"paper",
+            "title:\"paper",
+            "title:=\"paper",
+        ] {
+            assert!(
+                parse(open).is_err(),
+                "{open} opens a quote it does not close"
+            );
+        }
+        let manual = ["manual".to_string()].into();
+        Query::parse(&["manual:\"quote.flac".into()], &manual).unwrap();
+        for fine in ["'til", "'", "o\"clock", "title:\"paper\"", "title::\"x"] {
+            parse(fine).unwrap_or_else(|e| panic!("{fine}: {e:#}"));
+        }
     }
 
     #[test]

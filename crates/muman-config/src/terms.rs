@@ -67,6 +67,14 @@ fn unquoted(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+/// Whether `text` opens a double quote it never closes: a slip, as a
+/// shell would refuse, that would find only the songs holding a quote. A
+/// single quote may start a word, as `'til`.
+fn unclosed(text: &str) -> bool {
+    text.strip_prefix('"')
+        .is_some_and(|rest| !rest.contains('"'))
+}
+
 impl Query {
     /// Parse the terms of a query. `extractors` are the key schemes in
     /// use, so `youtube.com:<id>` names a key where `composer:quill` names
@@ -130,6 +138,7 @@ impl Query {
                 bail!("`{raw}` is an empty term");
             }
             let test = match body.split_once(':') {
+                None if unclosed(body) => bail!("`{raw}` opens a quote it does not close"),
                 None => Test::Word(fold(body)),
                 Some(("", _)) => bail!("`{raw}` names no field"),
                 Some((scheme, rest))
@@ -158,6 +167,8 @@ impl Query {
                             .build()
                             .with_context(|| format!("`{raw}`"))?;
                         Test::Matches(field, re)
+                    } else if unclosed(rest.strip_prefix('=').unwrap_or(rest)) {
+                        bail!("`{raw}` opens a quote it does not close");
                     } else {
                         let (exact, text) = match rest.strip_prefix('=') {
                             Some(text) => (true, fold(unquoted(text))),
