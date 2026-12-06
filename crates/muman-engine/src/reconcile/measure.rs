@@ -92,9 +92,8 @@ fn located_where(
 /// Whether [`measure`] reads `l` again at time `now`, not asked to retry:
 /// unless it failed to read as it is and is not due to be read again.
 fn read_again(state: &State, l: &Located, now: u64) -> bool {
-    state.failures.get(&l.key).is_none_or(|f| {
-        f.step != Step::Measure || f.due_to_read(&l.rev(), &facts::reading(l.kind), now)
-    })
+    (state.failures.get(&l.key))
+        .is_none_or(|f| !f.unread() || f.due_to_read(&l.rev(), &facts::reading(l.kind), now))
 }
 
 /// The sources of `keys` the store holds whose facts hold for their file,

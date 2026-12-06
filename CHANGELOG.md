@@ -176,6 +176,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   found, then said not to decode, and the lookup was not made again
   before its recheck. A cover whose segments or chunks stop short of
   the end they promise now fails the lookup as an error page does.
+- **A torrent's file that reads as no audio, its torrent holding those
+  bytes, is fetched no more**: muman said it was not fetched again, yet
+  every `sync`, `sync --retry` among them, ran aria2c for it again and
+  measured it again.
 
 ## [0.11.2] - 2026-11-27
 

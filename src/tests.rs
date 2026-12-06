@@ -4001,6 +4001,37 @@ fn a_damaged_torrent_file_fetched_back_as_it_was_is_not_fetched_again() {
 }
 
 #[test]
+fn a_torrent_file_that_does_not_read_fetched_back_as_it_was_is_not_fetched_again() {
+    let s = Setup::new();
+    let (key, file, _) = damaged_at_source(&s, &[("Paper Comets.flac", b"not audio at all")]);
+    let fake = Unprobed(Fake::default());
+    let mut said = String::new();
+    for _ in 0..3 {
+        said += &s.run(&fake, &["sync"]).1;
+    }
+    assert_eq!(aria2c_runs(&fake.0), 1, "{said}");
+    assert_eq!(
+        said.matches("holds its torrent's own bytes, every piece checking")
+            .count(),
+        1,
+        "{said}"
+    );
+    let (_, text) = s.run(&fake, &["sync", "--retry"]);
+    assert!(!text.contains("Fetching"), "{text}");
+    assert!(text.contains(&format!("Could not read {key}")), "{text}");
+    assert_eq!(aria2c_runs(&fake.0), 1);
+
+    let (_, report) = s.report(&fake.0, &["check"]);
+    assert!(report.contains("to mend"), "{report}");
+    std::fs::write(&file, b"not audio, changed").unwrap();
+    let (_, text) = s.run(&fake, &["sync"]);
+    assert!(
+        text.contains("Fetching 1 damaged torrent file(s) again"),
+        "a file changed starts over: {text}"
+    );
+}
+
+#[test]
 fn status_changes_nothing() {
     let s = Setup::new();
     s.file("home/sources/manual/a.flac");
