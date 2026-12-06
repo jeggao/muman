@@ -241,6 +241,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   `[tools.aria2c] command` passed every check; a fetch then failed, and
   `info` said the command `names , which is no program found`. Both
   stop with exit code 2, as an empty command for ffmpeg does.
+- **A device name's `_` stays within the name's limit**: a folder or
+  file named as a device, as `nul.` and a long title, took its `_`
+  after it was cut to `max_folder_bytes` or `max_name_bytes`, one byte
+  over; at 255, a folder no filesystem can make.
+- **`restrict = "ascii"` leaves nothing outside ASCII in a path**: a
+  `:` or `?` the `[library] template` spells itself became its
+  full-width lookalike; it becomes `_`, as in a tag value.
 
 ## [0.11.2] - 2026-11-27
 

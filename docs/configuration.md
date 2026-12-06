@@ -451,7 +451,7 @@ restrict` sets how far that goes:
 |---|---|
 | `none` | Only `/`, `\` and control characters, which no filesystem allows or Windows reads as a folder |
 | `windows` | Also what Windows, FAT and most phones refuse: `\ : * ? " < > \|`, trailing dots and spaces, and device names such as `CON` or `nul.txt` |
-| `ascii` | As `windows`, and transliterates everything else to ASCII |
+| `ascii` | As `windows`, each refused character as `_` rather than its lookalike, and transliterates everything else to ASCII |
 
 Refused characters become their full-width lookalikes (`：`, `？`, `⧸`
 and so on), as yt-dlp names its files, so a title stays readable. A

@@ -5,14 +5,15 @@
 //! A name is made safe the same way on every system, so a library copies
 //! between them: by default anything Windows, FAT or a phone refuses is
 //! replaced, `/` by `⧸` and the rest by their full-width lookalikes as
-//! yt-dlp does (`：？＊＂＜＞｜⧹`); control characters go, and those that
+//! yt-dlp does (`：？＊＂＜＞｜⧹`), or by `_` under `ascii`, which leaves
+//! nothing outside ASCII; control characters go, and those that
 //! reorder the text around them, which can make a name read as another;
 //! a value that would name nothing visible, as dots and spaces alone or
 //! a zero-width space before a dot Windows drops, counts as none;
 //! leading dots (hidden files) and trailing dots and spaces (which
 //! Windows drops) are trimmed with every space among them, an ideographic
 //! one too; and a reserved device name such as `CON` or `nul.txt` gets a
-//! `_`. Limits are counted in UTF-8 bytes, which no filesystem's own
+//! `_`, within the name's limit. Limits are counted in UTF-8 bytes, which no filesystem's own
 //! count exceeds, and a name is cut between graphemes, the characters a
 //! reader sees, so a cut keeps a flag or an accented letter whole or
 //! drops it; a grapheme longer than the room alone is cut between code
@@ -335,19 +336,20 @@ impl Naming {
             .filter(|c| !c.is_control() && !reorders(*c))
             .map(
                 |c| match LOOKALIKES.iter().find(|(f, _)| f.starts_with(c)) {
+                    _ if self.forbidden(c) && self.restrict == Restrict::Ascii => '_',
                     Some((_, to)) if self.forbidden(c) => to.chars().next().unwrap_or('_'),
                     _ => c,
                 },
             )
             .collect();
+        let trailing = |c: char| c == '.' || c.is_whitespace();
         let mut out = cut(trim_dots(&safe), limit);
         if self.restrict != Restrict::None || cfg!(windows) {
-            out = out
-                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-                .to_string();
+            out = out.trim_end_matches(trailing).to_string();
             if reserved(&out) {
                 let at = out.find('.').unwrap_or(out.len());
                 out.insert(at, '_');
+                out = cut(&out, limit).trim_end_matches(trailing).to_string();
             }
         }
         out.trim_end().to_string()
