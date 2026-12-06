@@ -122,11 +122,12 @@ impl Record {
     /// The `.lrc` it is kept as: timed lines when it has them, its
     /// length stated, so a song of another length is told apart. A
     /// length the lyrics state of their own gives way to the record's, so
-    /// the file states one.
+    /// the file states one; a record's length of none or below is none.
     #[must_use]
     pub fn lrc(&self) -> String {
         let mut text = String::new();
-        if let Some(d) = self.duration {
+        let duration = self.duration.filter(|d| *d > 0.0);
+        if let Some(d) = duration {
             let cs = (d * 100.0).round() as i64;
             let _ = writeln!(
                 text,
@@ -147,7 +148,7 @@ impl Record {
                 .is_some_and(|l| l.eq_ignore_ascii_case("[length:"))
         };
         for line in body.unwrap_or_default().lines() {
-            if !(self.duration.is_some() && length(line)) {
+            if !(duration.is_some() && length(line)) {
                 text.push_str(line);
                 text.push('\n');
             }
@@ -397,6 +398,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.lrc(), "[length:05:53.00]\n[00:01.00]Paper comets\n");
+    }
+
+    #[test]
+    fn a_length_below_zero_is_not_stated() {
+        let r: Record =
+            serde_json::from_str(r#"{"id": 1, "duration": -0.4, "plainLyrics": "Paper comets"}"#)
+                .unwrap();
+        assert_eq!(r.lrc(), "Paper comets\n");
     }
 
     fn found(records: &str) -> Found {

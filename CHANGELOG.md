@@ -169,6 +169,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   MusicBrainz release's title, a magnet link's name, or a playlist's or
   video's title was printed as it was, so the rest of the name read as a
   line of muman's own. It shows as `�`, as a carriage return does.
+- **An LRCLIB record's length below zero is not written**: the lyrics
+  kept from such a record stated it as `[length:00:00.-40]`.
 
 ## [0.11.2] - 2026-11-27
 
