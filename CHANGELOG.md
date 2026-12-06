@@ -51,6 +51,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   to the sample, and are held to it. A FLAC cut to 99% of its bytes
   passed as whole, was copied with its last frame broken and a length
   it did not hold, and won over a whole copy.
+- **A FLAC copied from one whose STREAMINFO understates its length
+  states the whole length**: a FLAC of 40 s stating 20 s was copied
+  stating 20 s, the length players show and seek by. The count its last
+  frame gives is written, as for a FLAC stating none.
 
 ## [0.11.2] - 2026-11-27
 
