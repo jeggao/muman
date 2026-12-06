@@ -270,7 +270,9 @@ audio, or a cue sheet that splits one song's file into tracks.
 
 `--to` names the songs with a query instead of matching; quote the
 query as one word. For a picture it names every song to give it to,
-for a cue sheet the songs its tracks go among:
+for a cue sheet the songs its tracks go among. Lyrics that state
+another length than the song's are refused even so, as the song would
+never take them:
 
 ```bash
 muman add "Lantern Weather.lrc"

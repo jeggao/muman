@@ -133,6 +133,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   `[offset:]` moving every line out of the song left an `.lrc` of its
   ID tags alone, `[ti:]` and `[ar:]`, in the library and inside the
   song.
+- **`add --to` refuses lyrics of another length**: `add words.lrc --to
+  SONG`, whose `[length:]` is far off the song's, listed the file and
+  exited 0, though the song never takes such lyrics unpinned. It is now
+  not added, said so, and `add` exits with code 5.
 
 ## [0.11.2] - 2026-11-27
 
