@@ -314,6 +314,19 @@ pub const HI_RES_HZ: u32 = 48_000;
 /// upsampled: past the 24 kHz audio at 48 kHz holds, so a 48 kHz master
 /// made larger is caught as a CD is.
 pub const UPSAMPLED_HZ: f64 = 24_500.0;
+/// How far past half the rate of the audio it was upsampled from, as a
+/// share of that half, a copy may measure. A resampler whose filter has
+/// not fallen far by that half lets the band under it through mirrored
+/// above it, an image that begins where the source's own top falls,
+/// mirrored about that half. Upsampled by ffmpeg's default resampler to
+/// 48 to 192 kHz, recordings sounding to 20.7 to 22.05 kHz at 44.1 kHz
+/// measured 24 to 25.5 kHz, and one sounding to 20.2 kHz no wider than
+/// itself; to 96 and 192 kHz, recordings sounding to 24 kHz at 48 kHz
+/// measured 27.4 and 27.8 kHz: 0.16 of the half at the most. Through
+/// soxr none measured past 21.8 kHz; through ffmpeg's resampler with a
+/// `filter_size` of 8, each measured its whole band, an image no share
+/// holds.
+pub const IMAGE_SHARE: f64 = 0.2;
 /// The bandwidth under which lossless audio at [`HI_RES_HZ`] or lower was
 /// made from lossy audio: past the 16 to 17.4 kHz MP3 and AAC at 128
 /// kbit/s reach, under the 20 kHz a converter's own filter stops at.

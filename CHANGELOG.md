@@ -301,6 +301,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   Of copies that count alike within an encoder's noise of each other,
   one in a codec that fills past a lowpass now ranks after one in a
   codec that fills less.
+- **A copy upsampled from a CD-rate copy never beats it**: ffmpeg's
+  default resampler leaves an image of the band under 22.05 kHz past
+  it, so a 44.1 kHz recording upsampled to 96 kHz measured 25.1 kHz,
+  and to 48 kHz 24 kHz, and won over its original in either order;
+  made 24-bit, it won on its bits too. Such a copy now counts no wider
+  than the lower-rate lossless copy it may have been made from and
+  ranks after it.
 
 ## [0.11.2] - 2026-11-27
 
