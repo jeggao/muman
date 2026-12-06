@@ -98,6 +98,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   a folder's cover written again after the old one went with a song to
   another folder. `undo` refused, saying the path was taken by the very
   file the run wrote there, and every `undo` after stopped at that run.
+- **Clearing what a stopped run left takes the folder it empties**: a
+  run stopped while it wrote a new folder's first songs left that
+  folder empty once `undo` or the next `sync` removed the half-written
+  files, and `check` did not name it.
 
 ## [0.11.2] - 2026-11-27
 
