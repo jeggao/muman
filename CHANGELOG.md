@@ -121,6 +121,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   one.cue`, whose one `FILE "03 Tide.flac"` names a song's file, said it
   matched no song and was refused, while a sheet of two tracks named
   both songs so.
+- **`add --verbose` says a tag file's value it cuts**: a value over
+  4 KiB, as a long `COMMENT=`, was set by hand as its first 4 KiB,
+  ending mid-word, and nothing said so.
 
 ## [0.11.2] - 2026-11-27
 

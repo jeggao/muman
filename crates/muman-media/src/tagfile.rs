@@ -27,8 +27,10 @@
 //! skipped rather than dropped unsaid.
 //!
 //! A name is given at most `MOST_VALUES` values, and a song or an
-//! album at most `MOST_NAMES` names, the rest reported as skipped; and
-//! at most `MOST_SKIPPED` reasons are reported. A song's artists,
+//! album at most `MOST_NAMES` names, the rest reported as skipped; a
+//! value is cut to its first `MOST_BYTES` bytes, the longest a source
+//! may offer, and the cut reported too; and at most `MOST_SKIPPED`
+//! reasons are reported. A song's artists,
 //! performers or genres run to a few dozen at the most, and Picard writes
 //! a hundred names or so, but each value and name is looked for among
 //! those before it, so a file of tens of thousands of them, as no tagger
@@ -157,7 +159,8 @@ impl Sheet {
             .filter(|c| !c.is_control() || *c == '\n')
             .collect();
         let mut value = cleaned.trim();
-        if value.len() > MOST_BYTES {
+        let cut = value.len() > MOST_BYTES;
+        if cut {
             let mut end = MOST_BYTES;
             while !value.is_char_boundary(end) {
                 end -= 1;
@@ -170,6 +173,9 @@ impl Sheet {
         if skipped(key) {
             self.skip(format!("{key}, which describes another file"));
             return;
+        }
+        if cut {
+            self.skip(format!("{key}'s value past its first {MOST_BYTES} bytes"));
         }
         let mut full = None;
         let mut put = |key: &str, value: String| {
@@ -845,6 +851,10 @@ mod tests {
         let sheet = read(Path::new("a.txt"), &long).unwrap();
         let title = &values(&sheet.tracks[0].tags, "TITLE")[0];
         assert!(title.len() <= MOST_BYTES && !title.contains('\u{7}'));
+        assert_eq!(
+            sheet.skipped,
+            [format!("TITLE's value past its first {MOST_BYTES} bytes")]
+        );
     }
 
     #[test]

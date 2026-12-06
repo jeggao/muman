@@ -210,8 +210,9 @@ may keep its timed lyrics over new untimed ones; pin the new ones with
 pictures, lyrics and encoder names describe another file and are
 skipped. A beets field sets the Vorbis comment Picard writes it as,
 `label` as `LABEL`. One Picard has no name for is skipped, and beets'
-own fields, as its path and bitrate, set nothing. `--verbose` names
-each tag skipped.
+own fields, as its path and bitrate, set nothing. A value over 4 KiB is
+cut to its first 4 KiB. `--verbose` names each tag skipped, and each
+value cut.
 
 ### How a file finds its song
 
