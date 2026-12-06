@@ -60,6 +60,11 @@ fn markup_and_subtitle_escapes_are_no_text() {
         run("[00:01.00]<00:01.00>rain <00:01.50>falls a < b {c}\n"),
         "[00:01.00]<00:01.00>rain <00:01.50>falls a < b {c}\n"
     );
+    assert_eq!(
+        run("[00:01.00]&lt;i&gt;Lantern&lt;/i&gt; &amp; rain\n[00:02.00]I &lt;3 the quay\n"),
+        "[00:01.00]Lantern & rain\n[00:02.00]I <3 the quay\n",
+        "markup written as entities is markup"
+    );
 }
 
 #[test]
@@ -306,7 +311,7 @@ fn every_rule_reading_the_song_is_named() {
 const SAMPLES: [&str; 9] = [
     "\n[00:01.00] <b>Paper comets</b>\\h \n[00:00.50]\"Paper Comets\"\n[00:00.60]Art: @someone\n",
     "[length:03:00]\n\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
-    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) Quay &amp; lamps\n[00:02.00]Pier\n",
+    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) &lt;i&gt;Quay&lt;/i&gt; &amp; lamps\n[00:02.00]Pier\n",
     "[00:08.00]I don't\n[00:09.00]I don't know\n[00:09.50]I don't know what it is\n[00:11.00]to feel\n",
     "[00:01.00]Marlo Venn feat. Ada Quill\n[00:02.00]Voice  Rin Hollow\n[00:03.00]The lamps\n",
     "[00:01.00]灯台の夢\u{3000}雨\u{200b}\n[00:02.00]*GuitarSolo*\n[00:03.00]詞：ほしのきり\n",

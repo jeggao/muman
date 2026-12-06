@@ -360,13 +360,14 @@ fn unmarked(line: &str) -> String {
     out
 }
 
+/// Each line without markup ([`unmarked`]), its HTML entities read
+/// first, so markup written as entities, as `&lt;i&gt;`, goes too.
 fn markup(l: &mut Lyrics, _: &Context<'_>) {
     l.edit_texts(|text| {
-        let text = unmarked(text)
+        unmarked(&html_escape::decode_html_entities(text))
             .replace("\\h", " ")
             .replace("\\N", " ")
-            .replace("\\n", " ");
-        html_escape::decode_html_entities(&text).into_owned()
+            .replace("\\n", " ")
     });
 }
 

@@ -267,6 +267,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **Untimed lyrics open with a line of words**: ID tags followed by a
   blank line, as `[ti:]`, `[ar:]` and then the first stanza, left the
   lyrics opening with that blank line once the tags were dropped.
+- **Markup written as HTML entities is dropped from lyrics**:
+  `&lt;i&gt;` read as `<i>` only after markup was dropped, so it was
+  written into the lyrics, while `<i>` itself was dropped.
 
 ## [0.11.2] - 2026-11-27
 
