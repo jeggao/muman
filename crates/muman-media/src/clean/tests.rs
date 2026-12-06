@@ -600,6 +600,15 @@ fn each_rule_names_itself_and_stops_when_switched_off() {
 }
 
 #[test]
+fn deep_brackets_are_cleaned_in_one_pass() {
+    let (open, close) = ("(".repeat(20_000), ")".repeat(20_000));
+    let empty = format!("Paper Comets {open}{close}");
+    assert_eq!(upload(&empty, &[]), "Paper Comets");
+    let doubled = format!("Paper Comets {open}Lantern Mix{close}");
+    assert_eq!(upload(&doubled, &[]), "Paper Comets (Lantern Mix)");
+}
+
+#[test]
 fn with_every_rule_off_nothing_changes() {
     for (title, credited, _, _) in PAIRS {
         let c = run(Field::Title, &[title], false, credited, &Settings::none());

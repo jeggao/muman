@@ -270,6 +270,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **Markup written as HTML entities is dropped from lyrics**:
   `&lt;i&gt;` read as `<i>` only after markup was dropped, so it was
   written into the lyrics, while `<i>` itself was dropped.
+- **A tag of deeply nested brackets is cleaned in one pass**: each level
+  of brackets, as in `((( )))`, took every rule another pass over the
+  whole value, so cleaning took time quadratic in its length.
 
 ## [0.11.2] - 2026-11-27
 
