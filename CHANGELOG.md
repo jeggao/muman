@@ -37,6 +37,28 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **The sample-by-sample comparison counts up to its total**: for one
   song of two copies its progress read `Comparing: 2/1`, recordings
   decoded counted against songs.
+- **A damaged source is never said to lack more in holes than it
+  lacks**: a FLAC with flipped bits read as lacking `41 s of its audio,
+  52 s of it in holes`, where corrupt frame headers listed packets
+  apart that decoded all the same.
+- **A whole MP3 with other bytes after its audio is copied whole**: an
+  MP3 with a Xing header running more than a 16th past the bytes it
+  states, as with a large APEv2 tag at its end, was judged cut off by
+  the length ffmpeg guesses for it from its bitrate, and encoded to
+  Opus. Every source's damage is measured again, by one decode.
+- **A lossless file cut off by less than a second is damaged**: FLAC,
+  WavPack, TTA and PCM in WAVE, AIFF, Sun AU or CAF state their length
+  to the sample, and are held to it. A FLAC cut to 99% of its bytes
+  passed as whole, was copied with its last frame broken and a length
+  it did not hold, and won over a whole copy.
+- **A FLAC copied from one whose STREAMINFO understates its length
+  states the whole length**: a FLAC of 40 s stating 20 s was copied
+  stating 20 s, the length players show and seek by. The count its last
+  frame gives is written, as for a FLAC stating none.
+- **The guide says a hole in an MP3 or Ogg file reads as a cut**: it
+  said holes are found missing, but an MP3's frames carry no times, and
+  ffmpeg reads an Ogg file no further than a long hole, so a song made
+  from such an Ogg file ends at the hole.
 
 ## [0.11.2] - 2026-11-27
 

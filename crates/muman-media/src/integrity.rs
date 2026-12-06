@@ -43,17 +43,54 @@
 //! the two rules flagged exactly the three damaged files and nothing else,
 //! where the file's length against the packets' end flagged 41, one of them
 //! damaged.
+//!
+//! A format that states its length in samples and lists each packet's
+//! duration in them is held to the sample instead ([`exact`]): FLAC,
+//! WavPack and TTA, and PCM in WAVE, AIFF, Sun AU and CAF. A whole file of
+//! each, as ffmpeg 6.1 writes and reads it, holds the three lengths equal.
+//! [`SLACK_S`] let a FLAC of 40 s cut to 99% of its bytes pass as whole,
+//! its packets ending 0.19 s short and its broken last frame not decoding,
+//! so it was copied, stating audio it did not hold, and won over a whole
+//! copy. A FLAC that loses only part of its last frame lists that frame
+//! whole and fails to decode it: it reads as missing that frame, not cut.
+//! ALAC in CAF is no such format: its packets list no duration, and its
+//! length counts its last packet's padding.
+//!
+//! A hole reads as a cut where nothing times the packets after it. An
+//! MP3's frames carry no times, so ffmpeg times each by the frames before
+//! it: a megabyte zeroed in the middle of an MP3 of 300 s left no gap, its
+//! packets ending at 274 s, and ffmpeg read the zeros into a packet, so
+//! the bytes the packets hold do not show the hole either. ffmpeg's Ogg
+//! reader stops at a long hole: it read no further past one of 30 KB,
+//! where one of 15 KB left a gap, so an Opus file of 300 s with a megabyte
+//! zeroed at 150 s read as cut off there, and its song, encoded from what
+//! decodes, ends at the hole. Ogg's length, read from its last page, never
+//! shows a file cut short, so a cut in Ogg is always such a hole. FLAC and
+//! MP4 files with the same hole are found missing.
 
 use serde::{Deserialize, Serialize};
 
 use crate::source::SourceKey;
 
 /// Names the measure; a measure by another is taken again.
-pub const METHOD: &str = "integrity/6";
+pub const METHOD: &str = "integrity/8";
 
 /// Seconds the lengths may differ by before a source counts as damaged:
 /// containers round lengths, and Opus skips its first few milliseconds.
+/// An exact format's may differ by [`EXACT_SLACK_S`].
 pub const SLACK_S: f64 = 1.0;
+
+/// Seconds the lengths of an exact format ([`exact`]) may differ by: a
+/// whole file's agree to the sample, and ffprobe gives them to the
+/// microsecond.
+pub const EXACT_SLACK_S: f64 = 0.01;
+
+/// ffprobe's names of the formats that state their length in samples and
+/// list each packet's, whatever codec they hold.
+const EXACT: [&str; 3] = ["flac", "wv", "tta"];
+
+/// ffprobe's names of the formats that do so for PCM alone.
+const EXACT_PCM: [&str; 4] = ["wav", "aiff", "au", "caf"];
 
 /// Seconds, and the share of the length, a source may fall short of the
 /// length its site states, the more of the two: sites round to the
@@ -87,6 +124,10 @@ pub struct Measure {
     /// packets end.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guessed: bool,
+    /// Whether the file states its length in samples and lists each
+    /// packet's ([`exact`]), so that its lengths are held to the sample.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
     pub decoded: f64,
     /// Where the first packet starts and the last ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,17 +157,21 @@ pub enum Damage {
 
 impl Measure {
     /// The damage the lengths show, if any: a cut first, as a file cut
-    /// short may hold holes too.
+    /// short may hold holes too. No more of what is missing is put down to
+    /// holes than is missing: corrupt frame headers can list packets apart
+    /// that decode all the same, and a FLAC of 300 s with 200 bits flipped
+    /// lacked 41 s, its packets 52 s apart.
     #[must_use]
     pub fn damage(&self) -> Option<Damage> {
         let (start, end) = self.span?;
-        if let Some(said) = self.said.filter(|said| said - end > SLACK_S) {
+        let slack = if self.exact { EXACT_SLACK_S } else { SLACK_S };
+        if let Some(said) = self.said.filter(|said| said - end > slack) {
             return Some(Damage::Cut { said, ends: end });
         }
         let seconds = end - start - self.decoded;
-        (seconds > SLACK_S).then_some(Damage::Missing {
+        (seconds > slack).then_some(Damage::Missing {
             seconds,
-            holes: self.holes,
+            holes: self.holes.min(seconds),
         })
     }
 
@@ -148,22 +193,30 @@ impl Damage {
     #[must_use]
     pub fn describe(&self, key: &SourceKey) -> String {
         match *self {
-            Self::Cut { said, ends } => format!(
-                "{key} holds {ends:.0} s of audio where its stream says {said:.0} s: \
-                 cut off, as a copy or a download stopped"
-            ),
+            Self::Cut { said, ends } => {
+                let (ends, said) = apart(ends, said);
+                format!(
+                    "{key} holds {ends} s of audio where its stream says {said} s: \
+                     cut off, as a copy or a download stopped"
+                )
+            }
             Self::Missing { seconds, holes } if holes > SLACK_S => format!(
-                "{key} lacks {seconds:.0} s of its audio, {holes:.0} s of it in holes between \
-                 its packets, as a download that lost pieces leaves"
+                "{key} lacks {} s of its audio, {holes:.0} s of it in holes between \
+                 its packets, as a download that lost pieces leaves",
+                apart(seconds, 0.0).0
             ),
             Self::Missing { seconds, .. } => format!(
-                "{key} lacks {seconds:.0} s of its audio, which does not decode: \
-                 its packets are damaged"
+                "{key} lacks {} s of its audio, which does not decode: \
+                 its packets are damaged",
+                apart(seconds, 0.0).0
             ),
-            Self::Short { stated, ends } => format!(
-                "{key} holds {ends:.0} s of audio where its site says {stated:.0} s: \
-                 cut short, as a download stopped while it was written out"
-            ),
+            Self::Short { stated, ends } => {
+                let (ends, stated) = apart(ends, stated);
+                format!(
+                    "{key} holds {ends} s of audio where its site says {stated} s: \
+                     cut short, as a download stopped while it was written out"
+                )
+            }
         }
     }
 
@@ -193,6 +246,16 @@ impl Damage {
         };
         ((lost + SLACK_S) * 1000.0).round() as i64
     }
+}
+
+/// `a` and `b` seconds, to the fewest decimals, up to three, that tell
+/// them apart.
+fn apart(a: f64, b: f64) -> (String, String) {
+    let shown = |digits: usize| (format!("{a:.digits$}"), format!("{b:.digits$}"));
+    (0..3)
+        .map(shown)
+        .find(|(a, b)| a != b)
+        .unwrap_or_else(|| shown(3))
 }
 
 /// Where a stream's packets lie, from a `framecrc` list of them.
@@ -265,7 +328,16 @@ pub struct Found {
     pub said: Option<f64>,
     /// Whether ffprobe only guessed it ([`crate::probe::Probed::guessed`]).
     pub guessed: bool,
+    /// Whether the format is held to the sample ([`exact`]).
+    pub exact: bool,
     pub timeline: Option<Timeline>,
+}
+
+/// Whether audio of `codec` in a file of `format`, as ffprobe names them,
+/// is held to the sample ([`Measure::exact`]).
+#[must_use]
+pub fn exact(format: &str, codec: &str) -> bool {
+    EXACT.contains(&format) || (EXACT_PCM.contains(&format) && codec.starts_with("pcm_"))
 }
 
 /// The measure of `frames` decoded at `rate`, `unfinite` samples of them
@@ -278,6 +350,7 @@ pub fn measure(rate: Option<u32>, frames: u64, unfinite: u64, found: &Found) -> 
     Some(Measure {
         said: found.said,
         guessed: found.guessed,
+        exact: found.exact,
         decoded,
         span: found.timeline.map(|t| (t.start, t.end)),
         holes: found.timeline.map_or(0.0, |t| t.holes),
@@ -308,6 +381,7 @@ mod tests {
         let measure = Measure {
             said: Some(143.78),
             guessed: false,
+            exact: false,
             decoded: 143.78,
             span: Some((0.0, 143.78)),
             holes: 0.0,
@@ -385,6 +459,7 @@ mod tests {
         let found = Found {
             said,
             guessed: false,
+            exact: false,
             timeline: Timeline::parse(&list(packets)),
         };
         let frames = (decoded * 48_000.0).round() as u64;
@@ -418,6 +493,91 @@ mod tests {
             Some(Damage::Missing { holes, .. }) if holes == 0.0
         ));
         assert_eq!(measured(Some(10.0), &whole(10), 10.4).damage(), None);
+    }
+
+    #[test]
+    fn a_format_exact_to_the_sample_is_held_to_the_sample() {
+        let key = SourceKey::youtube("vid00000001");
+        let cut = Measure {
+            said: Some(40.0),
+            guessed: false,
+            exact: true,
+            decoded: 39.706,
+            span: Some((0.0, 39.807)),
+            holes: 0.0,
+            unfinite: 0,
+        };
+        let damage = cut.damage().unwrap();
+        assert!(
+            damage
+                .describe(&key)
+                .contains("holds 39.8 s of audio where its stream says 40.0 s: cut off"),
+            "{damage:?}"
+        );
+        assert_eq!(
+            Measure {
+                exact: false,
+                ..cut
+            }
+            .damage(),
+            None,
+            "a container that rounds"
+        );
+        let last_frame_broken = Measure {
+            span: Some((0.0, 40.0)),
+            decoded: 39.912,
+            ..cut
+        };
+        let damage = last_frame_broken.damage().unwrap();
+        assert!(
+            damage.describe(&key).contains("lacks 0.1 s of its audio"),
+            "{damage:?}"
+        );
+        let whole = Measure {
+            span: Some((0.0, 40.0)),
+            decoded: 40.0,
+            ..cut
+        };
+        assert_eq!(whole.damage(), None);
+
+        for (format, codec) in [("flac", "flac"), ("wav", "pcm_s24le"), ("wv", "wavpack")] {
+            assert!(exact(format, codec), "{format}");
+        }
+        for (format, codec) in [
+            ("caf", "alac"),
+            ("wav", "mp3"),
+            ("matroska,webm", "flac"),
+            ("ogg", "flac"),
+        ] {
+            assert!(!exact(format, codec), "{codec} in {format}");
+        }
+    }
+
+    #[test]
+    fn no_more_of_what_is_missing_lies_in_holes_than_is_missing() {
+        let measure = Measure {
+            said: Some(300.0),
+            guessed: false,
+            exact: false,
+            decoded: 259.0,
+            span: Some((0.0, 300.0)),
+            holes: 52.0,
+            unfinite: 0,
+        };
+        let damage = measure.damage().unwrap();
+        assert_eq!(
+            damage,
+            Damage::Missing {
+                seconds: 41.0,
+                holes: 41.0
+            }
+        );
+        let key = SourceKey::youtube("vid00000001");
+        assert!(
+            damage
+                .describe(&key)
+                .contains("lacks 41 s of its audio, 41 s of it in holes")
+        );
     }
 
     #[test]
@@ -459,15 +619,20 @@ mod tests {
 
     /// What the pass measures of audio holding samples that are no number,
     /// beside packets whole, gapped, out of order, listed with durations
-    /// no packet lasts, or none, and a length stated or guessed, with
-    /// [`METHOD`]. Version 5 measures as 4 did, the method it names aside,
-    /// from probes that take the length of every format not known to state
-    /// one for guessed, which 4 took for stated unless it was known not to.
-    /// Version 6 measures as 5 did, from probes that take the length a
-    /// WAVE, CAF or ASF header states where ffmpeg estimated one.
+    /// no packet lasts, or none, and a length stated or guessed, of a
+    /// format held to the sample or not, with [`METHOD`]. Version 5
+    /// measures as 4 did, the method it names aside, from probes that take
+    /// the length of every format not known to state one for guessed,
+    /// which 4 took for stated unless it was known not to. Version 6
+    /// measures as 5 did, from probes that take the length a WAVE, CAF or
+    /// ASF header states where ffmpeg estimated one. Version 7 measures as
+    /// 6 did, from probes that take the length of an MP3 running more than
+    /// a 16th past the bytes its Xing or Info tag states for guessed, as
+    /// ffmpeg's is. Version 8 records whether a format is held to the
+    /// sample.
     const WRITTEN: (&str, &str) = (
-        "integrity/6",
-        "a96d2411c3a392e02d46d20d6a914e2206a8726aface112bddbc5bec7dcb1610",
+        "integrity/8",
+        "d16bb227af9555cfd3044b10aef4cf82eb290789ffd41ca4a7d897c38552c1b6",
     );
 
     #[test]
@@ -491,15 +656,15 @@ mod tests {
             Some(vec![(60, 0), (0, 20), (20, 20), (500, 20)]),
             None,
             Some(trimmed),
+            Some(whole(3)),
         ];
         let mut digest = crate::testing::Digest::default();
-        for (said, packets) in [Some(3.5), None, Some(2.0), Some(3.0), Some(3.0)]
-            .into_iter()
-            .zip(packets)
-        {
+        let saids = [Some(3.5), None, Some(2.0), Some(3.0), Some(3.0), Some(3.5)];
+        for (n, (said, packets)) in saids.into_iter().zip(packets).enumerate() {
             let found = Found {
                 said,
                 guessed: said.is_none(),
+                exact: n == 5,
                 timeline: packets.and_then(|p| Timeline::parse(&list(&p))),
             };
             let mut pass = Pass::new(vec![Kind::Integrity]);
