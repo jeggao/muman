@@ -54,7 +54,7 @@ fn edit_with(h: &Home, steps: &[Step]) -> (bool, String, Vec<String>) {
         std::fs::write(path, saved)?;
         // A save a human makes lands on a later tick of the clock.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(later))?;
+        crate::platform::set_modified(path, later)?;
         Ok(())
     };
     let mut out = Vec::new();
@@ -145,7 +145,7 @@ fn a_source_listed_twice_is_said_by_the_file_s_own_numbers() {
             );
             std::fs::write(path, joined)?;
             let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
-            filetime::set_file_mtime(path, filetime::FileTime::from_system_time(later))?;
+            crate::platform::set_modified(path, later)?;
         }
         Ok(())
     };

@@ -569,7 +569,8 @@ fn lyrics_copied_with_new_times_are_still_muman_s() {
     let (ok, text) = s.run(&flacs(), &["sync"]);
     assert!(ok, "{text}");
     let lrc = s.dir.path().join("lib/Artist/Record/02 Song.lrc");
-    filetime::set_file_mtime(&lrc, filetime::FileTime::from_unix_time(86_400, 0)).unwrap();
+    let day_one = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    crate::platform::set_modified(&lrc, day_one).unwrap();
     let list = s.dir.path().join("home/songs.toml");
     let t = std::fs::read_to_string(&list).unwrap();
     let at = t.find("[lyrics.clean.packaging]").expect(&t);
@@ -4250,7 +4251,7 @@ fn edit_shows_where_each_tag_comes_from_and_hides_what_was_held() {
             text.replace("tags.genre = \"\"", "tags.genre = \"Folk\""),
         )?;
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(later))?;
+        crate::platform::set_modified(path, later)?;
         Ok(())
     };
     let mut p = crate::ui::MockPrompter::new();
@@ -9639,7 +9640,7 @@ fn a_source_touched_but_not_changed_is_not_measured_again() {
     let (ok, text) = s.run(&flacs(), &["sync"]);
     assert!(ok, "{text}");
     let later = SystemTime::now() + std::time::Duration::from_secs(3600);
-    filetime::set_file_mtime(&song, filetime::FileTime::from_system_time(later)).unwrap();
+    crate::platform::set_modified(Path::new(&song), later).unwrap();
     let fake = flacs();
     let (ok, text) = s.run(&fake, &["sync"]);
     assert!(ok, "{text}");
@@ -9836,7 +9837,7 @@ fn put_back_with_new_times(library: &Path) {
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, bytes).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(5);
-        filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(later)).unwrap();
+        crate::platform::set_modified(&file, later).unwrap();
     }
 }
 
@@ -10704,7 +10705,7 @@ fn survives_a_kill_at_every_step(
         // As old as a part a stopped run left long ago.
         let earlier = SystemTime::now() - std::time::Duration::from_secs(3600);
         for part in parts_in(&s) {
-            filetime::set_file_mtime(&part, filetime::FileTime::from_system_time(earlier)).unwrap();
+            crate::platform::set_modified(&part, earlier).unwrap();
         }
         recover(&s);
         assert_eq!(parts_in(&s), Vec::<PathBuf>::new(), "step {at}");

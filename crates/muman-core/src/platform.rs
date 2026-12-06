@@ -85,6 +85,26 @@ pub fn arrived(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
     modified.max(placed)
 }
 
+/// Set the modification time of `path`, a file or a folder. Windows opens
+/// it as `std::fs::set_times` does, which is newer than muman's minimum
+/// Rust: with backup semantics, without which no folder opens, and asking
+/// only the right to write its attributes.
+pub fn set_modified(path: &Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path)?;
+    file.set_modified(time)
+}
+
 /// `path` resolved through links as far as it exists, and the rest as
 /// written: a folder not made yet under a linked one, as macOS's `/var`
 /// is, resolves through that link as the folder made would.

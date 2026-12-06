@@ -25,7 +25,6 @@ clap = { workspace = true, features = ["env", "wrap_help"] }
 clap_complete.workspace = true
 ctrlc.workspace = true
 dunce.workspace = true
-filetime.workspace = true
 icu_properties.workspace = true
 regex.workspace = true
 serde_json.workspace = true
@@ -92,7 +91,6 @@ directories = "6"
 dunce = "1"
 ebur128 = "0.1.10"
 encoding_rs = "0.8"
-filetime = "0.2"
 html-escape = "0.3"
 httpdate = "1"
 icu_casemap = "2.3"

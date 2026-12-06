@@ -600,16 +600,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1195,7 +1185,6 @@ dependencies = [
  "ctrlc",
  "dunce",
  "encoding_rs",
- "filetime",
  "icu_properties",
  "lofty",
  "muman-config",
@@ -1252,7 +1241,6 @@ dependencies = [
  "deunicode",
  "directories",
  "dunce",
- "filetime",
  "httpdate",
  "icu_locale",
  "icu_properties",
@@ -1288,7 +1276,6 @@ dependencies = [
  "anstream",
  "anyhow",
  "chrono",
- "filetime",
  "lofty",
  "muman-config",
  "muman-core",

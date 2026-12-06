@@ -1835,8 +1835,7 @@ mod tests {
         let d = dirs(dir.path());
         let file = touch(dir.path(), "sources/manual/a.flac");
         let later = SystemTime::now() + Duration::from_secs(60);
-        let ahead = filetime::FileTime::from_system_time(later + Duration::from_secs(7200));
-        filetime::set_file_mtime(&file, ahead).unwrap();
+        crate::platform::set_modified(&file, later + Duration::from_secs(7200)).unwrap();
         let store = Store::scan(&d).unwrap();
         assert_eq!(
             store.unlisted(&BTreeSet::new(), later, SETTLING),
@@ -1966,10 +1965,10 @@ mod tests {
                 .rev()
         };
         let before = rev(&d);
-        let modified = filetime::FileTime::from_last_modification_time(&file.metadata().unwrap());
+        let modified = file.metadata().unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&file, "sources/manual/A.flac").unwrap();
-        filetime::set_file_mtime(&file, modified).unwrap();
+        crate::platform::set_modified(&file, modified).unwrap();
         let after = rev(&d);
         assert_ne!(before, after);
         assert_eq!(stamp_of_rev(&before), stamp_of_rev(&after));
