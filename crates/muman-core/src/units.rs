@@ -380,7 +380,9 @@ impl TryFrom<Written> for Frequency {
             Written::Whole(n) => u32::try_from(n)
                 .map(Self)
                 .map_err(|_| format!("{n} Hz is not a frequency")),
-            Written::Real(n) => whole(n).map(Self).ok_or_else(|| format!("{n} Hz")),
+            Written::Real(n) => whole(n)
+                .map(Self)
+                .ok_or_else(|| format!("{n} Hz is not a frequency")),
             Written::Text(t) => t.parse(),
         }
     }
@@ -776,6 +778,14 @@ mod tests {
             "9999999999999 kHz".parse::<Frequency>().unwrap_err(),
         ] {
             assert!(e.contains("out of range"), "{e}");
+        }
+        for e in [
+            Written::Whole(1 << 40),
+            Written::Real(1e12),
+            Written::Real(-3.0),
+        ] {
+            let e = Frequency::try_from(e).unwrap_err();
+            assert!(e.ends_with("Hz is not a frequency"), "{e}");
         }
         assert!(
             "soon"

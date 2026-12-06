@@ -233,6 +233,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   songs holding a quote, where the same in a provider's `skip` was
   refused. It exits 5 as other bad queries; a word may still start with
   a single quote, as `'til`.
+- **A frequency too large says what is wrong**: `[audio.pick.bandwidth]
+  step = 1e12` was refused with `1000000000000 Hz` alone; it says the
+  number is not a frequency, as a whole number does.
 
 ## [0.11.2] - 2026-11-27
 
