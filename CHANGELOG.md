@@ -180,6 +180,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   bytes, is fetched no more**: muman said it was not fetched again, yet
   every `sync`, `sync --retry` among them, ran aria2c for it again and
   measured it again.
+- **A torrent's song file that reads as no audio is not listed**: `add`
+  names it among the files it could not add, as it does a file of your
+  own. It was listed as a song with no artist or title, which every
+  `sync` failed to write.
 
 ## [0.11.2] - 2026-11-27
 

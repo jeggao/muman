@@ -2665,6 +2665,41 @@ fn aria2c(metainfo: Vec<u8>, hash: String, runs: Arc<Mutex<Vec<Vec<String>>>>) -
 }
 
 #[test]
+fn a_torrents_song_file_that_reads_as_no_audio_is_not_listed() {
+    let s = Setup::new();
+    let bytes = crate::testing::metainfo(
+        "Lantern Weather",
+        &["01 Paper Comets.flac", "02 Rooms of Salt.flac"],
+    );
+    let hash = crate::torrent::Metainfo::read(&bytes)
+        .unwrap()
+        .hash()
+        .to_string();
+    let file = s.dir.path().join("Lantern Weather.torrent");
+    std::fs::write(&file, &bytes).unwrap();
+    let mut fake = aria2c(bytes, hash.clone(), Arc::default());
+    fake.probes
+        .insert(0, ("Rooms of Salt".into(), "not json".into()));
+    let e = run_with(
+        &s.job(&["add", "--no-match", file.to_str().unwrap()]),
+        &fake,
+        &Server::default(),
+        None,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    let said = format!("{e:#}");
+    assert_eq!(
+        said,
+        "1 file(s) could not be added: Lantern Weather: 02 Rooms of Salt.flac, which reads as \
+         no audio"
+    );
+    let key = SourceKey::parse(&format!("torrent:{hash}/01 Paper Comets.flac")).unwrap();
+    assert_eq!(s.songs(), [vec![key]]);
+}
+
+#[test]
 fn a_torrents_song_files_are_fetched_and_listed_and_the_rest_left() {
     let s = Setup::new();
     let bytes = crate::testing::metainfo(
