@@ -1606,16 +1606,26 @@ pub fn key_array(keys: &[SourceKey]) -> Item {
     value(keys.iter().map(ToString::to_string).collect::<Array>())
 }
 
-fn listed_keys(t: &Table) -> Vec<String> {
+/// The keys `t` lists, each as [`spelled`] writes it.
+pub(crate) fn listed_keys(t: &Table) -> Vec<String> {
     t.get("sources")
         .and_then(Item::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(Value::as_str).map(spelled).collect())
         .unwrap_or_default()
+}
+
+/// The key written as `text` as muman writes it, so an edit finds a song
+/// by any spelling of a key it lists, as a path with `//` or in NFD;
+/// `text` as it is when it does not parse.
+pub(crate) fn spelled(text: &str) -> String {
+    SourceKey::parse(text).map_or_else(|_| text.to_string(), |k| k.to_string())
+}
+
+/// Whether `t`'s `name` names the key `key` writes, however it is spelled.
+fn names_key(t: &Table, name: &str, key: &str) -> bool {
+    t.get(name)
+        .and_then(Item::as_str)
+        .is_some_and(|k| spelled(k) == key)
 }
 
 // One match over every kind of edit.
@@ -1706,10 +1716,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 .as_array_of_tables_mut()
                 .context("`album` is not a list of tables")?;
             let text = source.to_string();
-            if !list
-                .iter()
-                .any(|t| t.get("source").and_then(Item::as_str) == Some(text.as_str()))
-            {
+            if !list.iter().any(|t| names_key(t, "source", &text)) {
                 let mut album = Table::new();
                 album.insert("source", value(text));
                 if let Some(n) = tracks {
@@ -1736,7 +1743,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                             .collect();
                         song.insert("sources", key_array(&keys));
                         for pin in ["audio", "cover", "lyrics"] {
-                            if song.get(pin).and_then(Item::as_str) == Some(from.as_str()) {
+                            if names_key(song, pin, &from) {
                                 song.insert(pin, value(to.clone()));
                             }
                         }
@@ -1760,7 +1767,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                             .collect();
                         song.insert("sources", key_array(&keys));
                         for pin in ["audio", "cover", "lyrics"] {
-                            if song.get(pin).and_then(Item::as_str) == Some(text.as_str()) {
+                            if names_key(song, pin, &text) {
                                 song.remove(pin);
                             }
                         }
@@ -1791,7 +1798,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                         .collect();
                     song.insert("sources", key_array(&keys));
                     for pin in ["audio", "cover", "lyrics"] {
-                        if song.get(pin).and_then(Item::as_str) == Some(old_text.as_str()) {
+                        if names_key(song, pin, &old_text) {
                             song.remove(pin);
                         }
                     }
@@ -1835,10 +1842,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             let album = doc
                 .get_mut("album")
                 .and_then(Item::as_array_of_tables_mut)
-                .and_then(|list| {
-                    list.iter_mut()
-                        .find(|t| t.get("source").and_then(Item::as_str) == Some(text.as_str()))
-                })
+                .and_then(|list| list.iter_mut().find(|t| names_key(t, "source", &text)))
                 .with_context(|| format!("no album is listed by {text}"))?;
             set_tags(album, tags);
         }
@@ -1870,7 +1874,10 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 .and_then(|t| t.get_mut("sources"))
                 .and_then(Item::as_array_mut)
                 .with_context(|| format!("no removed song lists {with}"))?;
-            if !sources.iter().any(|v| v.as_str() == Some(key.as_str())) {
+            if !sources
+                .iter()
+                .any(|v| v.as_str().is_some_and(|v| spelled(v) == key))
+            {
                 sources.push(key.as_str());
             }
         }
@@ -1908,7 +1915,8 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             }
             song.insert("sources", key_array(&keys));
             for pin in ["audio", "cover", "lyrics"] {
-                let stray = song.get(pin).and_then(Item::as_str).is_some_and(taken);
+                let stray =
+                    (song.get(pin).and_then(Item::as_str)).is_some_and(|k| taken(&spelled(k)));
                 if stray {
                     song.remove(pin);
                 }
@@ -1976,7 +1984,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
         }
         Edit::Respell { from, to } => {
             let (from, to) = (from.to_string(), to.to_string());
-            respell(doc, &|k| (k == from).then(|| to.clone()));
+            respell(doc, &|k| (spelled(k) == from).then(|| to.clone()));
         }
         Edit::Moved(moved) => {
             let mut with = moved.clone();
@@ -1990,7 +1998,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             let moved: BTreeMap<String, String> = (with.iter())
                 .map(|(from, to)| (from.to_string(), to.to_string()))
                 .collect();
-            respell(doc, &|k| moved.get(k).cloned());
+            respell(doc, &|k| moved.get(&spelled(k)).cloned());
         }
         Edit::Unhold(key) => {
             let text = key.to_string();
@@ -2070,7 +2078,7 @@ fn neighbours(doc: &DocumentMut, at: usize) -> Near {
     let gone_beside = |side: &str| {
         let me = me.as_deref()?;
         tables(doc, "removed")
-            .filter(|t| t.get(side).and_then(Item::as_str) == Some(me))
+            .filter(|t| names_key(t, side, me))
             .last()
             .and_then(first_key)
     };
@@ -2103,7 +2111,7 @@ fn first_key(t: &Table) -> Option<String> {
 fn place(doc: &DocumentMut, gone: &Table) -> Option<usize> {
     let listed: Vec<Vec<String>> = tables(doc, "song").map(listed_keys).collect();
     let follow = |side: &str| {
-        let mut key = gone.get(side).and_then(Item::as_str).map(str::to_string);
+        let mut key = gone.get(side).and_then(Item::as_str).map(spelled);
         for _ in 0..=tables(doc, "removed").count() {
             let k = key?;
             if let Some(at) = listed.iter().position(|keys| keys.contains(&k)) {
@@ -2111,7 +2119,7 @@ fn place(doc: &DocumentMut, gone: &Table) -> Option<usize> {
             }
             key = tables(doc, "removed")
                 .find(|t| listed_keys(t).contains(&k))
-                .and_then(|t| t.get(side).and_then(Item::as_str).map(str::to_string));
+                .and_then(|t| t.get(side).and_then(Item::as_str).map(spelled));
         }
         None
     };
@@ -2355,7 +2363,7 @@ fn drop_stale_held(song: &mut Table) -> bool {
     let stale: Vec<String> = held
         .iter()
         .map(|(k, _)| k.to_string())
-        .filter(|k| !listed.contains(k))
+        .filter(|k| !listed.contains(&spelled(k)))
         .collect();
     for key in &stale {
         held.remove(key);
