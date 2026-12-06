@@ -129,13 +129,21 @@ fn a_provider_turned_off_is_not_looked_up() {
     assert_eq!(finds(&m, &s, false), []);
 }
 
-const OWN: &str = "[[song]]\nsources = [\"manual:a.flac\"]\n";
-
 /// A song list of one file of the user's own, measured `printed` or not,
 /// and its plan, which writes `tags`.
 fn own(printed: bool, tags: &[(Field, &str)]) -> (tempfile::TempDir, Manifest, State, Planned) {
-    let (dir, manifest, mut state) = setup(OWN, &[("manual:a.flac", false)]);
-    let key = SourceKey::parse("manual:a.flac").unwrap();
+    own_at("manual:a.flac", printed, tags)
+}
+
+/// [`own`], its one source `key`.
+fn own_at(
+    key: &str,
+    printed: bool,
+    tags: &[(Field, &str)],
+) -> (tempfile::TempDir, Manifest, State, Planned) {
+    let body = format!("[[song]]\nsources = [\"{key}\"]\n");
+    let (dir, manifest, mut state) = setup(&body, &[(key, false)]);
+    let key = SourceKey::parse(key).unwrap();
     let facts = state.facts.get_mut(&key).unwrap();
     facts.duration = Some(240.0);
     facts.print = printed.then(|| crate::fingerprint::Print::new(vec![7; 100]).unwrap());
@@ -291,6 +299,21 @@ fn what_no_output_writes_is_looked_up_for_no_song() {
     assert_eq!(found(&m, &s, &p), [Provider::CoverArt]);
     m.settings.cover.out.clear();
     assert_eq!(found(&m, &s, &p), []);
+}
+
+#[test]
+fn a_song_fetched_from_another_site_asks_what_a_file_of_your_own_asks() {
+    let (_d, m, s, p) = own_at("bandcamp.com:4100200300", true, &NAMED);
+    let due: Vec<(String, Provider)> = due(&m, &s, &p, NOW, Ask::default())
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.from.to_string(), d.find))
+        .collect();
+    let from = "bandcamp.com:4100200300".to_string();
+    assert_eq!(
+        due,
+        [(from.clone(), Provider::Lrclib), (from, Provider::AcoustId)]
+    );
 }
 
 #[test]

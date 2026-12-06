@@ -562,10 +562,20 @@ impl Asking<'_> {
                 .find(|(_, q)| wanted.contains(q))
                 .map(|(k, _)| (*k).clone())
         };
+        // What yt-dlp fetched from another site is of no provider, and asks
+        // as a file of the user's own does.
+        let fetched = || {
+            song.sources
+                .iter()
+                .find(|k| k.site().is_some_and(|s| s != crate::source::YOUTUBE))
+                .cloned()
+        };
         let from = match p {
             Provider::YouTubeMusic => of(&[Provider::YouTube]),
             Provider::YouTube => of(&[Provider::YouTubeMusic]),
-            _ => of(&[Provider::Manual, Provider::YouTube, Provider::YouTubeMusic]),
+            _ => {
+                of(&[Provider::Manual, Provider::YouTube, Provider::YouTubeMusic]).or_else(fetched)
+            }
         };
         let Some(from) = from else {
             return Verdict::CannotAsk(match p {

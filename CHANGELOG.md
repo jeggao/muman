@@ -156,6 +156,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   no song listed, and its song went without its tags, with no failure
   said or recorded. `sync --rematch` listed the new ID beside the old
   one rather than in its place.
+- **A song fetched from a site other than YouTube is looked up**: a
+  song whose only source yt-dlp fetched from Bandcamp, SoundCloud or
+  any other site but YouTube asked no provider, and `status` said it had
+  no source of its own to ask from. It now asks what a file of your own
+  asks.
 
 ## [0.11.2] - 2026-11-27
 
