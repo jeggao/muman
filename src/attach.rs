@@ -1014,11 +1014,14 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
         What::Tags => {
             let text = read_text(path)?;
             let read = tagfile::read(path, &text)?;
-            if read.tracks.len() == 1 {
+            if let [track] = read.tracks.as_slice() {
                 let tags = read.tags_of(0);
                 clues.readings.push(fields_of(&tags));
                 clues.ids = ids_of(&tags);
-                clues.length_ms = read.tracks[0].length_ms;
+                clues.length_ms = track.length_ms;
+                if let Some(file) = track.file.as_deref().filter(|f| !f.trim().is_empty()) {
+                    (clues.stem, clues.folder) = sheet_file(clues.folder.as_deref(), file);
+                }
                 clues.readings.extend(
                     name_readings(path, what)
                         .into_iter()

@@ -117,6 +117,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   `[153722867280912:55.80]` was said to be at `-153722867280912:-55`,
   and such lyrics from a source aligned to the song's audio ranked as
   if they fit it.
+- **A cue sheet of one track names its song by its `FILE`**: `add
+  one.cue`, whose one `FILE "03 Tide.flac"` names a song's file, said it
+  matched no song and was refused, while a sheet of two tracks named
+  both songs so.
 
 ## [0.11.2] - 2026-11-27
 

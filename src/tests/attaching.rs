@@ -568,6 +568,26 @@ fn a_cue_sheet_retags_the_songs_its_file_lines_name() {
     }
 }
 
+#[test]
+fn a_cue_sheet_of_one_track_retags_the_song_its_file_line_names() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather", "Copper Moth"]);
+    let cue = s.written(
+        "dl/one.cue",
+        "PERFORMER \"Marlo Venn\"\nFILE \"Copper Moth.flac\" WAVE\n  TRACK 01 AUDIO\n    \
+         TITLE \"Kessler Row\"\n    INDEX 01 00:00:00\n",
+    );
+    let (ok, text) = s.run(&fake, &["add", &cue]);
+    assert!(ok, "{text}");
+    let tags = s.song_with("Copper Moth").tags;
+    assert!(
+        tags.iter()
+            .any(|(k, v)| k == "title" && v == &["Kessler Row"]),
+        "{tags:?}: {text}"
+    );
+}
+
 /// A disc's cue sheet naming its own `01.flac` and `02.flac`.
 fn disc_cue(disc: u32) -> String {
     format!(
