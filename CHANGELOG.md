@@ -295,6 +295,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   as mono and lost the pick to a 64 kbit/s MP3 of itself. Each channel's
   offset is now taken out first. Sources whose audio measured near mono
   in two channels or more are measured again once.
+- **An AAC or Opus file made from an MP3 never beats the MP3 by the
+  order of `sources`**: a 256 kbit/s AAC copy of an MP3 measured a band
+  under the MP3, both counted alike, and whichever was listed first won.
+  Of copies that count alike within an encoder's noise of each other,
+  one in a codec that fills past a lowpass now ranks after one in a
+  codec that fills less.
 
 ## [0.11.2] - 2026-11-27
 

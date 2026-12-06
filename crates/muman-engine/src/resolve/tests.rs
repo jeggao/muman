@@ -484,6 +484,27 @@ fn a_lossy_copy_of_a_lossy_copy_never_counts_wider_by_its_encoder_s_noise() {
 }
 
 #[test]
+fn an_opus_or_aac_copy_within_an_encoder_s_noise_of_an_mp3_never_beats_it() {
+    let mp3 = manual("tide.mp3");
+    for (copy, codec, khz) in [
+        ("tide.m4a", "aac", 15.33),
+        ("tide.m4a", "aac", 15.7),
+        ("tide.opus", "opus", 15.6),
+    ] {
+        let copy = manual(copy);
+        let facts = BTreeMap::from([
+            (mp3.clone(), audio("mp3", 15.5)),
+            (copy.clone(), audio(codec, khz)),
+        ]);
+        let alignments = both(&facts, &mp3, &copy, 0, 0.99).to_vec();
+        for order in [[&copy, &mp3], [&mp3, &copy]] {
+            let r = run(&song(&order.map(Clone::clone)), &facts, &alignments);
+            assert_eq!(r.plan.audio.key, mp3, "{codec} at {khz}: {}", r.why.audio);
+        }
+    }
+}
+
+#[test]
 fn a_lossy_copy_never_counts_wider_than_a_copy_it_may_have_been_made_from() {
     let (mp3, flac) = (manual("comets.mp3"), manual("comets.flac"));
     let mut opus: Vec<(SourceKey, Facts)> = [64, 96, 128]
