@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Nix package builds on nixpkgs 26.11**: nixpkgs now links
+  rusqlite against the system's SQLite rather than the copy it bundles,
+  and the package gives it one.
+
 ## [0.11.2] - 2026-11-27
 
 ### Changed
