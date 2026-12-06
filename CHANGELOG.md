@@ -129,6 +129,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   where `set` reads it as a space. A track or disc that is no number,
   as `TRACKNUMBER=abc` or `DISCNUMBER=-1`, is named among the tags
   skipped under `--verbose`, where it was dropped unsaid.
+- **Lyrics whose every line is past the song's end write no file**: an
+  `[offset:]` moving every line out of the song left an `.lrc` of its
+  ID tags alone, `[ti:]` and `[ar:]`, in the library and inside the
+  song.
 
 ## [0.11.2] - 2026-11-27
 

@@ -44,7 +44,9 @@ pub(super) fn inside(made: &Parts<'_>, text: &str) -> Option<String> {
 }
 
 /// The text `lyrics` make, read from their source, a subtitle stream
-/// through ffmpeg alone; none when no line is.
+/// through ffmpeg alone; none when it sings no word, by the rule that
+/// makes any source's lyrics ([`crate::lyrics::sings`]), as ID tags
+/// alone, which an offset moving every line past the song's end leaves.
 pub(super) fn text<R: Runner>(
     runner: &R,
     job: &Job<'_>,
@@ -67,7 +69,7 @@ pub(super) fn text<R: Runner>(
         let read = fs::read(&raw).with_context(|| format!("reading {}", raw.display()))?;
         text = Some(cleaned(&crate::lyrics::decode(&read), lyrics, problems));
     }
-    Ok(text.filter(|t| t.lines().any(|l| !l.trim().is_empty())))
+    Ok(text.filter(|t| crate::lyrics::sings(t)))
 }
 
 /// `text` cleaned as `lyrics` say, then moved to the audio, without the

@@ -434,7 +434,7 @@ pub fn render<R: Runner>(runner: &R, job: &Job<'_>) -> Result<Rendered> {
             },
             _ => None,
         }
-        .filter(|text| text.lines().any(|l| !l.trim().is_empty()));
+        .filter(|text| crate::lyrics::sings(text));
         let mut tags = made.tags.tags.to_vec();
         if let Some(text) = text
             .as_deref()
