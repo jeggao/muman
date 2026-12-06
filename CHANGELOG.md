@@ -113,6 +113,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   or `.DS_Store` a file manager left in it, with the folder. `check`
   called the first two `Not muman's, left alone`, and the README and
   the guide said muman deletes only the files it recorded writing.
+- **A lyrics time of very many minutes is said as it is**: a line timed
+  `[153722867280912:55.80]` was said to be at `-153722867280912:-55`,
+  and such lyrics from a source aligned to the song's audio ranked as
+  if they fit it.
 
 ## [0.11.2] - 2026-11-27
 

@@ -1951,7 +1951,7 @@ fn runs_past(timing: Option<lyrics::Timing>, offset: i64, duration_ms: f64) -> b
     // A song's milliseconds are far below 2^52, held exactly.
     duration_ms > 0.0
         && timing.is_some_and(|t| {
-            (t.last_ms - offset) as f64 > duration_ms + lyrics::END_GRACE_MS as f64
+            t.last_ms.saturating_sub(offset) as f64 > duration_ms + lyrics::END_GRACE_MS as f64
         })
 }
 
