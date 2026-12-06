@@ -1394,8 +1394,7 @@ fn write_folder<'a>(
         if entry.made {
             crate::atomic::rename(&entry.from, &file).map_err(made)?;
             if let Some(time) = entry.time {
-                let time = filetime::FileTime::from_system_time(time);
-                filetime::set_file_mtime(&file, time).map_err(made)?;
+                crate::platform::set_modified(&file, time).map_err(made)?;
             }
         } else {
             fs::copy(&entry.from, &file).map_err(made)?;

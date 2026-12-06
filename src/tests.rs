@@ -8353,9 +8353,9 @@ fn an_export_stamps_what_it_makes_with_the_time_of_what_it_is_made_from() {
     let (s, fake) = exported_home("0.05");
     let home = s.dir.path().join("home");
     let lib = s.dir.path().join("lib");
-    let then = filetime::FileTime::from_unix_time(1_717_243_506, 0);
-    filetime::set_file_mtime(lib.join("Artist/Record/02 Song.flac"), then).unwrap();
-    filetime::set_file_mtime(home.join("songs.toml"), then).unwrap();
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_717_243_506);
+    crate::platform::set_modified(&lib.join("Artist/Record/02 Song.flac"), then).unwrap();
+    crate::platform::set_modified(&home.join("songs.toml"), then).unwrap();
     // As muman wrote the song then, so it is not changed since.
     let mut state = State::load(&home).unwrap();
     for (path, written) in &mut state.outputs {
@@ -8401,11 +8401,7 @@ fn an_export_stamps_what_it_makes_with_the_time_of_what_it_is_made_from() {
     assert!(ok, "{text}");
     for made in ["library/Artist/Record/02 Song.opus", "songs.toml"] {
         let meta = std::fs::metadata(folder.join(made)).unwrap();
-        assert_eq!(
-            filetime::FileTime::from_last_modification_time(&meta),
-            then,
-            "{made}"
-        );
+        assert_eq!(meta.modified().unwrap(), then, "{made}");
     }
 }
 
