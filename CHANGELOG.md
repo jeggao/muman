@@ -12,6 +12,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **The Nix package builds on nixpkgs 26.11**: nixpkgs now links
   rusqlite against the system's SQLite rather than the copy it bundles,
   and the package gives it one.
+- **An `add` stopped as it copies leaves no cut-off song**: a file is
+  copied in under a hidden `.part` name and renamed once whole. A full
+  disk, Ctrl-C or a crash left a cut-off copy in `sources/manual` under
+  the song's own name, which the next `sync` listed and wrote as a song,
+  and the same `add` again was refused as `exists already`. `undo`
+  removes what a stopped copy left.
+- **A folder `add` refused partway can be given again**: an `add`
+  refused after it began copying, as for a file name that is no UTF-8
+  text, removed its copies but left the folders it made in
+  `sources/manual`, and then refused the same folder as existing
+  already.
 
 ## [0.11.2] - 2026-11-27
 

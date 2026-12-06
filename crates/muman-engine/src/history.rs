@@ -903,7 +903,8 @@ impl Run {
 
     /// Record that the run is about to copy into `file`, a name no file
     /// holds, so a run stopped before [`Run::copied`] notes it still
-    /// takes the copy out: [`Run::checkpoint`] before the copy.
+    /// takes the copy out, or the part a copy stopped short left:
+    /// [`Run::checkpoint`] before the copy.
     pub fn copying(&mut self, home: &Path, file: &Path) {
         if let Ok(rel) = file.strip_prefix(home) {
             self.record.copied.insert(rel.to_path_buf(), String::new());
@@ -2031,9 +2032,32 @@ pub fn to_trash(file: &Path) -> Result<(), trash::Error> {
 #[expect(clippy::disallowed_methods)]
 fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Result<()> {
     let copies = Copies::of(dirs, record);
+    let sources = dirs.home.join("sources");
+    let emptied = |copy: &Path| {
+        for folder in copy
+            .ancestors()
+            .skip(1)
+            .take_while(|f| f.starts_with(&sources))
+        {
+            if *folder == dirs.manual()
+                || *folder == dirs.ytdlp()
+                || *folder == dirs.torrent()
+                || std::fs::remove_dir(folder).is_err()
+            {
+                break;
+            }
+        }
+    };
     for (rel, digest) in &record.copied {
         let copy = match copies.find(rel, digest) {
             Copy::At(copy) => copy,
+            // Stopped before its copy was whole: only the part is there.
+            Copy::Gone if digest.is_empty() => {
+                let copy = dirs.home.join(rel);
+                crate::given::clear_parts_of(&copy);
+                emptied(&copy);
+                continue;
+            }
             Copy::Gone => {
                 crate::ui::info(
                     out,
@@ -2077,20 +2101,7 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
                 ),
             )?;
         }
-        let sources = dirs.home.join("sources");
-        for folder in copy
-            .ancestors()
-            .skip(1)
-            .take_while(|f| f.starts_with(&sources))
-        {
-            if *folder == dirs.manual()
-                || *folder == dirs.ytdlp()
-                || *folder == dirs.torrent()
-                || std::fs::remove_dir(folder).is_err()
-            {
-                break;
-            }
-        }
+        emptied(&copy);
     }
     Ok(())
 }

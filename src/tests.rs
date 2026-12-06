@@ -4738,6 +4738,82 @@ fn add_refuses_a_name_that_is_no_text() {
     assert!(manual_files(&s).is_empty(), "{:?}", manual_files(&s));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_refused_partway_leaves_no_folder_and_is_added_once_mended() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Setup::new();
+    s.file("rips/Album/a.flac");
+    s.file("rips/Album/Disc 2/b.flac");
+    let folder = s.dir.path().join("rips/Album");
+    let odd = folder.join("Disc 2");
+    let odd = odd.join(std::ffi::OsStr::from_bytes(b"caf\xe9.flac"));
+    std::fs::write(&odd, "one").unwrap();
+    let given = folder.to_string_lossy().into_owned();
+    let manual = s.dir.path().join("home/sources/manual");
+    // A folder of the user's own, there before, is not the add's to remove.
+    std::fs::create_dir_all(manual.join("Kept")).unwrap();
+
+    let e = s.trusting(&flacs(), &["add", &given], None).unwrap_err();
+    assert!(format!("{e:#}").contains("UTF-8"), "{e:#}");
+    assert!(!manual.join("Album").exists(), "{:?}", manual_files(&s));
+    assert!(manual.join("Kept").is_dir());
+
+    std::fs::remove_file(&odd).unwrap();
+    let (ok, text) = s.run(&flacs(), &["add", &given]);
+    assert!(ok, "{text}");
+    assert_eq!(manual_files(&s), ["Album/Disc 2/b.flac", "Album/a.flac"]);
+}
+
+#[test]
+fn an_add_stopped_before_its_copy_is_whole_lists_no_song_and_is_undone() {
+    let s = Setup::new();
+    s.file("rips/Album/a.flac");
+    let given = s.dir.path().join("rips").join("Album");
+    let given = given.to_string_lossy().into_owned();
+    let manual = s.dir.path().join("home/sources/manual");
+    let part = |s: &Setup| {
+        let names = manual_files(s);
+        matches!(&names[..], [one] if one.contains(".a.flac."))
+    };
+    let whole = Setup::new();
+    let counted = crate::kill::kill_at(whole.dir.path(), usize::MAX);
+    whole.run(&flacs(), &["add", &whole.file("rips/Album/a.flac")]);
+    let steps = counted.seen();
+    drop(counted);
+    // The step that leaves the copy under its part's name, and no other file.
+    let stopped = (1..=steps).find(|&at| {
+        let _ = std::fs::remove_dir_all(s.dir.path().join("home"));
+        let kill = crate::kill::kill_at(s.dir.path(), at);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(
+                &s.job(&["add", &given]),
+                &flacs(),
+                &Server::default(),
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+        }));
+        drop(kill);
+        run.is_err() && part(&s)
+    });
+    assert!(stopped.is_some(), "no step of {steps} leaves a part");
+
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    assert!(s.songs().is_empty() && library_of(&s).is_empty(), "{text}");
+    assert!(part(&s), "{:?}", manual_files(&s));
+
+    let (ok, text) = s.run(&flacs(), &["undo", "-y"]);
+    assert!(ok, "{text}");
+    assert!(!manual.join("Album").exists(), "{:?}", manual_files(&s));
+
+    let (ok, text) = s.run(&flacs(), &["add", &given]);
+    assert!(ok, "{text}");
+    assert_eq!(manual_files(&s), ["Album/a.flac"]);
+}
+
 #[test]
 fn a_file_given_a_decomposed_name_is_copied_composed_and_undone() {
     let s = Setup::new();
