@@ -150,6 +150,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   lookups waited for the next run, but the same run searched MusicBrainz
   for those songs by name, and AcoustID was never asked again, so a file
   with wrong tags kept the wrong record.
+- **A record MusicBrainz answers under another ID is listed under it**:
+  a record gone from the store whose recording MusicBrainz had merged
+  into another was fetched again on every `sync`, kept under the new ID
+  no song listed, and its song went without its tags, with no failure
+  said or recorded. `sync --rematch` listed the new ID beside the old
+  one rather than in its place.
 
 ## [0.11.2] - 2026-11-27
 

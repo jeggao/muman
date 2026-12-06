@@ -32,8 +32,10 @@
 //! listing and downloads that find the same upload. A record asked about
 //! again replaces the stored copy when it differs, and its songs follow
 //! it; one another song's lookup finds stays as kept, so no song's record
-//! changes behind it. A record's wait counts from its song's newest
-//! lookup of the provider, whatever that found.
+//! changes behind it. A MusicBrainz record fetched again that answers
+//! under another ID, its recording merged into that one, takes the old
+//! one's place in the song that asked. A record's wait counts from its
+//! song's newest lookup of the provider, whatever that found.
 //!
 //! A lookup a service refused for going too fast, after the retries
 //! [`crate::http::Service`] makes, or that reached no server, as when the
@@ -48,7 +50,9 @@
 //! A listed record the store no longer holds is fetched again by its ID
 //! ([`refetch`]); one that fails, or that its service no longer has,
 //! waits as a source yt-dlp fetches does, an hour doubling, recorded in
-//! the state's `failures`.
+//! the state's `failures`. One answered under another ID is kept under
+//! that ID, which every song listing it takes in its place, so it is not
+//! fetched again on every run.
 //!
 //! A song makes at most one lookup per provider a run, so a release and
 //! its upload never look each other up in turn. A MusicBrainz record the
@@ -1315,11 +1319,13 @@ pub fn run<R: Runner, W: Write>(
                     } else {
                         ""
                     };
+                    // Fetched again by its ID, a record answers under another
+                    // when MusicBrainz merged its recording into that one.
                     let superseded = d
                         .again
                         .as_ref()
                         .map(|(old, _)| old)
-                        .filter(|old| d.find == Provider::AcoustId && **old != key);
+                        .filter(|old| **old != key);
                     if let Some(old) = superseded {
                         crate::ui::info(
                             acquire.out,
@@ -1522,6 +1528,9 @@ impl Fetched<'_> {
 /// What [`refetch`] made of the records gone from the store.
 #[derive(Debug, Default)]
 pub struct Refetched {
+    /// Each record its service answered under another ID, with the key
+    /// kept in its place.
+    pub moved: Vec<(SourceKey, SourceKey)>,
     /// Each record that could not be fetched again, with why.
     pub failed: Vec<(SourceKey, String)>,
     /// How many records wait for the next run, their service refusing or
@@ -1537,6 +1546,8 @@ pub struct Refetched {
 /// record gone from the store, by its ID, asking each at the pace of
 /// `throttles`; one whose fetch `failures` records waits as a fetch
 /// does, unless `retry`, and one whose provider is off is not asked for.
+/// One answered under another ID is kept under that ID, which every song
+/// listing it takes in its place, the song list saved as `run` records.
 pub fn refetch(
     dirs: &Dirs,
     manifest: &Manifest,
@@ -1544,6 +1555,7 @@ pub fn refetch(
     throttles: &Throttles,
     failures: &BTreeMap<SourceKey, state::Failure>,
     retry: bool,
+    run: &mut dyn crate::manifest::Recorder,
 ) -> Result<Refetched> {
     let store = Store::scan(dirs)?;
     let bases = (
@@ -1606,24 +1618,34 @@ pub fn refetch(
                 .parse::<u64>()
                 .context("not a record ID")
                 .and_then(|id| lrclib.by_id(id))
-                .and_then(|r| r.map(|r| lrclib::keep(&dirs.lrclib(), &r)).transpose()),
+                .and_then(|r| {
+                    r.map(|r| lrclib::keep(&dirs.lrclib(), &r).map(|_| r.id.to_string()))
+                        .transpose()
+                }),
             MUSICBRAINZ => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| musicbrainz.by_id(&id, album_of_record(&key).as_deref()))
                 .and_then(|r| {
-                    r.map(|r| musicbrainz::keep(&dirs.musicbrainz(), &r))
+                    r.map(|r| musicbrainz::keep(&dirs.musicbrainz(), &r).map(|_| r.id.to_string()))
                         .transpose()
                 }),
             COVERART => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| covers.by_id(&id))
                 .and_then(|c| {
-                    c.map(|c| coverart::keep(&dirs.kept(COVERART), &c))
+                    c.map(|c| coverart::keep(&dirs.kept(COVERART), &c).map(|_| c.id().to_string()))
                         .transpose()
                 }),
             _ => continue,
         };
         match kept {
+            Ok(Some(other)) if other != *id => {
+                let other = SourceKey::Remote {
+                    site: site.clone(),
+                    id: other,
+                };
+                refetched.moved.push((key.clone(), other));
+            }
             Ok(Some(_)) => {}
             Ok(None) => refetched
                 .failed
@@ -1634,7 +1656,39 @@ pub fn refetch(
             },
         }
     }
+    list_in_place(&dirs.home, &refetched.moved, run)?;
     Ok(refetched)
+}
+
+/// Each record of `moved` listed under its new key in place of its old
+/// one, in every song listing it, the song list saved as `run` records.
+fn list_in_place(
+    home: &Path,
+    moved: &[(SourceKey, SourceKey)],
+    run: &mut dyn crate::manifest::Recorder,
+) -> Result<()> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let mut manifest = Manifest::load(home)?;
+    let edits: Vec<Edit> = moved
+        .iter()
+        .flat_map(|(old, new)| {
+            manifest
+                .songs
+                .iter()
+                .filter(|s| s.has(old))
+                .map(move |s| Edit::Supersede {
+                    song: s.sources.iter().find(|k| *k != old).unwrap_or(old).clone(),
+                    old: old.clone(),
+                    new: Some(new.clone()),
+                })
+        })
+        .collect();
+    for edit in edits {
+        manifest.edit(edit);
+    }
+    manifest.save(run)
 }
 
 #[cfg(test)]

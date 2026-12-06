@@ -707,7 +707,7 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
             );
             synced_after(job, runner, later, changed, out, |run, due, out| {
                 let manifest = Manifest::load(&dirs.home)?;
-                let mut ok = sync::fetch_missing(job, runner, http, &manifest, true, out)?;
+                let mut ok = sync::fetch_missing(job, runner, http, &manifest, true, run, out)?;
                 ok &= reconcile_now(
                     job,
                     runner,

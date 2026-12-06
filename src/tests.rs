@@ -7450,6 +7450,76 @@ fn a_song_on_no_album_finds_its_album_on_musicbrainz_once() {
 }
 
 #[test]
+fn a_record_answered_under_another_id_is_listed_under_that_id() {
+    const MERGED: &str = "00000000-0000-4000-8000-0000000000fe";
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = Fake::default().probe(".flac", &FLAC.replace(r#""ALBUM": "Record", "#, ""));
+    let run = |server: &Server, args: &[&str]| {
+        let mut out = Vec::new();
+        let ok = run_with(&s.job(args), &fake, server, None, &mut out, &mut Vec::new()).unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let listed = |id: &str| {
+        vec![vec![
+            SourceKey::Manual("a.flac".into()),
+            SourceKey::parse(&format!("musicbrainz:{id}")).unwrap(),
+        ]]
+    };
+    let written = || {
+        s.dir
+            .path()
+            .join("lib/Artist/Glass Orchards/04 Song.flac")
+            .exists()
+    };
+    let search = format!(r#"{{"recordings": [{}]}}"#, recording("track"));
+    let merged = Server::default().answer(
+        &format!("/ws/2/recording/{MBID}?"),
+        &recording("tracks").replace(MBID, MERGED),
+    );
+
+    let (ok, text) = run(
+        &Server::default().answer("/ws/2/recording?query=", &search),
+        &["sync"],
+    );
+    assert!(ok && written(), "{text}");
+    std::fs::remove_file(
+        s.dir
+            .path()
+            .join(format!("home/sources/musicbrainz/{MBID}.json")),
+    )
+    .unwrap();
+    let (ok, text) = run(&merged, &["sync"]);
+    assert!(ok, "{text}");
+    assert_eq!(s.songs(), listed(MERGED), "{text}");
+    assert!(written(), "{text}");
+    let again = Server::default();
+    let (ok, text) = run(&again, &["sync"]);
+    assert!(ok, "{text}");
+    assert!(again.asked.lock().unwrap().is_empty(), "{text}");
+
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let run = |server: &Server, args: &[&str]| {
+        let mut out = Vec::new();
+        let ok = run_with(&s.job(args), &fake, server, None, &mut out, &mut Vec::new()).unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let (ok, text) = run(
+        &Server::default().answer("/ws/2/recording?query=", &search),
+        &["sync"],
+    );
+    assert!(ok, "{text}");
+    let (ok, text) = run(&merged, &["sync", "--rematch"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(&format!("in place of musicbrainz:{MBID}")),
+        "{text}"
+    );
+    assert_eq!(s.songs(), listed(MERGED), "{text}");
+}
+
+#[test]
 fn an_acoustid_lookup_keeps_every_recording_it_named_with_its_releases() {
     let s = Setup::new();
     s.file("home/sources/manual/a.flac");

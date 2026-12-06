@@ -251,14 +251,14 @@ skip = ["from:manual"]
 | Found a source the song lists that falls short | After `recheck`, doubling each time it comes back unchanged, up to 90 days |
 | Found a source, or declined | Never |
 
-A source falls short when it lacks a condition of `until` that the
-song lacks too, as an untimed LRCLIB record does while the song has no
-timed lyrics from elsewhere. A record that gives what it can is never
-asked about again, even when another source wins. LRCLIB is searched
-again, since a better record may have joined it. A MusicBrainz record
-or a Cover Art Archive cover is fetched again by its ID. A YouTube
-video is never looked for again. A record that comes back changed
-replaces the one kept, and its songs are built from it anew.
+A source falls short when it lacks a condition of `until` that the song
+lacks too, as an untimed LRCLIB record does while the song has no timed
+lyrics from elsewhere. A record that gives what it can is never asked
+about again, even when another source wins. LRCLIB is searched again,
+since a better record may have joined it. A MusicBrainz record or a
+Cover Art Archive cover is fetched again by its ID. A YouTube video is
+never looked for again. A record that comes back changed, or under
+another ID, replaces the one kept, and its songs are built from it anew.
 
 What one round of lookups finds can make another due, as an upload's
 release then finds the release's lyrics. A sync makes up to three
