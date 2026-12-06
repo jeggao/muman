@@ -59,6 +59,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   said holes are found missing, but an MP3's frames carry no times, and
   ffmpeg reads an Ogg file no further than a long hole, so a song made
   from such an Ogg file ends at the hole.
+- **`set` and `remove` find a song by any spelling of its key**: a
+  `manual:` key written by hand with a doubled `/` or in decomposed
+  Unicode synced, but `set` said the song was no longer listed, `remove`
+  said it removed the song and left the list as it was, and `remove
+  --purge` moved the file to the trash while the song stayed listed.
+  `remove` no longer trashes a file whose song is still listed.
 
 ## [0.11.2] - 2026-11-27
 

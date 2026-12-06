@@ -1349,6 +1349,50 @@ fn a_key_named_by_its_extractor_is_written_by_its_site() {
 }
 
 #[test]
+fn a_key_written_in_another_spelling_names_its_song_in_every_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let decomposed = "Cafe\u{301} Tide.flac";
+    write(
+        dir.path(),
+        &format!(
+            "[[song]]\nsources = [\"manual:albumA//03 Tide.flac\", \"youtube.com:aaaaaaaaaaa\"]\n\
+             audio = \"manual:albumA//03 Tide.flac\"\n\
+             held.\"manual:albumA/03 Tide.flac\" = {{ audio = \"0000000000000001\" }}\n\n\
+             [[song]]\nsources = [\"manual:albumA/{decomposed}\"]\n\n\
+             [[song]]\nsources = [\"manual:albumA/04 Rooms.flac\"]\n"
+        ),
+    );
+    let tide = SourceKey::Manual("albumA/03 Tide.flac".into());
+    let cafe = SourceKey::Manual("albumA/Caf\u{e9} Tide.flac".into());
+    let mut m = Manifest::load(dir.path()).unwrap();
+    assert_eq!(m.songs[0].id(), Some(&tide));
+    assert_eq!(m.songs[1].id(), Some(&cafe));
+    let found = m.tables_by_id(&[tide.clone(), cafe.clone()]).unwrap();
+    assert_eq!(found.len(), 2, "each table is found by the key it names");
+    m.edit(Edit::Tag {
+        key: tide.clone(),
+        tags: vec![("genre".to_string(), vec!["Folk".to_string()])],
+    });
+    m.edit(Edit::Remove {
+        key: cafe.clone(),
+        note: "gone".into(),
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(m.songs.len(), 2, "{}", text(dir.path()));
+    assert_eq!(
+        m.songs[0].tags,
+        [("genre".to_string(), vec!["Folk".to_string()])]
+    );
+    assert!(m.songs[0].held.contains_key(&tide), "{}", text(dir.path()));
+    assert_eq!(m.removed.len(), 1);
+    assert_eq!(m.removed[0].sources, [cafe]);
+    m.edit(Edit::Drop(tide));
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(m.songs[0].sources, [yt("aaaaaaaaaaa")]);
+    assert_eq!(m.songs[0].audio, None, "the pin goes with its key");
+}
+
+#[test]
 fn a_song_with_no_list_of_sources_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     for (songs, said) in [
