@@ -1,6 +1,8 @@
 //! `muman check`: the library and the sources against what earlier
 //! runs recorded. Reads only, takes no lock; damage is what each
-//! source's integrity measure found ([`crate::integrity`]), and
+//! source's integrity measure found ([`crate::integrity`]), a source
+//! not measured yet counted apart from one that decoded to nothing when
+//! it was, which no sync measures again, and
 //! `--decode` measures it afresh for every listed source, as files can
 //! change on disk unseen, and
 //! `--upstream` asks each site whether it still serves each fetched
@@ -103,21 +105,31 @@ pub fn check<R: Runner, W: Write, D: Write>(
             }
         }
     } else {
-        let unchecked = media
+        // A source measured that decoded to nothing is not measured again.
+        let integrity = [crate::analysis::Kind::Integrity];
+        let unmeasured: Vec<bool> = media
             .iter()
-            .filter(|l| {
-                state
-                    .facts
-                    .get(&l.key)
-                    .is_some_and(|f| f.holds_for(&l.rev()) && f.integrity().is_none())
-            })
-            .count();
+            .filter_map(|l| state.facts.get(&l.key).filter(|f| f.holds_for(&l.rev())))
+            .filter(|f| f.audio.is_some() && f.integrity().is_none())
+            .map(|f| f.unanalyzed(&integrity).is_empty())
+            .collect();
+        let undecoded = unmeasured.iter().filter(|measured| **measured).count();
+        let unchecked = unmeasured.len() - undecoded;
         if unchecked > 0 {
             crate::ui::info(
                 report,
                 &format!(
                     "{unchecked} source(s) not checked for damage yet: `sync` or `status` \
                      measures them, `check --decode` here"
+                ),
+            )?;
+        }
+        if undecoded > 0 {
+            crate::ui::info(
+                report,
+                &format!(
+                    "{undecoded} source(s) did not decode when measured: `check --decode` \
+                     decodes them again and says why"
                 ),
             )?;
         }

@@ -1400,6 +1400,37 @@ fn write_folder<'a>(
     Ok(())
 }
 
+/// A zip's file, which takes nothing more once a write to it has failed.
+/// The zip writer finishes its archive once more as it drops, and prints
+/// a failure of that to stderr itself: on the full disk that stopped the
+/// zip, a line of its own before the error muman says.
+struct Sink {
+    file: File,
+    failed: bool,
+}
+
+impl io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.failed {
+            return Ok(bytes.len());
+        }
+        self.file.write(bytes).inspect_err(|_| self.failed = true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Ok(());
+        }
+        self.file.flush().inspect_err(|_| self.failed = true)
+    }
+}
+
+impl io::Seek for Sink {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
 /// Write `entries` into a new zip at `path`, each stored as it is.
 // Makes the export's zip in scratch.
 #[expect(clippy::disallowed_methods)]
@@ -1407,52 +1438,89 @@ fn write_zip<'a>(path: &Path, entries: impl Iterator<Item = &'a Entry>) -> Resul
     let entries: Vec<&Entry> = entries.collect();
     let step = crate::progress::step("Writing the zip", Some(entries.len() as u64));
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut zip = ZipWriter::new(file);
-    for entry in entries {
-        let _working = step.working(&entry.name);
-        let mut from =
-            File::open(&entry.from).with_context(|| format!("reading {}", entry.from.display()))?;
-        let meta = from.metadata().ok();
-        let large = meta.as_ref().is_none_or(|m| m.len() >= u64::from(u32::MAX));
-        let mut options = FullFileOptions::default()
-            .compression_method(CompressionMethod::Stored)
-            .large_file(large);
-        let modified = meta.and_then(|m| m.modified().ok());
-        if let Some(time) = modified.and_then(zip_time) {
-            options = options.last_modified_time(time);
-        }
-        // MS-DOS time names no zone, and an extractor reads it as its own:
-        // the UTC time, extended, is what Info-ZIP, 7-Zip and libarchive read.
-        if let Some(secs) = modified
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| u32::try_from(d.as_secs()).ok())
-        {
-            let mut field = vec![1];
-            field.extend(secs.to_le_bytes());
-            options
-                .add_extra_field(EXTENDED_TIMESTAMP, field, false)
-                .with_context(|| format!("stamping {}", entry.name))?;
-        }
-        zip.start_file(entry.name.as_str(), options)
-            .with_context(|| format!("adding {} to {}", entry.name, path.display()))?;
-        io::copy(&mut from, &mut zip)
-            .with_context(|| format!("adding {} to {}", entry.name, path.display()))?;
-        // Closed first: Windows deletes no file held open.
-        drop(from);
-        if entry.made {
-            let _ = fs::remove_file(&entry.from);
-        }
-    }
-    zip.finish()
+    let failed = false;
+    let mut zip = ZipWriter::new(Sink { file, failed });
+    let added = entries
+        .into_iter()
+        .try_for_each(|entry| add_to_zip(&mut zip, entry, path, &step));
+    // Finished whatever came of it, so the writer has nothing to finish as it drops.
+    let finished = zip.finish();
+    added?;
+    finished
         .with_context(|| format!("finishing {}", path.display()))?
+        .file
         .sync_all()
         .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Add `entry` to `zip`, the zip at `path`.
+// Removes a file the export made for the zip alone.
+#[expect(clippy::disallowed_methods)]
+fn add_to_zip(
+    zip: &mut ZipWriter<Sink>,
+    entry: &Entry,
+    path: &Path,
+    step: &crate::progress::Step,
+) -> Result<()> {
+    let _working = step.working(&entry.name);
+    let mut from =
+        File::open(&entry.from).with_context(|| format!("reading {}", entry.from.display()))?;
+    let meta = from.metadata().ok();
+    let large = meta.as_ref().is_none_or(|m| m.len() >= u64::from(u32::MAX));
+    let mut options = FullFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .large_file(large);
+    let modified = meta.and_then(|m| m.modified().ok());
+    if let Some(time) = modified.and_then(zip_time) {
+        options = options.last_modified_time(time);
+    }
+    // MS-DOS time names no zone, and an extractor reads it as its own:
+    // the UTC time, extended, is what Info-ZIP, 7-Zip and libarchive read.
+    if let Some(secs) = modified
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| u32::try_from(d.as_secs()).ok())
+    {
+        let mut field = vec![1];
+        field.extend(secs.to_le_bytes());
+        options
+            .add_extra_field(EXTENDED_TIMESTAMP, field, false)
+            .with_context(|| format!("stamping {}", entry.name))?;
+    }
+    zip.start_file(entry.name.as_str(), options)
+        .with_context(|| format!("adding {} to {}", entry.name, path.display()))?;
+    io::copy(&mut from, zip)
+        .with_context(|| format!("adding {} to {}", entry.name, path.display()))?;
+    // Closed first: Windows deletes no file held open.
+    drop(from);
+    if entry.made {
+        let _ = fs::remove_file(&entry.from);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::codec::Codec;
+
+    #[test]
+    fn a_zip_s_file_takes_nothing_more_once_a_write_to_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("songs.zip");
+        fs::write(&path, b"").unwrap();
+        // Opened to read, it takes no write, as a full disk takes none.
+        let file = File::open(&path).unwrap();
+        let failed = false;
+        let mut zip = ZipWriter::new(Sink { file, failed });
+        let options = FullFileOptions::default().compression_method(CompressionMethod::Stored);
+        let added = zip
+            .start_file("Paper Comets.flac", options)
+            .and_then(|()| Ok(zip.write_all(b"audio")?));
+        assert!(added.is_err());
+        let sink = zip.finish().expect("finished on a file that takes nothing");
+        assert!(sink.failed);
+        assert_eq!(fs::read(&path).unwrap(), b"");
+    }
 
     #[test]
     fn songs_whose_names_a_filesystem_blind_to_case_takes_for_one_are_one_in_the_zip() {

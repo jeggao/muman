@@ -4510,7 +4510,8 @@ fn audio_that_does_not_read_is_not_copied_in_or_listed() {
     assert!(Path::new(&good).exists());
 }
 
-/// The files `sources/manual` holds, by their names on disk.
+/// The files `sources/manual` holds, by their paths below it, each
+/// folder joined by `/` on every platform.
 fn manual_files(s: &Setup) -> Vec<String> {
     let manual = s.dir.path().join("home/sources/manual");
     let mut names: Vec<String> = crate::store::files_below(&manual, usize::MAX, |_| true)
@@ -4519,8 +4520,10 @@ fn manual_files(s: &Setup) -> Vec<String> {
         .map(|f| {
             f.strip_prefix(&manual)
                 .unwrap_or(f)
-                .to_string_lossy()
-                .into_owned()
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
         })
         .collect();
     names.sort();
@@ -4736,6 +4739,82 @@ fn add_refuses_a_name_that_is_no_text() {
     assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
     assert!(format!("{e:#}").contains("UTF-8"), "{e:#}");
     assert!(manual_files(&s).is_empty(), "{:?}", manual_files(&s));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_refused_partway_leaves_no_folder_and_is_added_once_mended() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Setup::new();
+    s.file("rips/Album/a.flac");
+    s.file("rips/Album/Disc 2/b.flac");
+    let folder = s.dir.path().join("rips/Album");
+    let odd = folder.join("Disc 2");
+    let odd = odd.join(std::ffi::OsStr::from_bytes(b"caf\xe9.flac"));
+    std::fs::write(&odd, "one").unwrap();
+    let given = folder.to_string_lossy().into_owned();
+    let manual = s.dir.path().join("home/sources/manual");
+    // A folder of the user's own, there before, is not the add's to remove.
+    std::fs::create_dir_all(manual.join("Kept")).unwrap();
+
+    let e = s.trusting(&flacs(), &["add", &given], None).unwrap_err();
+    assert!(format!("{e:#}").contains("UTF-8"), "{e:#}");
+    assert!(!manual.join("Album").exists(), "{:?}", manual_files(&s));
+    assert!(manual.join("Kept").is_dir());
+
+    std::fs::remove_file(&odd).unwrap();
+    let (ok, text) = s.run(&flacs(), &["add", &given]);
+    assert!(ok, "{text}");
+    assert_eq!(manual_files(&s), ["Album/Disc 2/b.flac", "Album/a.flac"]);
+}
+
+#[test]
+fn an_add_stopped_before_its_copy_is_whole_lists_no_song_and_is_undone() {
+    let s = Setup::new();
+    s.file("rips/Album/a.flac");
+    let given = s.dir.path().join("rips").join("Album");
+    let given = given.to_string_lossy().into_owned();
+    let manual = s.dir.path().join("home/sources/manual");
+    let part = |s: &Setup| {
+        let names = manual_files(s);
+        matches!(&names[..], [one] if one.contains(".a.flac."))
+    };
+    let whole = Setup::new();
+    let counted = crate::kill::kill_at(whole.dir.path(), usize::MAX);
+    whole.run(&flacs(), &["add", &whole.file("rips/Album/a.flac")]);
+    let steps = counted.seen();
+    drop(counted);
+    // The step that leaves the copy under its part's name, and no other file.
+    let stopped = (1..=steps).find(|&at| {
+        let _ = std::fs::remove_dir_all(s.dir.path().join("home"));
+        let kill = crate::kill::kill_at(s.dir.path(), at);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(
+                &s.job(&["add", &given]),
+                &flacs(),
+                &Server::default(),
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+        }));
+        drop(kill);
+        run.is_err() && part(&s)
+    });
+    assert!(stopped.is_some(), "no step of {steps} leaves a part");
+
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    assert!(s.songs().is_empty() && library_of(&s).is_empty(), "{text}");
+    assert!(part(&s), "{:?}", manual_files(&s));
+
+    let (ok, text) = s.run(&flacs(), &["undo", "-y"]);
+    assert!(ok, "{text}");
+    assert!(!manual.join("Album").exists(), "{:?}", manual_files(&s));
+
+    let (ok, text) = s.run(&flacs(), &["add", &given]);
+    assert!(ok, "{text}");
+    assert_eq!(manual_files(&s), ["Album/a.flac"]);
 }
 
 #[test]
@@ -5500,6 +5579,79 @@ fn a_source_a_signal_stopped_the_reading_of_is_read_by_the_next_sync() {
         ok && !report.contains("Failed"),
         "nothing kept failed: {report}"
     );
+}
+
+/// The fake, but no audio decodes, as of a stream damaged past decoding.
+struct Undecoded(Fake);
+
+impl Runner for Undecoded {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        _cmd: &[std::ffi::OsString],
+        _on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        Err(anyhow::Error::new(crate::runner::Exited {
+            program: "ffmpeg".into(),
+            code: Some(1),
+            said: "Invalid data found when processing input".into(),
+        }))
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn check_tells_a_source_that_did_not_decode_from_one_not_measured_yet() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let mut out = Vec::new();
+    let _ = run_with(
+        &s.job(&["sync"]),
+        &Undecoded(flacs()),
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let (_, report) = s.report(&flacs(), &["check"]);
+    assert!(
+        report.contains("1 source(s) did not decode when measured"),
+        "{report}\n{}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(!report.contains("not checked for damage yet"), "{report}");
+
+    // As facts measured before integrity was: the next sync's to measure.
+    let home = s.dir.path().join("home");
+    let mut state = crate::state::State::load(&home).unwrap();
+    for f in state.facts.values_mut() {
+        f.audio.as_mut().unwrap().analysis.integrity = None;
+    }
+    state.save(&home).unwrap();
+    let (_, report) = s.report(&flacs(), &["check"]);
+    assert!(
+        report.contains("1 source(s) not checked for damage yet"),
+        "{report}"
+    );
+    assert!(!report.contains("did not decode"), "{report}");
 }
 
 #[test]

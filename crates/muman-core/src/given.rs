@@ -20,6 +20,15 @@
 //! `add --from` names bounds what a torrent is taken up from
 //! (`aria2::take_up`).
 //!
+//! A copy is whole or not there. It is made under a part's name beside
+//! where it goes, `.<name>.<six characters>.part`, and renamed into
+//! place, so a disk that fills, a kill or a Ctrl-C leaves no half of a
+//! file under its name, which the next sync would list as a song cut
+//! short and the same `add` given again would find taken. A copy that
+//! fails removes its part; one a kill stopped leaves it, hidden from
+//! every walk of the sources by its dot, until the file is copied again
+//! or its run is undone ([`clear_parts_of`]).
+//!
 //! Only regular files are read: a pipe or a device would hold a copy up
 //! forever or never end it, and a socket holds nothing. A path named on
 //! the command line is sorted once, by [`Named::of`], before anything
@@ -195,12 +204,15 @@ impl Folder {
 
     /// Copy `from`, a regular file inside the folder, to `to`, replacing
     /// it, read at its real path so no link is followed out on the way.
+    /// `to` holds the whole copy or is as it was: the copy is made under
+    /// a part's name beside it and renamed into place, and one that
+    /// fails removes its part.
     ///
     /// # Errors
     ///
     /// `from` leading out of the folder or being no regular file, or the
     /// copy failing.
-    // Copies in a file given to `add`.
+    // Copies in a file given to `add`, through a part of the copy's own.
     #[expect(clippy::disallowed_methods)]
     pub fn copy(&self, from: &Path, to: &Path) -> Result<()> {
         let real =
@@ -215,9 +227,70 @@ impl Folder {
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             bail!("{} is no regular file", from.display());
         }
-        std::fs::copy(&real, to)
-            .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
-        Ok(())
+        (|| -> std::io::Result<()> {
+            // What a copy to it stopped short left: one is made at a time.
+            clear_parts_of(to);
+            let part = tempfile::Builder::new()
+                .prefix(&part_prefix(to))
+                .suffix(PART)
+                .tempfile_in(to.parent().unwrap_or(Path::new("")))?
+                .into_temp_path();
+            std::fs::copy(&real, &part)?;
+            // Kept, so a test's kill leaves it as a real kill does.
+            let part = part.keep().map_err(|e| e.error)?;
+            crate::atomic::rename(&part, to).inspect_err(|_| {
+                let _ = std::fs::remove_file(&part);
+            })
+        })()
+        .with_context(|| format!("copying {} to {}", from.display(), to.display()))
+    }
+}
+
+/// What ends the name a copy is made under until it is whole.
+const PART: &str = ".part";
+
+/// The characters `tempfile` tells one part of a name from another by.
+const PART_RANDOM: usize = 6;
+
+/// The most bytes of a file's name its part's name holds, so the part's
+/// is no longer than the 255 bytes a name may take: a dot, the name, a
+/// dot, the random characters and [`PART`].
+const PART_NAMED: usize = 255 - 2 - PART_RANDOM - PART.len();
+
+/// How the name of each part of a copy to `to` begins: a dot, so no walk
+/// of the sources reads it ([`crate::store::visible`]), then the file's
+/// name.
+fn part_prefix(to: &Path) -> String {
+    let name = to
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let mut cut = name.len().min(PART_NAMED);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(".{}.", &name[..cut])
+}
+
+/// Remove the parts beside `to` that copies to it left when stopped
+/// ([`Folder::copy`]): for a copy no run is making, as the next copy to
+/// it and the `undo` of the run that was call it.
+// Removes the parts a stopped copy left.
+#[expect(clippy::disallowed_methods)]
+pub fn clear_parts_of(to: &Path) {
+    let prefix = part_prefix(to);
+    let Ok(entries) = std::fs::read_dir(to.parent().unwrap_or(Path::new(""))) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let part = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(PART))
+            .is_some_and(|random| random.len() == PART_RANDOM);
+        if part && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -401,6 +474,79 @@ mod tests {
             .copy(&socket, &dir.path().join("copy.lrc"))
             .unwrap_err();
         assert!(format!("{e:#}").contains("no regular file"), "{e:#}");
+    }
+
+    #[test]
+    fn a_copy_stopped_before_it_is_whole_leaves_a_hidden_part_and_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = touch(&dir.path().join("Album"), "Paper Comets.flac");
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let to = store.join("Paper Comets.flac");
+        let left = || -> Vec<String> {
+            let names = std::fs::read_dir(&store).unwrap().flatten();
+            names
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let kill = crate::kill::kill_at(&store, 1);
+        let stopped = std::panic::catch_unwind(|| Folder::new(&song).copy(&song, &to));
+        drop(kill);
+        assert!(stopped.is_err());
+        let parts = left();
+        let [part] = &parts[..] else {
+            panic!("{parts:?}")
+        };
+        let random = part
+            .strip_prefix(".Paper Comets.flac.")
+            .and_then(|rest| rest.strip_suffix(PART));
+        assert_eq!(random.map(str::len), Some(PART_RANDOM), "{part}");
+        assert!(!crate::store::visible(part));
+
+        // Another file's part, and one of no copy, are not this file's.
+        touch(&store, ".Paper Comets.flac.lrc.abcdef.part");
+        touch(&store, ".Paper Comets.flac.part");
+        clear_parts_of(&to);
+        let mut kept = left();
+        kept.sort();
+        assert_eq!(
+            kept,
+            [
+                ".Paper Comets.flac.lrc.abcdef.part",
+                ".Paper Comets.flac.part"
+            ]
+        );
+
+        // The next copy clears what the one stopped before it left.
+        let kill = crate::kill::kill_at(&store, 1);
+        let stopped = std::panic::catch_unwind(|| Folder::new(&song).copy(&song, &to));
+        drop(kill);
+        assert!(stopped.is_err());
+        assert_eq!(left().len(), 3);
+        Folder::new(&song).copy(&song, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"Paper Comets.flac");
+        assert_eq!(left().len(), 3, "the file in place of its part");
+    }
+
+    #[test]
+    fn a_file_of_the_longest_name_is_copied_through_a_part_no_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two bytes a letter, so a cut by bytes alone would split one.
+        let name = format!("{}.flac", "\u{e9}".repeat(125));
+        assert_eq!(name.len(), 255);
+        let from = dir.path().join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        // A filesystem that holds no name so long has no such file to give.
+        if std::fs::write(from.join(&name), b"audio").is_err() {
+            return;
+        }
+        let to = dir.path().join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        Folder::new(&from)
+            .copy(&from.join(&name), &to.join(&name))
+            .unwrap();
+        assert_eq!(std::fs::read(to.join(&name)).unwrap(), b"audio");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
     }
 
     #[test]

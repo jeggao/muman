@@ -360,10 +360,11 @@ pub(crate) fn split_loose<'a>(
 /// ([`found_loose`]), and the rest that are no song, lyrics, picture
 /// or tags are left out and named, since nothing would read them there. Never
 /// moves or overwrites: a name already taken, once composed, is refused,
-/// and an add that fails partway removes the copies it made. Each song
-/// file copied is noted in `beside` with where it came from, for the
-/// loose files given with it, and every file copied in `copied`, for
-/// `undo`.
+/// and an add that fails partway removes the copies it made and the
+/// folders it made for them, so the same add given again finds no name
+/// taken. Each song file copied is noted in `beside` with where it came
+/// from, for the loose files given with it, and every file copied in
+/// `copied`, for `undo`.
 // Removes again the copies an add refused partway made.
 #[expect(clippy::disallowed_methods)]
 pub(crate) fn import<R: Runner, W: Write>(
@@ -375,14 +376,18 @@ pub(crate) fn import<R: Runner, W: Write>(
     given: (&mut Vec<String>, &mut attach::Loose),
     out: &mut W,
 ) -> Result<Vec<Proposal>> {
-    let start = copied.made.len();
+    let start = (copied.made.len(), copied.folders.len());
     let imported = import_all(runner, dirs, sites, paths, (beside, copied), given, out);
     if imported.is_err() {
         // An add refused partway, as by two names one once composed,
         // leaves none of its copies for the next sync to list.
-        for file in copied.made.split_off(start).into_iter().rev() {
+        for file in copied.made.split_off(start.0).into_iter().rev() {
             atomic::remove(&file).with_context(|| format!("removing {}", file.display()))?;
             copied.forget(&file);
+        }
+        // Deepest first; one that holds a file put there since stays.
+        for folder in copied.folders.split_off(start.1).into_iter().rev() {
+            let _ = std::fs::remove_dir(folder);
         }
     }
     imported
@@ -1356,19 +1361,27 @@ pub(crate) fn copy_new(
         return Err(change::Refused(why).into());
     }
     if let Some(dir) = to.parent() {
+        let missing = dir.ancestors().take_while(|d| !d.exists());
+        let missing: Vec<PathBuf> = missing.map(Path::to_path_buf).collect();
         crate::create(dir)?;
+        copied.folders.extend(missing.into_iter().rev());
     }
     copied.ahead(to)?;
-    within.copy(from, to)?;
+    if let Err(e) = within.copy(from, to) {
+        copied.forget(to);
+        return Err(e);
+    }
     copied.made.push(to.to_path_buf());
     Ok(())
 }
 
-/// The copies an add makes into the sources, `made`. Each is noted in the
-/// run's record before it is made, so a run stopped at any step leaves
-/// none that `undo` cannot take out.
+/// The copies an add makes into the sources, `made`, and the folders it
+/// made for them, `folders`, each after the one that holds it. Each copy
+/// is noted in the run's record before it is made, so a run stopped at
+/// any step leaves none that `undo` cannot take out.
 pub(crate) struct Copies<'r> {
     pub(crate) made: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
     run: (&'r mut Run, &'r Path),
 }
 
@@ -1376,6 +1389,7 @@ impl<'r> Copies<'r> {
     pub(crate) fn noted(run: &'r mut Run, home: &'r Path) -> Self {
         Self {
             made: Vec::new(),
+            folders: Vec::new(),
             run: (run, home),
         }
     }

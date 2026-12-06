@@ -16,8 +16,8 @@ use muman_core::kill;
 #[cfg(test)]
 use muman_core::testing;
 use muman_core::{
-    atomic, dirs, errors, fingerprint, hash, http, lang, parallel, platform, progress, provider,
-    relpath, runner, sites, source, store, tools, ui, units,
+    atomic, dirs, errors, fingerprint, given, hash, http, lang, parallel, platform, progress,
+    provider, relpath, runner, sites, source, store, tools, ui, units,
 };
 use muman_media::{
     align, analysis, chapters, clean, codec, cues, detect, dynamics, facts, ffmpeg, flac, gate,

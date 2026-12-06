@@ -1480,7 +1480,10 @@ fn media<R: Runner>(
     let mut results = match probed.audio.as_ref().filter(|_| pass.wants()) {
         Some(a) => {
             let piped = Output::new(analysis_output(0, a.index, None), Path::new(ffmpeg::PIPE));
-            ffmpeg::run_piped(runner, &inputs, &plain, &piped, &mut |p| pass.piped(&p)).0
+            let (results, decoded) =
+                ffmpeg::run_piped(runner, &inputs, &plain, &piped, &mut |p| pass.piped(&p));
+            unless_stopped(decoded)?;
+            results
         }
         None => ffmpeg::run(runner, &inputs, &plain),
     };
@@ -1758,6 +1761,16 @@ impl Pass {
     }
 }
 
+/// The failure of a whole-audio decode that says nothing of the file
+/// ([`crate::runner::by_chance`]), and no other: its analyses, recorded,
+/// would hold nothing until the file changes.
+fn unless_stopped(decoded: Result<()>) -> Result<()> {
+    match decoded {
+        Err(e) if crate::runner::by_chance(&e) => Err(e.context("decoding the audio")),
+        _ => Ok(()),
+    }
+}
+
 /// The ffmpeg output options that decode the audio stream `input:index`
 /// whole for [`crate::analysis`]: 32-bit float WAV at its own rate and
 /// channels, or mixed through `filter` as a song is mixed.
@@ -1822,8 +1835,9 @@ pub fn analyze<R: Runner>(
     );
     let mut pass = Pass::new(wanted.to_vec());
     let inputs = [Input::from(located.path.as_path())];
-    let (results, _) =
+    let (results, decoded) =
         ffmpeg::run_piped(runner, &inputs, &outputs, &piped, &mut |p| pass.piped(&p));
+    unless_stopped(decoded)?;
     let wrote = |path: &Path| {
         outputs
             .iter()
@@ -1895,22 +1909,24 @@ pub fn integrity<R: Runner>(
 }
 
 /// The analyses of `wanted` of `audio` mixed through `filter`, as a song
-/// mixed into another layout is written.
+/// mixed into another layout is written. Fails only where its decode is
+/// stopped by chance, which says nothing of the file.
 pub fn analyze_mix<R: Runner>(
     runner: &R,
     located: &Located,
     audio: &AudioFacts,
     filter: String,
     wanted: &[analysis::Kind],
-) -> Analysis {
+) -> Result<Analysis> {
     let piped = Output::new(
         analysis_output(0, audio.index, Some(filter)),
         Path::new(ffmpeg::PIPE),
     );
     let mut pass = Pass::new(wanted.to_vec());
     let inputs = [Input::from(located.path.as_path())];
-    let _ = ffmpeg::run_piped(runner, &inputs, &[], &piped, &mut |p| pass.piped(&p));
-    pass.finish(&Found::default())
+    let (_, decoded) = ffmpeg::run_piped(runner, &inputs, &[], &piped, &mut |p| pass.piped(&p));
+    unless_stopped(decoded)?;
+    Ok(pass.finish(&Found::default()))
 }
 
 /// The ffmpeg output options that list every packet of the audio stream
