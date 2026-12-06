@@ -68,6 +68,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A `tags` that is no table is refused by its song**: `tags =
   "genre=Folk"` was read as no tags without a word, and `set` on that
   song said nothing changed and set nothing.
+- **A comment of yours above the song list's header stays, once**: the
+  next write put a second 50-line header above it, which stayed. A
+  comment in place of the header's last line was taken for the header
+  and deleted. A list that holds the header twice is written with one.
 
 ## [0.11.2] - 2026-11-27
 
