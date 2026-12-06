@@ -27,7 +27,9 @@
 //! which a filesystem blind to case would otherwise take for a rename
 //! onto itself; a second step that fails puts the file back. A folder a
 //! removal or a move leaves empty goes too, the files a file manager
-//! leaves in a folder it showed aside.
+//! leaves in a folder it showed aside: they go with it, not kept for
+//! `undo`, as they hold its thumbnails and view, which it makes again,
+//! and kept, they would leave every emptied album folder in place.
 //!
 //! What a run stopped partway leaves, a `.part` it was writing or a
 //! `.moving` it was renaming through, is known by the records it made

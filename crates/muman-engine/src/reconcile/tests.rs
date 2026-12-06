@@ -556,6 +556,30 @@ fn a_changed_lrc_of_a_song_dropped_is_said_left_by_status_and_sync_alike() {
     h.audit(&[lrc], &done);
 }
 
+#[test]
+fn a_file_manager_s_files_are_not_said_left_alone_as_they_go_with_their_folder() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    assert!(h.run(&infos(&["aaaaaaaaaaa"]), Options::default()).0);
+    let folder = "Chan/Title aaaaaaaaaaa";
+    for name in ["Thumbs.db", "desktop.ini", "notes.txt"] {
+        std::fs::write(h.lib(&format!("{folder}/{name}")), "mine").unwrap();
+    }
+    let said = crate::diagnose::diagnose(
+        &crate::testing::Fake::default(),
+        &h.dirs,
+        std::time::Duration::ZERO,
+    )
+    .unwrap()
+    .said;
+    let said = format!("{said:?}");
+    let theirs = format!("Not muman's, left alone: {folder}/notes.txt");
+    assert!(said.contains(&theirs), "{said}");
+    assert!(!said.contains("Thumbs.db"), "{said}");
+    assert!(!said.contains("desktop.ini"), "{said}");
+}
+
 /// Change a byte of `file` and give it back its time, as a tool set to
 /// keep files' times edits one under the same size.
 fn edit_keeping_size_and_time(file: &Path) -> Vec<u8> {

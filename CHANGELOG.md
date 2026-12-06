@@ -108,6 +108,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   keeps files' times, as a cue moved in a `.lrc`, was written over or
   deleted without a word when its song was retitled, removed or written
   in another codec.
+- **`check` and the docs tell what goes with an emptied folder**: a
+  removal that empties a folder deletes the `Thumbs.db`, `desktop.ini`
+  or `.DS_Store` a file manager left in it, with the folder. `check`
+  called the first two `Not muman's, left alone`, and the README and
+  the guide said muman deletes only the files it recorded writing.
 
 ## [0.11.2] - 2026-11-27
 

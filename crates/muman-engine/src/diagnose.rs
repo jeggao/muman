@@ -29,6 +29,11 @@
 //! the sync's intent prunes it ([`crate::reconcile::foresight`]), let go of
 //! when gone and left in place, the user's, when changed, neither a
 //! problem.
+//!
+//! A file in the library no record names is said left alone, but a
+//! hidden one and what a file manager leaves in a folder it showed, as
+//! `Thumbs.db`: a removal that empties the folder takes those with it
+//! ([`crate::library`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -275,7 +280,10 @@ pub fn diagnose<R: Runner>(runner: &R, dirs: &Dirs, settling: Duration) -> Resul
         let hidden = rel
             .components()
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-        if !hidden && !owned.holds(library, rel) && !busy {
+        // Not left alone: it goes with its folder once the songs in it do.
+        let clutter = (rel.file_name())
+            .is_some_and(|n| crate::library::is_desktop_clutter(&n.to_string_lossy()));
+        if !hidden && !clutter && !owned.holds(library, rel) && !busy {
             said.info(format!(
                 "Not muman's, left alone: {}",
                 crate::relpath::show(rel)
