@@ -31,6 +31,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   probing was stopped. `check` counts a source that did not decode when
   measured apart from one not checked for damage yet, and no longer says
   of it that `sync` or `status` measures it.
+- **`export` onto a full disk says one error**: the zip library's own
+  `ZipWriter::drop: failed to finalize archive` no longer comes before
+  it.
 
 ## [0.11.2] - 2026-11-27
 
