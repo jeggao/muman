@@ -192,6 +192,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   when the page of a source gone from the store brought another video,
   that file stayed in the store, listed by no song and unsaid. muman
   names it and removes it.
+- **A torrent with thousands of song files in one folder is quick to
+  add**: what each song file brings was found by reading its whole
+  folder again, so a thousand songs with their lyrics took half a
+  minute, and lyrics named alike but for case far longer.
 
 ## [0.11.2] - 2026-11-27
 
