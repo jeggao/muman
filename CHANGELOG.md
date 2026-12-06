@@ -278,6 +278,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   as `(Spoken)` in `[00:01.00](Spoken) [00:99.00]Lantern`, left its
   words opening with that time, so the line was left out, and nothing
   counted it, or sung at that time too.
+- **A song made from an MP4 gets no `LANGUAGE=und`**: `und`,
+  undetermined, which ffmpeg and most encoders write into every MP4
+  track's header, was taken as the song's language, written into its
+  file and shown by `status`. A source's `und` now offers no language,
+  and one set by hand sets nothing. Each source's tags are read again
+  once, without measuring it again.
 
 ## [0.11.2] - 2026-11-27
 

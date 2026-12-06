@@ -17,7 +17,7 @@ use crate::info::VideoInfo;
 /// Tags read by another are read again, without measuring the source
 /// again, so changing what a file or an info JSON offers means changing
 /// this.
-pub const METHOD: &str = "tags/17";
+pub const METHOD: &str = "tags/18";
 
 /// What a field describes, which decides where a song's value comes
 /// from.
@@ -270,7 +270,9 @@ pub enum Kind {
     /// A language by its ISO 639-2 code, as `jpn` ([`crate::lang::Lang::iso639`]);
     /// any other spelling of it, as `ja` or `ja-JP`, read as it, and a
     /// code no ISO 639 table names, as `xx`, refused. `zxx` names none, as
-    /// a song with no words has.
+    /// a song with no words has. `und`, undetermined, reads as no value:
+    /// ffmpeg and most encoders write it into the header of an MP4 track
+    /// given no language.
     Language,
     /// A ReplayGain peak, measured by muman: full scale 1, six decimals.
     Peak,
@@ -320,6 +322,7 @@ impl Kind {
                     .ok_or("no key: give one as Abm")
             }
             Self::Barcode => barcode(v).ok_or("no barcode: give its 8 to 14 digits"),
+            Self::Language if v.eq_ignore_ascii_case("und") => Ok(String::new()),
             Self::Language => language(v).ok_or("no language: give its code, as jpn or ja"),
         }
     }
@@ -416,7 +419,7 @@ fn language(text: &str) -> Option<String> {
     let code = text.trim().to_ascii_lowercase();
     match crate::lang::Lang::parse(&code) {
         Some(lang) => lang.iso639(),
-        None => ["und", "mul", "mis", "zxx"]
+        None => ["mul", "mis", "zxx"]
             .contains(&code.as_str())
             .then_some(code),
     }
@@ -2551,6 +2554,22 @@ mod tests {
     }
 
     #[test]
+    fn an_undetermined_language_offers_none() {
+        let mp4 = BTreeMap::from([("language".to_string(), "und".to_string())]);
+        assert!(!from_container(&each(mp4)).contains_key(&Field::Language));
+        assert_eq!(
+            by_hand("language", "UND").as_deref(),
+            Ok(""),
+            "sets nothing"
+        );
+        let unsung = BTreeMap::from([("language".to_string(), "zxx".to_string())]);
+        assert_eq!(
+            from_container(&each(unsung))[&Field::Language].values,
+            ["zxx"]
+        );
+    }
+
+    #[test]
     fn extended_kinds_read_as_their_formats_hold_them() {
         let read = |kind: Kind, v| kind.read(v).ok();
         assert_eq!(read(Kind::Decimal, "127.50").as_deref(), Some("127.5"));
@@ -3189,7 +3208,7 @@ mod tests {
     /// an MP3's `ID3v1` beside its `ID3v2` too, and what an upload's and a
     /// release's info offer, with [`METHOD`].
     const WRITTEN: (&str, &str) = (
-        "tags/17",
+        "tags/18",
         "5867e0cfc67f5bc7fe9430cc4f2437e695a13e6010b58d2fc11c02142afceb90",
     );
 
