@@ -180,6 +180,8 @@ struct Probe {
 #[derive(Deserialize)]
 struct ProbedChapter {
     #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
     start_time: Option<String>,
     #[serde(default)]
     end_time: Option<String>,
@@ -188,8 +190,10 @@ struct ProbedChapter {
 }
 
 impl ProbedChapter {
-    /// The chapter, where its times read and it ends after it starts.
-    fn chapter(&self) -> Option<Chapter> {
+    /// The chapter, where its times read and it ends after it starts; one
+    /// with no title takes the name the file's `tags` give its number,
+    /// where ffmpeg left that name a tag ([`crate::chapters::named`]).
+    fn chapter(&self, tags: &BTreeMap<String, String>) -> Option<Chapter> {
         let ms = |t: &Option<String>| -> Option<u64> {
             let s: f64 = t.as_deref()?.trim().parse().ok()?;
             (s.is_finite() && s >= 0.0).then(|| (s * 1000.0).round() as u64)
@@ -199,6 +203,10 @@ impl ProbedChapter {
             .tags
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("title"))
+            .or_else(|| {
+                let id = self.id?;
+                (tags.iter()).find(|(k, _)| crate::chapters::named(k).map(i64::from) == Some(id))
+            })
             .map(|(_, v)| title(v))
             .unwrap_or_default();
         (end_ms > start_ms).then_some(Chapter {
@@ -723,11 +731,6 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
             .into_iter()
             .map(|(k, v)| (k.to_ascii_lowercase(), v))
             .collect(),
-        chapters: probe
-            .chapters
-            .iter()
-            .filter_map(ProbedChapter::chapter)
-            .collect(),
         ..Probed::default()
     };
     let mut unreadable = None;
@@ -791,6 +794,9 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
     for (k, v) in audio_tags {
         probed.tags.entry(k.to_ascii_lowercase()).or_insert(v);
     }
+    probed.chapters = (probe.chapters.iter())
+        .filter_map(|c| c.chapter(&probed.tags))
+        .collect();
     if let (None, Some(codec)) = (&probed.audio, unreadable) {
         bail!("its {codec} audio could not be decoded: ffprobe found no sample rate");
     }
@@ -1243,6 +1249,22 @@ mod tests {
             ],
             "one of no length is none"
         );
+    }
+
+    #[test]
+    fn a_chapter_named_before_its_time_keeps_its_name() {
+        let json = r#"{"streams": [{"index": 0, "codec_type": "audio", "codec_name": "opus",
+            "channels": 2, "tags": {"CHAPTER2NAME": "Coda"}}],
+          "chapters": [
+            {"id": 0, "start_time": "0.0", "end_time": "10.0", "tags": {"title": "Opening"}},
+            {"id": 1, "start_time": "10.0", "end_time": "20.0"},
+            {"id": 2, "start_time": "20.0", "end_time": "30.0"},
+            {"id": 3, "start_time": "30.0", "end_time": "40.0"}],
+          "format": {"tags": {"CHAPTER001NAME": "Ending", "CHAPTER000NAME": "Other",
+            "CHAPTER003": "00:00:30.000"}}}"#;
+        let o = parse(json.as_bytes()).unwrap();
+        let titles: Vec<&str> = o.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Opening", "Ending", "Coda", ""]);
     }
 
     #[test]

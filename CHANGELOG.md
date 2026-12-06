@@ -284,6 +284,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   file and shown by `status`. A source's `und` now offers no language,
   and one set by hand sets nothing. Each source's tags are read again
   once, without measuring it again.
+- **A chapter keeps its name whatever order its comments stand in**: in
+  an Ogg, Opus or FLAC source whose `CHAPTER001NAME` comment stands
+  before its `CHAPTER001`, ffmpeg left the name out of the chapter, and
+  the song was written with the chapter untitled, in every format. The
+  name is now taken from the comment ffmpeg leaves.
 
 ## [0.11.2] - 2026-11-27
 

@@ -16,12 +16,15 @@
 //! Vorbis comments number chapters in three digits, `CHAPTER000` to
 //! `CHAPTER999`, as the chapter extension of the Vorbis comment names
 //! them and ffmpeg reads them: a `CHAPTER1000NAME` it reads as the name
-//! of chapter 100. Ogg and FLAC keep the first [`VORBIS_MOST`], and the
-//! song says the rest are not kept ([`held`]). A `CTOC` counts its
-//! entries in one byte, so more than 255 chapters are listed in a
-//! hierarchy: a top-level `CTOC` of `CTOC`s, each of at most 255, as
-//! `ID3v2`'s chapter frames allow; players and ffmpeg read the `CHAP`
-//! frames themselves, in the order of their times.
+//! of chapter 100. ffmpeg names a chapter only once its `CHAPTERnnn` has
+//! come, and leaves a `CHAPTERnnnNAME` met before it a tag of the file,
+//! so a chapter with no title takes its name from that tag ([`named`]).
+//! Ogg and FLAC keep the first [`VORBIS_MOST`], and the song says the rest
+//! are not kept ([`held`]). A `CTOC` counts its entries in one byte, so
+//! more than 255 chapters are listed in a hierarchy: a top-level `CTOC`
+//! of `CTOC`s, each of at most 255, as `ID3v2`'s chapter frames allow;
+//! players and ffmpeg read the `CHAP` frames themselves, in the order of
+//! their times.
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -131,6 +134,22 @@ pub fn vorbis(chapters: &[Chapter]) -> Vec<(String, String)> {
 fn timestamp(ms: u64) -> String {
     let (s, ms) = (ms / 1000, ms % 1000);
     format!("{:02}:{:02}:{:02}.{ms:03}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The number of the chapter a Vorbis comment `key` names, as ffmpeg
+/// reads a `CHAPTERnnnNAME`: the first three digits at most after
+/// `CHAPTER`, in any case.
+#[must_use]
+pub fn named(key: &str) -> Option<u32> {
+    let key = key.to_ascii_lowercase();
+    let rest = key.strip_prefix("chapter").filter(|_| key.len() > 10)?;
+    let digits: String = rest
+        .chars()
+        .take(3)
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let n = digits.parse().ok()?;
+    rest.ends_with("name").then_some(n)
 }
 
 /// The chapters as `ID3v2` frames: a top-level `CTOC` naming each `CHAP`
@@ -301,6 +320,15 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{n}: {e}"));
             }
         }
+    }
+
+    #[test]
+    fn a_name_comment_is_read_as_ffmpeg_reads_its_number() {
+        assert_eq!(named("CHAPTER001NAME"), Some(1));
+        assert_eq!(named("chapter2name"), Some(2));
+        assert_eq!(named("CHAPTER1000NAME"), Some(100));
+        assert_eq!(named("CHAPTER001"), None, "a time");
+        assert_eq!(named("CHAPTERNAME01"), None);
     }
 
     #[test]
