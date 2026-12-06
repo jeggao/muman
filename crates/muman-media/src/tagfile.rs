@@ -17,8 +17,10 @@
 //! measured one, but these were measured on someone else's file), the
 //! encoder, embedded pictures and lyrics. Those are skipped ([`SKIPPED`]).
 //! Any other name is kept, as hand tags keep any Vorbis name. A value
-//! continued over lines is read whole, and kept so or made one line as
-//! [`crate::tags::single_line`] says of its field.
+//! continued over lines, or holding a tab, is read whole, and kept so or
+//! made one line as [`crate::tags::single_line`] says of its field. A
+//! track or disc that is no number is reported as skipped, as any value
+//! [`crate::tags::by_hand`] refuses is.
 //!
 //! beets names its fields in its own way, so each is read into the
 //! Vorbis name Picard writes it as. What beets keeps of its own, as the
@@ -156,7 +158,7 @@ impl Sheet {
     fn put(&mut self, tags: &mut Tags, key: &str, value: &str, one: bool) {
         let cleaned: String = value
             .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
         let mut value = cleaned.trim();
         let cut = value.len() > MOST_BYTES;
@@ -201,11 +203,12 @@ impl Sheet {
                 } else {
                     "DISCTOTAL"
                 };
-                if let Some(n) = number(n) {
-                    put(key, n.to_string());
-                }
-                if let Some(t) = number(total) {
-                    put(total_key, t.to_string());
+                for (key, part) in [(key, n), (total_key, total)] {
+                    match (number(part), tags::by_hand(key, part)) {
+                        (Some(n), _) => put(key, n.to_string()),
+                        (None, Err(why)) => self.skip(why),
+                        (None, Ok(_)) => {}
+                    }
                 }
             }
             _ => match tags::by_hand(key, value) {
@@ -782,6 +785,27 @@ mod tests {
         assert_eq!(values(&track.tags, "DATE"), ["2011"]);
         assert_eq!(track.length_ms, Some(200_000));
         assert!(read(Path::new("x.json"), "{\"title\": \n").is_err());
+    }
+
+    #[test]
+    fn a_tab_reads_as_a_space_and_a_number_that_is_none_is_skipped_and_said() {
+        let text = "TITLE=Copper Moth\nCOMPOSER=Kiri\tHoshino\nCOMMENT=a\tb\n\
+            TRACKNUMBER=abc\nDISCNUMBER=-1/x\n";
+        let sheet = read(Path::new("a.txt"), text).unwrap();
+        let tags = &sheet.tracks[0].tags;
+        assert_eq!(values(tags, "COMPOSER"), ["Kiri Hoshino"]);
+        assert_eq!(values(tags, "COMMENT"), ["a\tb"], "a comment keeps it");
+        for name in ["TRACKNUMBER", "DISCNUMBER", "DISCTOTAL"] {
+            assert_eq!(values(tags, name), [] as [&str; 0]);
+        }
+        assert_eq!(
+            sheet.skipped,
+            [
+                "TRACKNUMBER = \"abc\" is no number: give one as 3, or 3/12",
+                "DISCNUMBER = \"-1\" is below 1: tracks and discs count from 1, as 3 or 3/12",
+                "DISCTOTAL = \"x\" is no count: give one as 12",
+            ]
+        );
     }
 
     #[test]

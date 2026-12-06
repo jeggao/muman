@@ -124,6 +124,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **`add --verbose` says a tag file's value it cuts**: a value over
   4 KiB, as a long `COMMENT=`, was set by hand as its first 4 KiB,
   ending mid-word, and nothing said so.
+- **A tab in a tag file's value reads as a space**: a composer of
+  `Kiri`, a tab and `Hoshino` was set as `KiriHoshino`, the tab dropped
+  where `set` reads it as a space. A track or disc that is no number,
+  as `TRACKNUMBER=abc` or `DISCNUMBER=-1`, is named among the tags
+  skipped under `--verbose`, where it was dropped unsaid.
 
 ## [0.11.2] - 2026-11-27
 
