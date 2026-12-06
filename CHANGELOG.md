@@ -55,6 +55,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   states the whole length**: a FLAC of 40 s stating 20 s was copied
   stating 20 s, the length players show and seek by. The count its last
   frame gives is written, as for a FLAC stating none.
+- **The guide says a hole in an MP3 or Ogg file reads as a cut**: it
+  said holes are found missing, but an MP3's frames carry no times, and
+  ffmpeg reads an Ogg file no further than a long hole, so a song made
+  from such an Ogg file ends at the hole.
 
 ## [0.11.2] - 2026-11-27
 
