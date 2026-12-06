@@ -289,6 +289,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   before its `CHAPTER001`, ffmpeg left the name out of the chapter, and
   the song was written with the chapter untitled, in every format. The
   name is now taken from the comment ffmpeg leaves.
+- **A stereo recording with a DC offset measures as stereo**: the
+  offset, which both channels shared, was counted as sound the channels
+  have in common, so a recording shifted by 0.4 of full scale measured
+  as mono and lost the pick to a 64 kbit/s MP3 of itself. Each channel's
+  offset is now taken out first. Sources whose audio measured near mono
+  in two channels or more are measured again once.
 
 ## [0.11.2] - 2026-11-27
 

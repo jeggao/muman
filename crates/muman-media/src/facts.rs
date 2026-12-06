@@ -107,9 +107,16 @@ fn measured_by(quality: &str) -> String {
     format!("{quality}+{}+{}", fingerprint::METHOD, probe::METHOD)
 }
 
+/// [`method`] before each channel's DC offset was taken out of real
+/// stereo: facts it made hold, unless their audio measured near mono in
+/// two channels or more.
+fn before_dc() -> String {
+    measured_by(quality::BEFORE_DC)
+}
+
 /// [`method`] before a picture that is a source of its own was no cover
 /// when it did not decode whole: facts it made hold, unless a picture did
-/// not decode.
+/// not decode, or as [`before_dc`]'s do not.
 fn before_whole_files() -> String {
     measured_by(quality::BEFORE_WHOLE_FILES)
 }
@@ -312,8 +319,10 @@ impl Facts {
     fn method_holds(&self) -> bool {
         let lossy = self.audio.as_ref().is_some_and(|a| !a.is_lossless());
         let clips = self.clips();
-        let before = |method: String| self.method == method && !self.undecoded();
+        let mono = self.near_mono();
+        let before = |method: String| self.method == method && !self.undecoded() && !mono;
         self.method == method()
+            || self.method == before_dc() && !mono
             || before(before_whole_files())
             || before(before_tiff())
             || before(before_unclipped()) && !clips
@@ -390,6 +399,17 @@ impl Facts {
     /// [`quality::read_whole`].
     fn undecoded(&self) -> bool {
         self.covers.iter().any(|c| c.quality.is_none())
+    }
+
+    /// Whether its audio, in two channels or more, measured less than ten
+    /// times as incoherent as [`quality::STEREO_INCOHERENCE`]: as a DC
+    /// offset may have made it before [`quality::METHOD`].
+    fn near_mono(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| {
+            a.channels > 1
+                && a.quality
+                    .is_some_and(|q| q.incoherence < 10.0 * quality::STEREO_INCOHERENCE)
+        })
     }
 
     /// Whether its audio measured any clipping.

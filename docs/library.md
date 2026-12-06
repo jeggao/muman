@@ -54,8 +54,8 @@ switch it off ([how sources are ranked](configuration.md#how-sources-are-ranked)
   sound beyond the song. A source's start counts as cut only when its
   end is cut too, since a release may open on a full chord.
 - **Real stereo** tells stereo from mono copied into two channels, even
-  at different levels or a few samples apart. Of more than two
-  channels, it compares the first two.
+  at different levels or a few samples apart, whatever DC offset either
+  channel carries. Of more than two channels, it compares the first two.
 - **Bandwidth** is where a lowpass cuts the sound off. A FLAC made from
   an MP3 measures as narrow as the MP3, while a recording whose treble
   fades on its own measures full. A lossy copy, or one that clips more,
