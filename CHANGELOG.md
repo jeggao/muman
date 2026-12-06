@@ -224,6 +224,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   line**: a prefix listed twice, a `fetch` without `{id}` or a bad
   extractor or alias was reported at the line of the first `[sites]`
   table in the file, whichever table was at fault.
+- **The guide says which tempos `bpm` takes**: it said a number from 1
+  to 9999, and `set` refused 0.4 but took 0.5, as both it and the
+  message refusing a tempo now say: one that rounds to 1 to 9999, the
+  whole number `TBPM` and `tmpo` hold.
 
 ## [0.11.2] - 2026-11-27
 
