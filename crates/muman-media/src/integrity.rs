@@ -55,6 +55,18 @@
 //! whole and fails to decode it: it reads as missing that frame, not cut.
 //! ALAC in CAF is no such format: its packets list no duration, and its
 //! length counts its last packet's padding.
+//!
+//! A hole reads as a cut where nothing times the packets after it. An
+//! MP3's frames carry no times, so ffmpeg times each by the frames before
+//! it: a megabyte zeroed in the middle of an MP3 of 300 s left no gap, its
+//! packets ending at 274 s, and ffmpeg read the zeros into a packet, so
+//! the bytes the packets hold do not show the hole either. ffmpeg's Ogg
+//! reader stops at a long hole: it read no further past one of 30 KB,
+//! where one of 15 KB left a gap, so an Opus file of 300 s with a megabyte
+//! zeroed at 150 s read as cut off there, and its song, encoded from what
+//! decodes, ends at the hole. Ogg's length, read from its last page, never
+//! shows a file cut short, so a cut in Ogg is always such a hole. FLAC and
+//! MP4 files with the same hole are found missing.
 
 use serde::{Deserialize, Serialize};
 
