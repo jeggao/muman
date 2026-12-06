@@ -379,7 +379,7 @@ pub fn list<R: Runner, W: Write>(
                 },
                 _,
             )) => {
-                let title = title.unwrap_or_else(|| url.clone());
+                let title = crate::ui::inline(&title.unwrap_or_else(|| url.clone())).into_owned();
                 match album {
                     Some(album) => {
                         let key = SourceKey::playlist(&album.id);
@@ -398,7 +398,7 @@ pub fn list<R: Runner, W: Write>(
                 videos
             }
             Ok((Listing::Mix { title }, video)) => {
-                let title = title.unwrap_or_else(|| url.clone());
+                let title = crate::ui::inline(&title.unwrap_or_else(|| url.clone())).into_owned();
                 crate::ui::info(
                     out,
                     &format!("{title} is a Mix, without end: taking only its video"),
@@ -577,7 +577,7 @@ impl<R: Runner, W: Write> Acquire<'_, R, W> {
         });
         let mut ok = true;
         for (video, found) in videos.iter().zip(found) {
-            let title = video.title.clone().unwrap_or_else(|| video.id.clone());
+            let title = crate::ui::inline(video.title.as_deref().unwrap_or(&video.id)).into_owned();
             let outcome = match &found {
                 Ok(Some((track, _))) => Outcome::Found(SourceKey::youtube(&track.id)),
                 Ok(None) => Outcome::Nothing,

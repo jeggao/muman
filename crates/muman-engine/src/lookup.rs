@@ -1320,10 +1320,9 @@ pub fn run<R: Runner, W: Write>(
                     if found.take(d.again.as_ref(), &mut renewed, &mut unchanged) {
                         musicbrainz::keep(&dirs.musicbrainz(), &record)?;
                     }
-                    let on = record
-                        .release
-                        .as_ref()
-                        .map_or_else(String::new, |r| format!(", on {}", r.title));
+                    let on = record.release.as_ref().map_or_else(String::new, |r| {
+                        format!(", on {}", crate::ui::inline(&r.title))
+                    });
                     let by = if d.find == Provider::AcoustId {
                         " by its fingerprint on AcoustID"
                     } else {

@@ -22,7 +22,10 @@
 //! in `tests/architecture.rs` keeps other code from writing around them.
 //!
 //! [`printable`] shows each control character but a line break and a
-//! tab as U+FFFD, so the rest of a sequence shows as the text it is.
+//! tab as U+FFFD, so the rest of a sequence shows as the text it is. A
+//! line break stays, as muman's own messages run over lines; a name from
+//! elsewhere put in one is made [`inline`] first, so a line break in it
+//! cannot start what reads as a line of muman's own.
 //! The bidirectional embeddings, overrides and isolates go too: one
 //! left open in a title turns the rest of the line around, muman's own
 //! words and paths after it included, so a line can read as something
@@ -105,6 +108,18 @@ pub fn printable(text: &str) -> Cow<'_, str> {
         });
     }
     Cow::Owned(out)
+}
+
+/// `text`, a name from elsewhere put in a message, on one line: each line
+/// break in it shown as U+FFFD, as [`printable`] shows a carriage return.
+#[must_use]
+pub fn inline(text: &str) -> Cow<'_, str> {
+    const BREAKS: [char; 3] = ['\n', '\u{2028}', '\u{2029}'];
+    if text.contains(BREAKS) {
+        Cow::Owned(text.replace(BREAKS, "\u{FFFD}"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// Whether a terminal acts on `c`, or it turns the text after it around.
@@ -484,6 +499,15 @@ mod tests {
             Cow::Borrowed("Paper Comets\tB\u{200f}\nnext")
         ));
         assert_eq!(printable("line\r\nnext\r\n"), "line\nnext\n");
+    }
+
+    #[test]
+    fn a_name_put_in_a_message_keeps_to_one_line() {
+        assert_eq!(
+            inline("Low Tide\nAdded: a\u{2028}b\u{2029}c"),
+            "Low Tide\u{FFFD}Added: a\u{FFFD}b\u{FFFD}c"
+        );
+        assert!(matches!(inline("Low Tide"), Cow::Borrowed("Low Tide")));
     }
 
     #[test]

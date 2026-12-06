@@ -165,6 +165,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   wait was read as none, so muman asked again three times on its own
   backoff, where a service asking for more than two minutes counts as
   refusing.
+- **A name from the network is said on one line**: a line break in a
+  MusicBrainz release's title, a magnet link's name, or a playlist's or
+  video's title was printed as it was, so the rest of the name read as a
+  line of muman's own. It shows as `�`, as a carriage return does.
 
 ## [0.11.2] - 2026-11-27
 

@@ -7450,6 +7450,31 @@ fn a_song_on_no_album_finds_its_album_on_musicbrainz_once() {
 }
 
 #[test]
+fn a_record_s_album_is_said_on_one_line() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = Fake::default().probe(".flac", &FLAC.replace(r#""ALBUM": "Record", "#, ""));
+    let search = format!(
+        r#"{{"recordings": [{}]}}"#,
+        recording("track").replace("Glass Orchards", "Glass\\nAdded: Orchards")
+    );
+    let server = Server::default().answer("/ws/2/recording?query=", &search);
+    let mut out = Vec::new();
+    let ok = run_with(
+        &s.job(&["sync"]),
+        &fake,
+        &server,
+        None,
+        &mut out,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(ok, "{text}");
+    assert!(text.contains("on Glass\u{FFFD}Added: Orchards"), "{text}");
+}
+
+#[test]
 fn a_record_answered_under_another_id_is_listed_under_that_id() {
     const MERGED: &str = "00000000-0000-4000-8000-0000000000fe";
     let s = Setup::new();
