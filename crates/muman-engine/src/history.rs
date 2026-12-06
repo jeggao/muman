@@ -385,8 +385,6 @@ enum Seen {
     As(Option<String>),
 }
 
-/// The song list's text in `home`, with LF endings and no byte-order mark,
-/// as a run notes it from the list it read or wrote ([`Run::saw`]).
 fn songs_text(home: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(home.join(MANIFEST)) {
         Ok(text) => Ok(Some(crate::manifest::plain(&text))),
