@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 const SONG: &str = "[00:01.00]Paper comets\n[00:03.50]Lantern weather\n";
@@ -21,6 +23,20 @@ fn a_line_is_a_cue_until_the_next_and_the_last_until_the_song_ends() {
     );
     let early = write(SONG, LyricsFormat::Srt, true, Some(2000)).unwrap();
     assert_eq!(early, unknown, "a length before the last line is none");
+}
+
+#[test]
+fn many_lines_make_their_cues_in_time_linear_in_their_number() {
+    let mut lrc = String::new();
+    for i in 0..50_000 {
+        let _ = writeln!(lrc, "[{:02}:{:02}.00]Paper comets {i}", i / 60, i % 60);
+    }
+    let srt = write(&lrc, LyricsFormat::Srt, false, None).unwrap();
+    assert!(
+        srt.ends_with("50000\n13:53:19,000 --> 13:53:23,000\nPaper comets 49999\n"),
+        "{}",
+        &srt[srt.len() - 80..]
+    );
 }
 
 #[test]

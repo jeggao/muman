@@ -1017,55 +1017,60 @@ const FRAME_MS: i64 = 250;
 /// words between two frames ends nothing, nor does one at a time words
 /// start at, or one after another.
 fn frames(l: &mut Lyrics, _: &Context<'_>) {
+    let words: Vec<Option<String>> = l.0.iter().map(Line::words).collect();
+    let timed = |i: usize| matches!(l.0[i], Line::Timed { .. });
     let mut doomed = BTreeSet::new();
-    let mut groups: Vec<(i64, Vec<usize>, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(i64, Vec<usize>, BTreeSet<&str>)> = Vec::new();
     for (i, line) in l.0.iter().enumerate() {
-        match (line.start(), line.words()) {
-            (Some(at), Some(words)) => match groups.last_mut() {
-                Some((start, _, texts)) if *start == at && texts.contains(&words) => {
+        match (line.start(), words[i].as_deref()) {
+            (Some(at), Some(said)) => match groups.last_mut() {
+                Some((start, _, texts)) if *start == at && texts.contains(said) => {
                     doomed.insert(i);
                 }
                 Some((start, lines, texts)) if *start == at => {
                     lines.push(i);
-                    texts.push(words);
+                    texts.insert(said);
                 }
-                _ => groups.push((at, vec![i], vec![words])),
+                _ => groups.push((at, vec![i], BTreeSet::from([said]))),
             },
-            (None, _) if matches!(line, Line::Timed { .. }) => {
-                groups.push((i64::MIN, Vec::new(), Vec::new()));
-            }
+            (None, _) if timed(i) => groups.push((i64::MIN, Vec::new(), BTreeSet::new())),
             _ => {}
         }
     }
     for pair in groups.windows(2) {
-        let ((before, _, was), (at, lines, texts)) = (&pair[0], &pair[1]);
+        let ((before, _, was), (at, lines, _)) = (&pair[0], &pair[1]);
         if (0..FRAME_MS).contains(&(at.saturating_sub(*before))) {
-            for (i, text) in lines.iter().zip(texts) {
-                if was.contains(text) {
-                    doomed.insert(*i);
+            for &i in lines {
+                if words[i].as_deref().is_some_and(|w| was.contains(w)) {
+                    doomed.insert(i);
                 }
             }
         }
     }
-    let timed: Vec<usize> = (0..l.0.len())
-        .filter(|&i| matches!(l.0[i], Line::Timed { .. }) && !doomed.contains(&i))
-        .collect();
-    let blank = |i: usize| matches!(&l.0[i], Line::Timed { .. }) && l.0[i].words().is_none();
+    let blank = |i: usize| timed(i) && words[i].is_none();
     let starts = |i: usize| match &l.0[i] {
         Line::Timed { ms, .. } => ms.first().copied(),
         Line::Other(_) => None,
     };
+    let mut next_words = vec![None; l.0.len()];
+    for i in (1..l.0.len()).rev() {
+        next_words[i - 1] = if timed(i) && !blank(i) {
+            Some(i)
+        } else {
+            next_words[i]
+        };
+    }
+    let kept: Vec<usize> = (0..l.0.len())
+        .filter(|&i| timed(i) && !doomed.contains(&i))
+        .collect();
     let mut ended = None;
-    for (n, &i) in timed.iter().enumerate() {
+    for (n, &i) in kept.iter().enumerate() {
         if !blank(i) {
             ended = Some(false);
             continue;
         }
-        let next = timed.get(n + 1).copied();
-        let before_frame = (i + 1..l.0.len())
-            .find(|&j| matches!(l.0[j], Line::Timed { .. }) && !blank(j))
-            .is_some_and(|j| doomed.contains(&j));
-        let shared = [n.checked_sub(1).map(|m| timed[m]), next]
+        let before_frame = next_words[i].is_some_and(|j| doomed.contains(&j));
+        let shared = [n.checked_sub(1).map(|m| kept[m]), kept.get(n + 1).copied()]
             .into_iter()
             .flatten()
             .any(|j| !blank(j) && starts(j) == starts(i));

@@ -259,6 +259,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   holds, or a file cut off inside its last character, read the whole
   file in another encoding, as Cyrillic or Latin letters throughout, and
   nothing said so.
+- **Long lyrics are cleaned and written in time linear in their lines**:
+  cleaning took time quadratic in the number of timed lines of no words
+  and of lines at one time, and writing WebVTT or SubRip in the number
+  of timed lines: twice the blank timed lines in an `.lrc` took over
+  three times as long to add.
 
 ## [0.11.2] - 2026-11-27
 

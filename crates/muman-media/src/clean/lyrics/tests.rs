@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -195,6 +197,31 @@ fn lines_are_put_in_order_and_frames_of_one_line_are_one() {
     assert_eq!(run(stutter), stutter, "a line sung again is two lines");
     let two = "[00:01.00]There once was a lamp\n[00:01.00]that lit the quay\n";
     assert_eq!(run(two), two, "a subtitle of two lines");
+}
+
+#[test]
+fn many_lines_are_cleaned_in_time_linear_in_their_number() {
+    let mut blanks = String::from("[00:01.00]Paper comets\n");
+    let (mut together, mut next) = (String::new(), String::new());
+    for i in 0..20_000 {
+        let cs = 200 + i;
+        let _ = writeln!(
+            blanks,
+            "[{:02}:{:02}.{:02}]",
+            cs / 6000,
+            cs / 100 % 60,
+            cs % 100
+        );
+        let _ = writeln!(together, "[00:01.00]Lantern {i}");
+        let _ = writeln!(next, "[00:01.10]Quay {i}");
+    }
+    blanks.push_str("[09:00.00]The lamps\n");
+    assert_eq!(
+        run(&blanks),
+        "[00:01.00]Paper comets\n[00:02.00]\n[09:00.00]The lamps\n"
+    );
+    let text = together + &next;
+    assert_eq!(run(&text), text);
 }
 
 #[test]

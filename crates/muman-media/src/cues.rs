@@ -140,27 +140,23 @@ fn cues(lrc: &str, end_ms: Option<i64>) -> Option<Vec<Cue>> {
     if timed.is_empty() {
         return None;
     }
-    let mut starts: Vec<i64> = timed.iter().map(|(ms, _)| *ms).collect();
-    starts.dedup();
+    let at_once: Vec<&[(i64, String)]> = timed.chunk_by(|a, b| a.0 == b.0).collect();
     let mut cues = Vec::new();
-    for (i, start) in starts.iter().enumerate() {
-        let lines: Vec<String> = timed
+    for (i, lines) in at_once.iter().enumerate() {
+        let start = lines[0].0;
+        let lines: Vec<String> = lines
             .iter()
-            .filter(|(ms, text)| ms == start && !without_word_times(text).trim().is_empty())
+            .filter(|(_, text)| !without_word_times(text).trim().is_empty())
             .map(|(_, text)| text.clone())
             .collect();
-        let end = match starts.get(i + 1) {
-            Some(next) => *next,
+        let end = match at_once.get(i + 1) {
+            Some(next) => next[0].0,
             None => end_ms
-                .filter(|end| end > start)
+                .filter(|end| *end > start)
                 .unwrap_or(start + LAST_CUE_MS),
         };
         if !lines.is_empty() {
-            cues.push(Cue {
-                start: *start,
-                end,
-                lines,
-            });
+            cues.push(Cue { start, end, lines });
         }
     }
     Some(cues)
