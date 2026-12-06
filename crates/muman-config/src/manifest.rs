@@ -2664,15 +2664,19 @@ fn switches_template(
 /// them, each read as its field's kind reads it; an empty value sets
 /// nothing. A value its field cannot hold, as a date that is none, or of
 /// any other type, as a table, refuses the song list, naming the song as
-/// `what`; but a language no ISO 639 table names, which an earlier muman
-/// set, is left out and said in `left_out`, so the list still reads. Two
-/// spellings of one tag's name both setting it, as `tags.title` and
-/// `tags.Title`, refuse it too, as neither is the one meant; an empty one
-/// beside another, which an earlier `set` wrote, sets nothing.
+/// `what`, and so does a `tags` that is no table; but a language no ISO
+/// 639 table names, which an earlier muman set, is left out and said in
+/// `left_out`, so the list still reads. Two spellings of one tag's name
+/// both setting it, as `tags.title` and `tags.Title`, refuse it too, as
+/// neither is the one meant; an empty one beside another, which an
+/// earlier `set` wrote, sets nothing.
 fn tags_of(item: Option<&Item>, what: &str, left_out: &mut Vec<String>) -> Result<Tags> {
-    let Some(t) = item.and_then(Item::as_table_like) else {
+    let Some(item) = item else {
         return Ok(Vec::new());
     };
+    let t = item.as_table_like().with_context(|| {
+        format!("{what}: `tags` must be a table of tags, as tags.genre = \"Folk\"")
+    })?;
     let scalar = |key: &str, v: &Value| match v {
         Value::String(s) => Ok(Some(s.value().trim().to_string()).filter(|s| !s.is_empty())),
         Value::Integer(i) => Ok(Some(i.value().to_string())),

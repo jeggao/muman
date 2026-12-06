@@ -211,6 +211,36 @@ fn a_tag_set_by_hand_is_read_as_its_field_holds_it() {
 }
 
 #[test]
+fn tags_that_are_no_table_are_refused_by_their_song_or_album() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, at) in [
+        (
+            "[[song]]\nsources = [\"manual:a.flac\"]\ntags = \"genre=Folk\"\n",
+            "song 1 (manual:a.flac)",
+        ),
+        (
+            "[[song]]\nsources = [\"manual:a.flac\"]\ntags = [\"Folk\"]\n",
+            "song 1 (manual:a.flac)",
+        ),
+        (
+            "[[album]]\nsource = \"youtube.com:playlist/OLAK5uy_abcdef\"\ntags = 5\n",
+            "album 1",
+        ),
+        (
+            "[[removed]]\nnote = \"x\"\nsources = [\"manual:b.flac\"]\ntags = true\n",
+            "removed song 1",
+        ),
+    ] {
+        write(dir.path(), body);
+        let e = format!("{:#}", Manifest::load(dir.path()).unwrap_err());
+        assert!(
+            e.contains(&format!("{at}: `tags` must be a table")),
+            "{body}: {e}"
+        );
+    }
+}
+
+#[test]
 fn a_song_turns_its_lookups_off_whole_or_by_provider() {
     let dir = tempfile::tempdir().unwrap();
     write(

@@ -65,6 +65,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   said it removed the song and left the list as it was, and `remove
   --purge` moved the file to the trash while the song stayed listed.
   `remove` no longer trashes a file whose song is still listed.
+- **A `tags` that is no table is refused by its song**: `tags =
+  "genre=Folk"` was read as no tags without a word, and `set` on that
+  song said nothing changed and set nothing.
 
 ## [0.11.2] - 2026-11-27
 
