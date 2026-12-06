@@ -4170,6 +4170,16 @@ fn lyrics_timed_past_the_song_s_end_rank_after_those_that_fit() {
 }
 
 #[test]
+fn lyrics_timed_near_the_end_of_time_run_past_whatever_their_offset() {
+    let timing = Some(Timing {
+        lines: 1,
+        first_ms: 0,
+        last_ms: i64::MAX,
+    });
+    assert!(runs_past(timing, -1_000, 40_000.0));
+}
+
+#[test]
 fn the_album_s_folder_never_turns_a_record_against_the_audio_its_lookup_had() {
     let key = |p: &str| SourceKey::parse(&format!("torrent:{}/{p}", "a".repeat(40))).unwrap();
     let (a, b) = (

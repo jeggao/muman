@@ -164,7 +164,7 @@ pub fn audio(a: &AudioFacts, seconds: Option<f64>) -> String {
 /// `ms` as minutes and seconds, as "4:05".
 #[must_use]
 pub fn minutes(ms: i64) -> String {
-    let s = (ms + 500) / 1000;
+    let s = ms / 1000 + i64::from(ms % 1000 >= 500);
     format!("{}:{:02}", s / 60, s % 60)
 }
 
@@ -396,5 +396,14 @@ mod tests {
         a.bytes = Some(4_800_000);
         assert_eq!(audio(&a, Some(240.0)), "Opus 160k");
         assert_eq!(minutes(252_400), "4:12");
+    }
+
+    #[test]
+    fn a_time_of_very_many_minutes_rounds_as_any_other() {
+        assert_eq!(
+            (minutes(4_499), minutes(4_500)),
+            ("0:04".into(), "0:05".into())
+        );
+        assert_eq!(minutes(i64::MAX), "153722867280912:56");
     }
 }

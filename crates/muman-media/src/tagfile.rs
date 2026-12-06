@@ -17,18 +17,23 @@
 //! measured one, but these were measured on someone else's file), the
 //! encoder, embedded pictures and lyrics. Those are skipped ([`SKIPPED`]).
 //! Any other name is kept, as hand tags keep any Vorbis name. A value
-//! continued over lines is read whole, and kept so or made one line as
-//! [`crate::tags::single_line`] says of its field.
+//! continued over lines, or holding a tab, is read whole, and kept so or
+//! made one line as [`crate::tags::single_line`] says of its field. A
+//! track or disc that is no number is reported as skipped, as any value
+//! [`crate::tags::by_hand`] refuses is.
 //!
 //! beets names its fields in its own way, so each is read into the
 //! Vorbis name Picard writes it as. What beets keeps of its own, as the
 //! file's path, bitrate and length, is no tag of the song and sets none;
 //! any other field, which no Vorbis name stands for, is reported as
-//! skipped rather than dropped unsaid.
+//! skipped rather than dropped unsaid, as is a field's value that is no
+//! text, number or `true`, as an object, which beets never writes.
 //!
 //! A name is given at most `MOST_VALUES` values, and a song or an
-//! album at most `MOST_NAMES` names, the rest reported as skipped; and
-//! at most `MOST_SKIPPED` reasons are reported. A song's artists,
+//! album at most `MOST_NAMES` names, the rest reported as skipped; a
+//! value is cut to its first `MOST_BYTES` bytes, the longest a source
+//! may offer, and the cut reported too; and at most `MOST_SKIPPED`
+//! reasons are reported. A song's artists,
 //! performers or genres run to a few dozen at the most, and Picard writes
 //! a hundred names or so, but each value and name is looked for among
 //! those before it, so a file of tens of thousands of them, as no tagger
@@ -154,10 +159,11 @@ impl Sheet {
     fn put(&mut self, tags: &mut Tags, key: &str, value: &str, one: bool) {
         let cleaned: String = value
             .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
         let mut value = cleaned.trim();
-        if value.len() > MOST_BYTES {
+        let cut = value.len() > MOST_BYTES;
+        if cut {
             let mut end = MOST_BYTES;
             while !value.is_char_boundary(end) {
                 end -= 1;
@@ -170,6 +176,9 @@ impl Sheet {
         if skipped(key) {
             self.skip(format!("{key}, which describes another file"));
             return;
+        }
+        if cut {
+            self.skip(format!("{key}'s value past its first {MOST_BYTES} bytes"));
         }
         let mut full = None;
         let mut put = |key: &str, value: String| {
@@ -195,11 +204,12 @@ impl Sheet {
                 } else {
                     "DISCTOTAL"
                 };
-                if let Some(n) = number(n) {
-                    put(key, n.to_string());
-                }
-                if let Some(t) = number(total) {
-                    put(total_key, t.to_string());
+                for (key, part) in [(key, n), (total_key, total)] {
+                    match (number(part), tags::by_hand(key, part)) {
+                        (Some(n), _) => put(key, n.to_string()),
+                        (None, Err(why)) => self.skip(why),
+                        (None, Ok(_)) => {}
+                    }
                 }
             }
             _ => match tags::by_hand(key, value) {
@@ -553,6 +563,11 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
             .collect(),
         _ => Vec::new(),
     };
+    let unreadable = |v: &Value| {
+        v.is_object()
+            || v.as_array()
+                .is_some_and(|a| a.iter().any(|v| !v.is_string()))
+    };
     let listed = |name: &str| map.get(name).map(text).is_some_and(|v| !v.is_empty());
     for (name, key) in BEETS {
         if CREDITS
@@ -561,7 +576,11 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
         {
             continue;
         }
-        for value in map.get(name).map(text).unwrap_or_default() {
+        let value = map.get(name);
+        if value.is_some_and(unreadable) {
+            sheet.skip(format!("{name:?}, a value of which is no text"));
+        }
+        for value in value.map(text).unwrap_or_default() {
             sheet.add(&mut tags, key, &value);
         }
     }
@@ -585,7 +604,8 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
     };
     for (name, value) in map {
         let read = BEETS.iter().any(|(n, _)| n == name) || BEETS_OWN.contains(&name.as_str());
-        if !read && !dated(name) && text(value).iter().any(|v| !v.trim().is_empty()) {
+        let held = text(value).iter().any(|v| !v.trim().is_empty()) || unreadable(value);
+        if !read && !dated(name) && held {
             sheet.skip(format!("{name:?}, which has no Vorbis name muman knows"));
         }
     }
@@ -779,6 +799,45 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_reads_as_a_space_and_a_number_that_is_none_is_skipped_and_said() {
+        let text = "TITLE=Copper Moth\nCOMPOSER=Kiri\tHoshino\nCOMMENT=a\tb\n\
+            TRACKNUMBER=abc\nDISCNUMBER=-1/x\n";
+        let sheet = read(Path::new("a.txt"), text).unwrap();
+        let tags = &sheet.tracks[0].tags;
+        assert_eq!(values(tags, "COMPOSER"), ["Kiri Hoshino"]);
+        assert_eq!(values(tags, "COMMENT"), ["a\tb"], "a comment keeps it");
+        for name in ["TRACKNUMBER", "DISCNUMBER", "DISCTOTAL"] {
+            assert_eq!(values(tags, name), [] as [&str; 0]);
+        }
+        assert_eq!(
+            sheet.skipped,
+            [
+                "TRACKNUMBER = \"abc\" is no number: give one as 3, or 3/12",
+                "DISCNUMBER = \"-1\" is below 1: tracks and discs count from 1, as 3 or 3/12",
+                "DISCTOTAL = \"x\" is no count: give one as 12",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_json_value_that_is_no_text_is_skipped_and_said() {
+        let text = r#"{"title": "Copper Moth", "artist": {"name": "Marlo Venn"},
+            "composer": ["Kiri Hoshino", 3], "mood": {"of": "x"}, "label": "", "comp": false}"#;
+        let sheet = read(Path::new("x.json"), text).unwrap();
+        let tags = &sheet.tracks[0].tags;
+        assert_eq!(values(tags, "ARTIST"), [] as [&str; 0]);
+        assert_eq!(values(tags, "COMPOSER"), ["Kiri Hoshino"]);
+        assert_eq!(
+            sheet.skipped,
+            [
+                "\"artist\", a value of which is no text",
+                "\"composer\", a value of which is no text",
+                "\"mood\", which has no Vorbis name muman knows",
+            ]
+        );
+    }
+
+    #[test]
     fn names_with_spaces_at_their_ends_or_escaped_equals_set_nothing() {
         assert_eq!(vorbis_name("title = Lantern"), None);
         assert_eq!(vorbis_name(" TITLE=Lantern"), None);
@@ -845,6 +904,10 @@ mod tests {
         let sheet = read(Path::new("a.txt"), &long).unwrap();
         let title = &values(&sheet.tracks[0].tags, "TITLE")[0];
         assert!(title.len() <= MOST_BYTES && !title.contains('\u{7}'));
+        assert_eq!(
+            sheet.skipped,
+            [format!("TITLE's value past its first {MOST_BYTES} bytes")]
+        );
     }
 
     #[test]

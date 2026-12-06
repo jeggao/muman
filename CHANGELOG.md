@@ -113,6 +113,38 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   or `.DS_Store` a file manager left in it, with the folder. `check`
   called the first two `Not muman's, left alone`, and the README and
   the guide said muman deletes only the files it recorded writing.
+- **A lyrics time of very many minutes is said as it is**: a line timed
+  `[153722867280912:55.80]` was said to be at `-153722867280912:-55`,
+  and such lyrics from a source aligned to the song's audio ranked as
+  if they fit it.
+- **A cue sheet of one track names its song by its `FILE`**: `add
+  one.cue`, whose one `FILE "03 Tide.flac"` names a song's file, said it
+  matched no song and was refused, while a sheet of two tracks named
+  both songs so.
+- **`add --verbose` says a tag file's value it cuts**: a value over
+  4 KiB, as a long `COMMENT=`, was set by hand as its first 4 KiB,
+  ending mid-word, and nothing said so.
+- **A tab in a tag file's value reads as a space**: a composer of
+  `Kiri`, a tab and `Hoshino` was set as `KiriHoshino`, the tab dropped
+  where `set` reads it as a space. A track or disc that is no number,
+  as `TRACKNUMBER=abc` or `DISCNUMBER=-1`, is named among the tags
+  skipped under `--verbose`, where it was dropped unsaid.
+- **Lyrics whose every line is past the song's end write no file**: an
+  `[offset:]` moving every line out of the song left an `.lrc` of its
+  ID tags alone, `[ti:]` and `[ar:]`, in the library and inside the
+  song.
+- **`add --to` refuses lyrics of another length**: `add words.lrc --to
+  SONG`, whose `[length:]` is far off the song's, listed the file and
+  exited 0, though the song never takes such lyrics unpinned. It is now
+  not added, said so, and `add` exits with code 5.
+- **Two exports of one library are alike byte for byte**: a song the
+  export encoded, as under `--codec`, and a song list `--redact` wrote
+  anew were stamped with the time they were made, so each export's zip
+  differed. Each takes the time of its song's library file, or of the
+  song list.
+- **`add --verbose` names a JSON tag file's value that is no text**: an
+  object, as `"artist": {"name": …}`, or a number in a list of names was
+  dropped unsaid.
 
 ## [0.11.2] - 2026-11-27
 

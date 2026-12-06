@@ -49,8 +49,11 @@
 //! least maybe alike; between names unlike, it says nothing.
 //!
 //! Lyrics are refused by a song they cannot be the words of: one whose
-//! last line comes more than 2 s after the song ends, or whose `[length:]`
-//! is 4 s or more off it, which `resolve` would never pick. Their words,
+//! last line comes more than 2 s after the song ends, which `resolve`
+//! takes only where no lyrics fit, or whose `[length:]` is 4 s or more
+//! off it, which it never takes unpinned. `--to` gives a song the first
+//! even so, their lines past its end left out, but refuses the second,
+//! which the song would list and never use. Their words,
 //! as runs of three [`crate::similar::tokens`], are measured by the share
 //! the smaller set's runs the other holds: half or more is the song's,
 //! a fifth or more maybe; under a tenth, both long enough and in one
@@ -782,27 +785,23 @@ fn judge_one(n: usize, c: &Candidate, clues: &Clues, what: What, named_as: bool)
                 )],
             };
         }
-        if let (Some(stated), Some(length)) = (clues.stated_ms, c.length_ms) {
-            let off = (stated - length).abs();
-            if ms_f(off) >= crate::resolve::STATED_SPAN_MS {
-                return Judged {
-                    song: n,
-                    verdict: Verdict::Different,
-                    distance,
-                    by_fields: false,
-                    named: false,
-                    looks,
-                    already: false,
-                    reasons: vec![format!(
-                        "it says it is {} long, the song {}",
-                        crate::rows::minutes(stated),
-                        crate::rows::minutes(length)
-                    )],
-                };
-            }
-            if off <= STATED_AGREES_MS && !reasons.iter().any(|r| r == "length agrees") {
-                reasons.push("length agrees".to_string());
-            }
+        if let Some(why) = other_length(c, clues) {
+            return Judged {
+                song: n,
+                verdict: Verdict::Different,
+                distance,
+                by_fields: false,
+                named: false,
+                looks,
+                already: false,
+                reasons: vec![why],
+            };
+        }
+        if let (Some(stated), Some(length)) = (clues.stated_ms, c.length_ms)
+            && (stated - length).abs() <= STATED_AGREES_MS
+            && !reasons.iter().any(|r| r == "length agrees")
+        {
+            reasons.push("length agrees".to_string());
         }
     }
     if let (Some((ours, script)), false) = (&clues.words, c.lyrics.is_empty()) {
@@ -849,6 +848,20 @@ fn judge_one(n: usize, c: &Candidate, clues: &Clues, what: What, named_as: bool)
         already,
         reasons,
     }
+}
+
+/// How lyrics stating their length, as `clues` say, are of another
+/// length than `c`, which `resolve` never takes them for unpinned; none
+/// when they agree, or either length is unknown.
+fn other_length(c: &Candidate, clues: &Clues) -> Option<String> {
+    let (stated, length) = (clues.stated_ms?, c.length_ms?);
+    (ms_f((stated - length).abs()) >= crate::resolve::STATED_SPAN_MS).then(|| {
+        format!(
+            "it says it is {} long, the song {}",
+            crate::rows::minutes(stated),
+            crate::rows::minutes(length)
+        )
+    })
 }
 
 /// What a file asks of the song list.
@@ -1014,11 +1027,14 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
         What::Tags => {
             let text = read_text(path)?;
             let read = tagfile::read(path, &text)?;
-            if read.tracks.len() == 1 {
+            if let [track] = read.tracks.as_slice() {
                 let tags = read.tags_of(0);
                 clues.readings.push(fields_of(&tags));
                 clues.ids = ids_of(&tags);
-                clues.length_ms = read.tracks[0].length_ms;
+                clues.length_ms = track.length_ms;
+                if let Some(file) = track.file.as_deref().filter(|f| !f.trim().is_empty()) {
+                    (clues.stem, clues.folder) = sheet_file(clues.folder.as_deref(), file);
+                }
                 clues.readings.extend(
                     name_readings(path, what)
                         .into_iter()
@@ -1702,6 +1718,16 @@ fn decide<W: Write>(
                 )?
             }
         };
+        if let Some(why) = chosen
+            .filter(|_| item.what == What::Lyrics)
+            .and_then(|n| other_length(&cands[n], &item.clues))
+        {
+            ask.warn(&format!(
+                "{}: {why}; not added, as the song would never take it",
+                item.label
+            ))?;
+            return Ok(Decision::LeftOut { by_yes: false });
+        }
         for j in judged
             .iter()
             .filter(|j| Some(j.song) == chosen && j.verdict == Verdict::Different)

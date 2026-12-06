@@ -8349,6 +8349,63 @@ fn export_writes_songs_in_the_codec_and_shape_given_and_leaves_the_library_alone
 }
 
 #[test]
+fn an_export_stamps_what_it_makes_with_the_time_of_what_it_is_made_from() {
+    let (s, fake) = exported_home("0.05");
+    let home = s.dir.path().join("home");
+    let lib = s.dir.path().join("lib");
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_717_243_506);
+    crate::platform::set_modified(&lib.join("Artist/Record/02 Song.flac"), then).unwrap();
+    crate::platform::set_modified(&home.join("songs.toml"), then).unwrap();
+    // As muman wrote the song then, so it is not changed since.
+    let mut state = State::load(&home).unwrap();
+    for (path, written) in &mut state.outputs {
+        written.stamp = crate::store::stamp_text(&lib.join(path));
+    }
+    state.save(&home).unwrap();
+    let zip = s.dir.path().join("out.zip");
+    let (ok, text) = s.run(
+        &fake,
+        &[
+            "export",
+            "-o",
+            &zip.to_string_lossy(),
+            "--codec",
+            "opus",
+            "--redact",
+        ],
+    );
+    assert!(ok && fake.ran("libopus"), "{text}");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+    for n in 0..archive.len() {
+        let entry = archive.by_index(n).unwrap();
+        let stamped = entry.extra_data_fields().find_map(|f| match f {
+            zip::extra_fields::ExtraField::ExtendedTimestamp(t) => t.mod_time(),
+            _ => None,
+        });
+        assert_eq!(stamped, Some(1_717_243_506), "{:?}", entry.name());
+    }
+    drop(archive);
+    let folder = s.dir.path().join("out");
+    let (ok, text) = s.run(
+        &fake,
+        &[
+            "export",
+            "--folder",
+            "-o",
+            &folder.to_string_lossy(),
+            "--codec",
+            "opus",
+            "--redact",
+        ],
+    );
+    assert!(ok, "{text}");
+    for made in ["library/Artist/Record/02 Song.opus", "songs.toml"] {
+        let meta = std::fs::metadata(folder.join(made)).unwrap();
+        assert_eq!(meta.modified().unwrap(), then, "{made}");
+    }
+}
+
+#[test]
 fn export_copies_each_song_whose_plan_the_settings_given_leave_alone() {
     let (s, _) = exported_home("200.0");
     let fake = Fake::default().probe(".flac", FLAC);

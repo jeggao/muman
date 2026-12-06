@@ -330,6 +330,31 @@ fn lyrics_refused_by_their_length_say_so() {
 }
 
 #[test]
+fn lyrics_of_another_length_are_refused_by_the_song_to_names() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather", "Copper Moth"]);
+    let lrc = s.written(
+        "dl/words.lrc",
+        "[ti:Copper Moth]\n[length:09:10]\n[00:02.00]wings\n",
+    );
+    let said = s.not_added(&fake, &["add", &lrc, "--to", "moth", "-y"]);
+    assert!(
+        said.contains("words.lrc: it says it is 9:10 long, the song 3:20; not added"),
+        "{said}"
+    );
+    assert!(s.added().is_empty(), "{:?}", s.added());
+
+    let late = s.written("dl/late.lrc", "[00:02.00]wings\n[09:00.00]moths\n");
+    let (ok, text) = s.run(&fake, &["add", &late, "--to", "moth"]);
+    assert!(ok, "{text}");
+    assert!(
+        s.song_with("Copper Moth").has(&manual("added/late.lrc")),
+        "taken where no lyrics fit: {text}"
+    );
+}
+
+#[test]
 fn yes_takes_a_song_that_leads_and_to_names_one() {
     let s = Setup::new();
     let fake = library();
@@ -566,6 +591,26 @@ fn a_cue_sheet_retags_the_songs_its_file_lines_name() {
             "{song}: {tags:?}: {text}"
         );
     }
+}
+
+#[test]
+fn a_cue_sheet_of_one_track_retags_the_song_its_file_line_names() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather", "Copper Moth"]);
+    let cue = s.written(
+        "dl/one.cue",
+        "PERFORMER \"Marlo Venn\"\nFILE \"Copper Moth.flac\" WAVE\n  TRACK 01 AUDIO\n    \
+         TITLE \"Kessler Row\"\n    INDEX 01 00:00:00\n",
+    );
+    let (ok, text) = s.run(&fake, &["add", &cue]);
+    assert!(ok, "{text}");
+    let tags = s.song_with("Copper Moth").tags;
+    assert!(
+        tags.iter()
+            .any(|(k, v)| k == "title" && v == &["Kessler Row"]),
+        "{tags:?}: {text}"
+    );
 }
 
 /// A disc's cue sheet naming its own `01.flac` and `02.flac`.
