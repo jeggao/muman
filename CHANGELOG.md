@@ -23,6 +23,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   text, removed its copies but left the folders it made in
   `sources/manual`, and then refused the same folder as existing
   already.
+- **A source whose decoding a signal stopped is measured again**: when
+  ffmpeg was killed as it decoded a source whole, as when memory runs
+  out, the source was recorded as measured, its song written without
+  ReplayGain, and no `sync`, `sync --retry` or `status` measured it
+  again. The next `sync` now reads it again, as it does a source whose
+  probing was stopped. `check` counts a source that did not decode when
+  measured apart from one not checked for damage yet, and no longer says
+  of it that `sync` or `status` measures it.
 
 ## [0.11.2] - 2026-11-27
 

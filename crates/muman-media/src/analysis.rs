@@ -15,7 +15,9 @@
 //! or quality again: [`Analysis::stale`] names the kinds a source lacks,
 //! and a pass runs only those. A kind that measured nothing, as loudness
 //! on silence, records its method all the same, so it is not tried again
-//! until the file changes.
+//! until the file changes. A decode stopped by chance, as by a signal,
+//! says nothing of the file and records nothing: [`crate::facts`] fails
+//! the measure, and the next run takes it again.
 //!
 //! What a source gets, and what each step of a song's writing does with
 //! it, sits in four layers, each one place for what joins it later:

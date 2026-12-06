@@ -3773,6 +3773,135 @@ fn facts_measured_before_integrity_are_caught_up_by_one_decode() {
     assert!(measure.is_some_and(|m| m.span.is_some()), "{measure:?}");
 }
 
+/// A runner whose whole-audio decodes a signal stops, where `.1` says so
+/// of the command's arguments; and runs every other command as `Fake` does.
+struct Stopped<'a>(&'a Fake, fn(&[String]) -> bool);
+
+impl crate::runner::Runner for Stopped<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        let args: Vec<String> = cmd
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if (self.1)(&args) {
+            return Err(anyhow::Error::new(crate::runner::Exited {
+                program: "ffmpeg".into(),
+                code: None,
+                said: String::new(),
+            }));
+        }
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+/// One sync run by `runner`, and what it said.
+fn synced(h: &Home, runner: &Stopped<'_>) -> String {
+    let mut out = Vec::new();
+    let _ = reconcile(
+        runner,
+        &h.dirs,
+        Options::default(),
+        Recording::Test,
+        &mut out,
+    )
+    .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_decode_a_signal_stopped_records_no_measure_and_the_next_sync_takes_it() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let fake = infos(&["aaaaaaaaaaa"]);
+    let key = SourceKey::youtube("aaaaaaaaaaa");
+    let text = synced(&h, &Stopped(&fake, |_| true));
+    assert!(
+        text.contains("Could not read youtube.com:aaaaaaaaaaa this time"),
+        "{text}"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    assert!(!state.facts.contains_key(&key) && state.failures.is_empty());
+
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok, "no --retry needed: {text}");
+    assert!(
+        plans(&h)
+            .iter()
+            .all(|p| tag(p, "REPLAYGAIN_TRACK_GAIN").is_some())
+    );
+}
+
+#[test]
+fn a_catch_up_decode_a_signal_stopped_is_taken_again_by_the_next_sync() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[loudness]\nmode = \"off\"\n[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let fake = infos(&["aaaaaaaaaaa"]);
+    h.run_plain(&fake, Options::default());
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let text = synced(&h, &Stopped(&fake, |_| true));
+    assert!(
+        text.contains("Could not analyze youtube.com:aaaaaaaaaaa this time"),
+        "{text}"
+    );
+    let (_, text) = h.run_plain(&fake, Options::default());
+    assert!(text.contains("Analyzing 1 source(s)"), "{text}");
+    assert!(
+        plans(&h)
+            .iter()
+            .all(|p| tag(p, "REPLAYGAIN_TRACK_GAIN").is_some())
+    );
+}
+
+#[test]
+fn a_mix_whose_decode_a_signal_stopped_is_analyzed_by_the_next_sync() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[audio]\nlayouts = [\"stereo\"]\n[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let surround = crate::testing::ORIGINAL.replace(
+        r#""channels": 2, "sample_rate": "48000""#,
+        r#""channels": 6, "channel_layout": "5.1", "sample_rate": "48000""#,
+    );
+    let mut fake = infos(&["aaaaaaaaaaa"]).probe("aaaaaaaaaaa", &surround);
+    fake.wavs = vec![("aaaaaaaaaaa".into(), tone(0.4))];
+    let mixing = |args: &[String]| args.iter().any(|a| a.starts_with("aresample=ochl="));
+    let text = synced(&h, &Stopped(&fake, mixing));
+    assert!(
+        text.contains("Could not analyze the mix of youtube.com:aaaaaaaaaaa this time"),
+        "{text}"
+    );
+    assert!(State::load(&h.dirs.home).unwrap().mixes.is_empty());
+
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Analyzing 1 mix(es)"), "{text}");
+    assert_eq!(State::load(&h.dirs.home).unwrap().mixes.len(), 1);
+}
+
 #[test]
 fn a_subtitle_of_only_notes_is_no_lyrics_and_old_facts_learn_it() {
     let h = home();

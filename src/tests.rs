@@ -5578,6 +5578,79 @@ fn a_source_a_signal_stopped_the_reading_of_is_read_by_the_next_sync() {
     );
 }
 
+/// The fake, but no audio decodes, as of a stream damaged past decoding.
+struct Undecoded(Fake);
+
+impl Runner for Undecoded {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        _cmd: &[std::ffi::OsString],
+        _on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        Err(anyhow::Error::new(crate::runner::Exited {
+            program: "ffmpeg".into(),
+            code: Some(1),
+            said: "Invalid data found when processing input".into(),
+        }))
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn check_tells_a_source_that_did_not_decode_from_one_not_measured_yet() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let mut out = Vec::new();
+    let _ = run_with(
+        &s.job(&["sync"]),
+        &Undecoded(flacs()),
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let (_, report) = s.report(&flacs(), &["check"]);
+    assert!(
+        report.contains("1 source(s) did not decode when measured"),
+        "{report}\n{}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(!report.contains("not checked for damage yet"), "{report}");
+
+    // As facts measured before integrity was: the next sync's to measure.
+    let home = s.dir.path().join("home");
+    let mut state = crate::state::State::load(&home).unwrap();
+    for f in state.facts.values_mut() {
+        f.audio.as_mut().unwrap().analysis.integrity = None;
+    }
+    state.save(&home).unwrap();
+    let (_, report) = s.report(&flacs(), &["check"]);
+    assert!(
+        report.contains("1 source(s) not checked for damage yet"),
+        "{report}"
+    );
+    assert!(!report.contains("did not decode"), "{report}");
+}
+
 #[test]
 fn a_source_that_reads_again_is_no_longer_reported_failed() {
     let s = Setup::new();

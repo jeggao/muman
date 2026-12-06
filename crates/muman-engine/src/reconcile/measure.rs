@@ -674,6 +674,17 @@ pub(super) fn analyze<R: Runner, W: Write>(
         };
         let analysis = match result {
             Some(Ok(a)) => a,
+            // No fault of the source's: recorded, it would not be tried again.
+            Some(Err(e)) if crate::runner::by_chance(&e) => {
+                crate::ui::warning(
+                    out,
+                    &format!(
+                        "Could not analyze {} this time, the next sync tries again: {e:#}",
+                        located.key
+                    ),
+                )?;
+                continue;
+            }
             Some(Err(e)) => {
                 crate::ui::warning(out, &format!("Could not analyze {}: {e:#}", located.key))?;
                 crate::analysis::Pass::new(kinds.clone())
@@ -711,6 +722,21 @@ pub fn analyze_mixes<R: Runner, W: Write>(
         facts::analyze_mix(runner, l, audio, crate::codec::mix_filter(*layout), &wanted)
     });
     for ((located, _, rev, layout), analysis) in due.into_iter().zip(read) {
+        let analysis = match analysis {
+            Ok(a) => a,
+            // Only a decode stopped by chance fails: its mix is due again.
+            Err(e) => {
+                crate::ui::warning(
+                    out,
+                    &format!(
+                        "Could not analyze the mix of {} this time, the next run tries again: \
+                         {e:#}",
+                        located.key
+                    ),
+                )?;
+                continue;
+            }
+        };
         state.record_mix(state::Mix {
             source: located.key,
             audio: rev,
