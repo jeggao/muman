@@ -211,6 +211,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   as a backslash and a letter, so the key named no song; and a key
   holding a backslash and a `t` was written the same. `list` writes a
   backslash as `\\`, and a key term reads the escapes back.
+- **`edit` names the line at fault in the file it reopens**: a file
+  that was no TOML reopened with the error atop it, and the line the
+  error named was its number before those lines were put there, five
+  or so too few.
 
 ## [0.11.2] - 2026-11-27
 
