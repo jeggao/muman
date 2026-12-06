@@ -1328,8 +1328,6 @@ pub fn run<R: Runner, W: Write>(
                     } else {
                         ""
                     };
-                    // Fetched again by its ID, a record answers under another
-                    // when MusicBrainz merged its recording into that one.
                     let superseded = d
                         .again
                         .as_ref()
