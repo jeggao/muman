@@ -196,6 +196,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   add**: what each song file brings was found by reading its whole
   folder again, so a thousand songs with their lyrics took half a
   minute, and lyrics named alike but for case far longer.
+- **A v2 torrent naming a file with an empty path is refused**, as a v1
+  torrent is: it was read as a file at the empty path, whose key did
+  not read back.
 
 ## [0.11.2] - 2026-11-27
 

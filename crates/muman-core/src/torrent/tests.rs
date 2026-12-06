@@ -219,6 +219,24 @@ fn a_v2_torrent_is_named_by_its_v2_hash_and_no_v1_fetcher_takes_it() {
 }
 
 #[test]
+fn a_v2_file_with_an_empty_path_refuses_it() {
+    for tree in [
+        tree_file(315, 1),
+        B::D(vec![("", tree_file(5, 1)), ("a.flac", tree_file(7, 2))]),
+    ] {
+        let info = B::D(vec![
+            ("name", s("Lantern Hours.flac")),
+            ("meta version", B::I(2)),
+            ("piece length", B::I(16384)),
+            ("file tree", tree),
+        ]);
+        let (bytes, _) = torrent(info, &[]);
+        let err = Metainfo::read(&bytes).map(|m| m.files).unwrap_err();
+        assert!(err.to_string().contains("empty path"), "{err:#}");
+    }
+}
+
+#[test]
 fn a_path_leaving_the_torrent_refuses_it() {
     for parts in [
         &["..", "x.flac"][..],
