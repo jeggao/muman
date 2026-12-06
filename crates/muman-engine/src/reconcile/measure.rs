@@ -879,14 +879,16 @@ pub fn gate_copies<R: Runner, W: Write>(
     if due.is_empty() {
         return Ok(false);
     }
+    // The progress counts recordings decoded, as each one's decode ends.
+    let decoded: usize = due.iter().map(|(keys, _)| keys.len()).sum();
     crate::ui::info(
         out,
         &format!(
-            "Comparing the audio of {} song(s) sample by sample",
+            "Comparing the audio of {} song(s) sample by sample, decoding {decoded} recording(s)",
             due.len()
         ),
     )?;
-    let step = progress::step("Comparing", Some(due.len() as u64));
+    let step = progress::step("Comparing", Some(decoded as u64));
     let decode = |path: &Path| {
         (runner.output(&crate::gate::pcm_command(path, true)))
             .or_else(|_| runner.output(&crate::gate::pcm_command(path, false)))

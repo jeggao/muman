@@ -4341,7 +4341,9 @@ fn a_songs_copies_are_compared_once_and_a_broken_one_loses_the_pick() {
         ..infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"])
     };
     let (ok, text) = h.run_plain(&fake(), Options::default());
-    assert!(ok && text.contains("sample by sample"), "{text}");
+    // One song, and a recording decoded for each of its two copies.
+    let said = "the audio of 1 song(s) sample by sample, decoding 2 recording(s)";
+    assert!(ok && text.contains(said), "{text}");
     let state = State::load(&h.dirs.home).unwrap();
     let [gated] = &state.gates[..] else {
         panic!("{:?}", state.gates)
