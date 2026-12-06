@@ -280,6 +280,9 @@ pub struct Removed {
     /// name it once its sources are gone, as after `remove --purge`.
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// The `[[album]]` it was on, by its `source`: `restore` puts it back
+    /// there, so that album must be listed.
+    pub album: Option<SourceKey>,
     /// The tags it was given by hand.
     pub tags: Tags,
     /// What each source held when the song was last built.
@@ -820,7 +823,9 @@ impl Manifest {
             }
         }
         for removed in &mut self.removed {
-            for k in removed.sources.iter_mut().chain(&mut removed.trashed) {
+            let keys =
+                (removed.sources.iter_mut().chain(&mut removed.trashed)).chain(&mut removed.album);
+            for k in keys {
                 if let Some(to) = moved.get(k) {
                     k.clone_from(to);
                 }
@@ -1473,6 +1478,7 @@ fn removed_of(doc: &DocumentMut, left_out: &mut Vec<String>) -> Result<Vec<Remov
                 .to_string(),
             title: named_by(t, "title"),
             artist: named_by(t, "artist"),
+            album: (t.get("album").and_then(Item::as_str)).and_then(|k| SourceKey::parse(k).ok()),
             tags: tags_of(t.get("tags"), &what, left_out)?,
             held: crate::held::read(t, &keys_of(t, &what)?, &what)?,
             trashed: trashed_of(t, &what)?,

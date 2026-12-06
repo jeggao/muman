@@ -605,6 +605,18 @@ pub fn restore<R: crate::runner::Runner, W: Write>(
         crate::ui::info(out, "Nothing restored")?;
         return Ok(false);
     }
+    let albumless = picked.iter().find_map(|n| {
+        let album = manifest.removed[*n].album.as_ref()?;
+        manifest.album(album).is_none().then_some((n, album))
+    });
+    if let Some((n, album)) = albumless {
+        return refuse(format!(
+            "{} was on album {album}, which no [[album]] lists now, so nothing was restored: \
+             put back an [[album]] with `source = \"{album}\"`, or delete `album` and `track` \
+             from the song under [[removed]], then restore it",
+            named(&views[*n])
+        ));
+    }
     // A file of your own `remove --purge` trashed would leave its song
     // listed with nothing to make it from, and every sync failing.
     // A file moved within the folder is followed by the sync after.

@@ -83,6 +83,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   was read as a source fetched from a site named `manual`, and the next
   `sync` renamed it `manual:<path> → manual:<path>`, which then read as
   the file.
+- **`restore` refuses a song whose album no `[[album]]` lists, before it
+  says anything**: it said the song came back, then failed as the list
+  it wrote would not read. The refusal names the album and says how to
+  go on: put the `[[album]]` back, or delete `album` and `track` from
+  the song under `[[removed]]`.
 
 ## [0.11.2] - 2026-11-27
 
