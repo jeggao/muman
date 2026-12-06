@@ -37,6 +37,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **The sample-by-sample comparison counts up to its total**: for one
   song of two copies its progress read `Comparing: 2/1`, recordings
   decoded counted against songs.
+- **A damaged source is never said to lack more in holes than it
+  lacks**: a FLAC with flipped bits read as lacking `41 s of its audio,
+  52 s of it in holes`, where corrupt frame headers listed packets
+  apart that decoded all the same.
 
 ## [0.11.2] - 2026-11-27
 

@@ -116,7 +116,10 @@ pub enum Damage {
 
 impl Measure {
     /// The damage the lengths show, if any: a cut first, as a file cut
-    /// short may hold holes too.
+    /// short may hold holes too. No more of what is missing is put down to
+    /// holes than is missing: corrupt frame headers can list packets apart
+    /// that decode all the same, and a FLAC of 300 s with 200 bits flipped
+    /// lacked 41 s, its packets 52 s apart.
     #[must_use]
     pub fn damage(&self) -> Option<Damage> {
         let (start, end) = self.span?;
@@ -126,7 +129,7 @@ impl Measure {
         let seconds = end - start - self.decoded;
         (seconds > SLACK_S).then_some(Damage::Missing {
             seconds,
-            holes: self.holes,
+            holes: self.holes.min(seconds),
         })
     }
 
@@ -418,6 +421,32 @@ mod tests {
             Some(Damage::Missing { holes, .. }) if holes == 0.0
         ));
         assert_eq!(measured(Some(10.0), &whole(10), 10.4).damage(), None);
+    }
+
+    #[test]
+    fn no_more_of_what_is_missing_lies_in_holes_than_is_missing() {
+        let measure = Measure {
+            said: Some(300.0),
+            guessed: false,
+            decoded: 259.0,
+            span: Some((0.0, 300.0)),
+            holes: 52.0,
+            unfinite: 0,
+        };
+        let damage = measure.damage().unwrap();
+        assert_eq!(
+            damage,
+            Damage::Missing {
+                seconds: 41.0,
+                holes: 41.0
+            }
+        );
+        let key = SourceKey::youtube("vid00000001");
+        assert!(
+            damage
+                .describe(&key)
+                .contains("lacks 41 s of its audio, 41 s of it in holes")
+        );
     }
 
     #[test]
