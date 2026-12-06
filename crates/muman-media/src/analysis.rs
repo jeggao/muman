@@ -550,6 +550,7 @@ mod tests {
         let found = integrity::Found {
             said: Some(3.0),
             guessed: false,
+            exact: false,
             timeline: Some(integrity::Timeline {
                 start: 0.0,
                 end: 3.0,

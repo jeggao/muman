@@ -432,16 +432,16 @@ fetch would bring other audio or tags, before any copy is lost
 
 ### Damaged sources
 
-muman decodes every source whole once, and that decode finds two kinds
-of damage:
+Decoding every source whole once, muman finds two kinds of damage:
 
 - **Cut off:** the audio's packets end before its own stream says, as a
   copy or download stopped short leaves them; a subtitle running past
   the audio is no cut. Only a format known to state its length is held
   to it, as FLAC, MP4, Matroska or WavPack, an MP3 only with a Xing or
   VBRI header it runs no more than a 16th past, and a WAVE only of PCM
-  or with a `fact` chunk. Any other, as a raw AAC or AC-3 stream, is
-  never cut off, and plays as long as its packets run.
+  or with a `fact` chunk: lossless audio counted in samples, as FLAC or
+  PCM, to the sample, and any other to a second. A raw AAC or AC-3
+  stream plays as long as its packets run.
 - **Missing:** less audio decodes than the packets span, as from holes
   a download that lost pieces leaves, or packets too corrupt to decode.
 
