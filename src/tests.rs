@@ -4510,7 +4510,8 @@ fn audio_that_does_not_read_is_not_copied_in_or_listed() {
     assert!(Path::new(&good).exists());
 }
 
-/// The files `sources/manual` holds, by their names on disk.
+/// The files `sources/manual` holds, by their paths below it, each
+/// folder joined by `/` on every platform.
 fn manual_files(s: &Setup) -> Vec<String> {
     let manual = s.dir.path().join("home/sources/manual");
     let mut names: Vec<String> = crate::store::files_below(&manual, usize::MAX, |_| true)
@@ -4519,8 +4520,10 @@ fn manual_files(s: &Setup) -> Vec<String> {
         .map(|f| {
             f.strip_prefix(&manual)
                 .unwrap_or(f)
-                .to_string_lossy()
-                .into_owned()
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
         })
         .collect();
     names.sort();
