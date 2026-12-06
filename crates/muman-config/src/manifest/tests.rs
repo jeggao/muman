@@ -1357,6 +1357,107 @@ fn tags_tables_are_written_back_as_dotted_keys_with_their_comments() {
 }
 
 #[test]
+fn a_song_s_comments_survive_its_tags_set_a_source_joined_and_its_removal_and_return() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "\n[[song]] # c01\n# c02\nsources = [ # c03\n  \"manual:a.flac\", # c04\n  # c05\n] # c06\n\
+         [song.tags] # c07\n# c08\ntitle = \"\" # c09\ngenre = \"Ambient\" # c10\n\n\
+         [[song]]\nsources = [\"manual:b.flac\"] # c12\n# c11\ntags = { genre = \"Ambient\" } # c13\n\n\
+         [[song]]\nsources = [\"manual:c.flac\"]\n# c16\ntags.title = \"\" # c17\n\
+         tags.genre = \"Ambient\" # c15\n",
+    );
+    let marks: Vec<String> = (1..=17)
+        .filter(|n| *n != 14)
+        .map(|n| format!("# c{n:02}"))
+        .collect();
+    let lost = |dir: &Path| -> Vec<String> {
+        let t = text(dir);
+        marks.iter().filter(|m| !t.contains(*m)).cloned().collect()
+    };
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let genre = |v: &str| vec![("genre".to_string(), vec![v.to_string()])];
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    m.edit(Edit::Tag {
+        key: key("manual:a.flac"),
+        tags: genre("Folk"),
+    });
+    m.edit(Edit::Tag {
+        key: key("manual:c.flac"),
+        tags: vec![
+            ("genre".to_string(), vec!["Folk".to_string()]),
+            ("title".to_string(), vec!["Tidal".to_string()]),
+        ],
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert!(
+        text(dir.path())
+            .contains("# c16\ntags.title = \"Tidal\" # c17\ntags.genre = \"Folk\" # c15\n"),
+        "each tag set where it stood: {}",
+        text(dir.path())
+    );
+    m.edit(Edit::Add {
+        sources: vec![key("manual:a.flac"), key("manual:a.lrc")],
+        album: None,
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert!(
+        text(dir.path()).contains("  \"manual:a.flac\", # c04\n  \"manual:a.lrc\",\n  # c05\n"),
+        "{}",
+        text(dir.path())
+    );
+    for k in ["manual:a.flac", "manual:b.flac"] {
+        m.edit(Edit::Remove {
+            key: key(k),
+            note: "gone".into(),
+        });
+    }
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    for k in ["manual:a.flac", "manual:b.flac"] {
+        m.edit(Edit::Restore(key(k)));
+    }
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(lost(dir.path()), [] as [String; 0], "{}", text(dir.path()));
+    assert_eq!(m.songs.len(), 3);
+    assert_eq!(m.songs[0].tags, genre("Folk"));
+    assert_eq!(
+        m.songs[0].sources,
+        [key("manual:a.flac"), key("manual:a.lrc")]
+    );
+}
+
+#[test]
+fn a_source_dropped_or_renamed_leaves_the_comments_of_the_list_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "[[song]]\n# c1\nsources = [ # c2\n  \"manual:a.flac\", # c3\n  \"manual:b.flac\", # c4\n  \
+         \"manual:c.flac\",\n] # c5\n\n[[song]]\nsources = [\"manual:d.flac\", \"manual:e.flac\"]\n",
+    );
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.edit(Edit::Drop(SourceKey::Manual("b.flac".into())));
+    m.edit(Edit::Rename {
+        from: SourceKey::Manual("c.flac".into()),
+        to: SourceKey::Manual("z.flac".into()),
+    });
+    m.edit(Edit::Drop(SourceKey::Manual("d.flac".into())));
+    m.save(&mut Unrecorded).unwrap();
+    let t = text(dir.path());
+    assert!(
+        t.contains(
+            "# c1\nsources = [ # c2\n  \"manual:a.flac\", # c3\n  # c4\n  \"manual:z.flac\",\n] # c5\n"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("sources = [\"manual:e.flac\"]\n"), "{t}");
+}
+
+#[test]
 fn a_key_named_by_its_extractor_is_written_by_its_site() {
     let dir = tempfile::tempdir().unwrap();
     write(

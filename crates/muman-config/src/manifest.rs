@@ -1630,6 +1630,100 @@ fn names_key(t: &Table, name: &str, key: &str) -> bool {
         .is_some_and(|k| spelled(k) == key)
 }
 
+/// `song`'s `sources` edited in place, so the comments in and around the
+/// list stay: each key it lists becomes the key `each` makes of its
+/// [`spelled`] form, or goes for none, and `added` follow it. A key kept
+/// stays as written; one renamed takes its place; one added takes the
+/// last one's indent. A list on one line with no comment is written anew.
+fn edit_sources(song: &mut Table, each: &dyn Fn(&str) -> Option<String>, added: &[String]) {
+    let Some(old) = song.get_mut("sources").and_then(Item::as_array_mut) else {
+        return;
+    };
+    let same = |v: &Value| (v.as_str().map(spelled)).is_some_and(|k| each(&k).as_ref() == Some(&k));
+    if added.is_empty() && old.iter().all(same) {
+        return;
+    }
+    let laid_out = |d: &toml_edit::Decor| {
+        [d.prefix(), d.suffix()]
+            .into_iter()
+            .flatten()
+            .any(|r| r.as_str().is_some_and(|s| s.contains(['\n', '#'])))
+    };
+    let mut trailing = old.trailing().as_str().unwrap_or("").to_string();
+    if !old.iter().any(|v| laid_out(v.decor())) && !trailing.contains(['\n', '#']) {
+        let mut new: Array = (old.iter())
+            .filter_map(|v| each(&spelled(v.as_str()?)))
+            .chain(added.iter().cloned())
+            .collect();
+        *new.decor_mut() = old.decor().clone();
+        *old = new;
+        return;
+    }
+    let indent = (old.iter().last())
+        .map(|v| decor_prefix(v.decor()))
+        .and_then(|p| p.rfind('\n').map(|at| p[at..].to_string()));
+    let mut new = Array::new();
+    let mut gone: Option<String> = None;
+    for v in old.iter() {
+        let written = v.as_str().map(spelled).unwrap_or_default();
+        let Some(now) = each(&written) else {
+            let prefix = decor_prefix(v.decor());
+            gone = Some(gone.map_or_else(|| prefix.to_string(), |g| joined(&g, prefix)));
+            continue;
+        };
+        let mut v = if now == written {
+            v.clone()
+        } else {
+            let mut renamed = Value::from(now);
+            *renamed.decor_mut() = v.decor().clone();
+            renamed
+        };
+        if let Some(g) = gone.take() {
+            let prefix = joined(&g, decor_prefix(v.decor()));
+            v.decor_mut().set_prefix(prefix);
+        }
+        new.push_formatted(v);
+    }
+    if let Some(g) = gone {
+        trailing = joined(&g, &trailing);
+    }
+    for (n, text) in added.iter().enumerate() {
+        let mut v = Value::from(text.as_str());
+        if let Some(indent) = &indent {
+            // The first goes after a comment on the line of the key before it.
+            let prefix = match trailing.split_once('\n').filter(|_| n == 0) {
+                Some((line, rest)) => {
+                    let prefix = format!("{line}{indent}");
+                    trailing = format!("\n{rest}");
+                    prefix
+                }
+                None => indent.clone(),
+            };
+            v.decor_mut().set_prefix(prefix);
+        }
+        new.push_formatted(v);
+    }
+    new.set_trailing(trailing);
+    new.set_trailing_comma(old.trailing_comma());
+    *new.decor_mut() = old.decor().clone();
+    *old = new;
+}
+
+/// The prefix of the value after a dropped one whose prefix was `gone`:
+/// both prefixes, less the dropped value's line, a comment that stood on
+/// that line moved to a line of its own.
+fn joined(gone: &str, next: &str) -> String {
+    let (lines, indent) = match gone.rfind('\n') {
+        Some(at) => (&gone[..=at], &gone[at + 1..]),
+        None => ("", gone),
+    };
+    match next.split_once('\n') {
+        Some((line, rest)) if line.trim().is_empty() => format!("{lines}{rest}"),
+        Some((line, rest)) => format!("{lines}{indent}{}\n{rest}", line.trim()),
+        None => format!("{lines}{next}"),
+    }
+}
+
 // One match over every kind of edit.
 #[expect(clippy::too_many_lines)]
 fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
@@ -1654,16 +1748,14 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 .find(|t| listed_keys(t).iter().any(|k| own.contains(k)));
             let song = if let Some(song) = found {
                 let mut keys = listed_keys(song);
+                let mut added = Vec::new();
                 for k in &wanted {
                     if !keys.contains(k) {
                         keys.push(k.clone());
+                        added.push(k.clone());
                     }
                 }
-                let keys: Vec<SourceKey> = keys
-                    .iter()
-                    .filter_map(|k| SourceKey::parse(k).ok())
-                    .collect();
-                song.insert("sources", key_array(&keys));
+                edit_sources(song, &|k| Some(k.to_string()), &added);
                 song
             } else {
                 let mut song = Table::new();
@@ -1736,14 +1828,9 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             let (from, to) = (from.to_string(), to.to_string());
             if let Some(list) = doc.get_mut("song").and_then(Item::as_array_of_tables_mut) {
                 for song in list.iter_mut() {
-                    let keys = listed_keys(song);
-                    if keys.contains(&from) {
-                        let keys: Vec<SourceKey> = keys
-                            .iter()
-                            .map(|k| if *k == from { to.clone() } else { k.clone() })
-                            .filter_map(|k| SourceKey::parse(&k).ok())
-                            .collect();
-                        song.insert("sources", key_array(&keys));
+                    if listed_keys(song).contains(&from) {
+                        let renamed = |k: &str| Some(if k == from { &to } else { k }.to_string());
+                        edit_sources(song, &renamed, &[]);
                         for pin in ["audio", "cover", "lyrics"] {
                             if names_key(song, pin, &from) {
                                 song.insert(pin, value(to.clone()));
@@ -1760,14 +1847,8 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             let text = key.to_string();
             if let Some(list) = doc.get_mut("song").and_then(Item::as_array_of_tables_mut) {
                 for song in list.iter_mut() {
-                    let keys = listed_keys(song);
-                    if keys.contains(&text) {
-                        let keys: Vec<SourceKey> = keys
-                            .iter()
-                            .filter(|k| **k != text)
-                            .filter_map(|k| SourceKey::parse(k).ok())
-                            .collect();
-                        song.insert("sources", key_array(&keys));
+                    if listed_keys(song).contains(&text) {
+                        edit_sources(song, &|k| (k != text).then(|| k.to_string()), &[]);
                         for pin in ["audio", "cover", "lyrics"] {
                             if names_key(song, pin, &text) {
                                 song.remove(pin);
@@ -1788,17 +1869,15 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             if let Some(song) = song {
                 let keys = listed_keys(song);
                 if keys.contains(&old_text) {
-                    let gone = new_text.as_ref().is_none_or(|n| keys.contains(n));
-                    let keys: Vec<SourceKey> = keys
-                        .iter()
-                        .filter(|k| !(gone && **k == old_text))
-                        .map(|k| match &new_text {
-                            Some(n) if *k == old_text => n.clone(),
-                            _ => k.clone(),
-                        })
-                        .filter_map(|k| SourceKey::parse(&k).ok())
-                        .collect();
-                    song.insert("sources", key_array(&keys));
+                    let new_text = new_text.filter(|n| !keys.contains(n));
+                    let each = |k: &str| {
+                        if k == old_text {
+                            new_text.clone()
+                        } else {
+                            Some(k.to_string())
+                        }
+                    };
+                    edit_sources(song, &each, &[]);
                     for pin in ["audio", "cover", "lyrics"] {
                         if names_key(song, pin, &old_text) {
                             song.remove(pin);
@@ -1915,7 +1994,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 tables_mut(doc, "removed")?.push(removed);
                 return Ok(());
             }
-            song.insert("sources", key_array(&keys));
+            edit_sources(&mut song, &|k| (!taken(k)).then(|| k.to_string()), &[]);
             for pin in ["audio", "cover", "lyrics"] {
                 let stray =
                     (song.get(pin).and_then(Item::as_str)).is_some_and(|k| taken(&spelled(k)));
@@ -2048,7 +2127,14 @@ fn tombstone(mut song: Table, note: &Note, near: Near) -> Table {
     for key in NAMING {
         song.remove(key);
     }
-    gone.extend(song.iter().map(|(k, v)| (k.to_string(), v.clone())));
+    for (k, v) in &song {
+        let key = song.key(k).cloned().unwrap_or_else(|| Key::new(k));
+        gone.insert_formatted(&key, v.clone());
+    }
+    if decor_prefix(song.decor()).contains('#') {
+        gone.decor_mut().set_prefix(decor_prefix(song.decor()));
+    }
+    gone.decor_mut().set_suffix(decor_suffix(song.decor()));
     for (name, key) in [("next", near.next), ("prev", near.prev)] {
         match key {
             Some(key) => gone.insert(name, value(key)),
@@ -2169,16 +2255,9 @@ fn lift(doc: &mut DocumentMut, keys: &[String]) {
     else {
         return;
     };
+    let left = |k: &str| (!keys.iter().any(|lifted| lifted == k)).then(|| k.to_string());
     for gone in list.iter_mut() {
-        let listed = listed_keys(gone);
-        if listed.iter().any(|k| keys.contains(k)) {
-            let left: Vec<SourceKey> = listed
-                .iter()
-                .filter(|k| !keys.contains(k))
-                .filter_map(|k| SourceKey::parse(k).ok())
-                .collect();
-            gone.insert("sources", key_array(&left));
-        }
+        edit_sources(gone, &left, &[]);
     }
     // A song left with no file of its own is gone, whatever records it lists.
     list.retain(|t| {
@@ -2275,6 +2354,17 @@ pub fn set_tags(song: &mut Table, tags: &[(String, Vec<String>)]) {
         if let [only] = spellings.as_slice()
             && table.get(only).and_then(item_values) == item_values(&item)
         {
+            continue;
+        }
+        // A tag set under its name alone takes the value where it stands,
+        // with the comments around it.
+        if let [_] = spellings.as_slice()
+            && let Some(old) = table.get_mut(&name).and_then(Item::as_value_mut)
+            && let Some(new) = item.as_value()
+        {
+            let decor = old.decor().clone();
+            *old = new.clone();
+            *old.decor_mut() = decor;
             continue;
         }
         for k in &spellings {
@@ -2378,30 +2468,45 @@ fn drop_stale_held(song: &mut Table) -> bool {
 }
 
 /// `table`'s `tags` as `tags.<name>` lines after its other keys, so a
-/// song reads as one block; a comment above a `[song.tags]` header moves
-/// above the first. With `template`, the template's tags it lacks are
-/// added empty. Whether anything changed.
+/// song reads as one block; a comment above or on a `[song.tags]` header,
+/// or above or after an inline `tags = { ... }`, moves above the first.
+/// With `template`, the template's tags it lacks are added empty. Whether
+/// anything changed.
 fn dot_tags(table: &mut Table, template: bool) -> bool {
     let last = table.iter().last().is_some_and(|(k, _)| k == "tags");
     let (key, mut tags) = match table.remove_entry("tags") {
         Some((key, Item::Table(t))) if t.is_dotted() => (key, t),
         Some((_, Item::Table(t))) => (Key::new("tags"), t),
-        Some((key, item)) => match item.into_table() {
-            Ok(t) => (Key::new("tags"), t),
-            // Not a table at all: left as the user wrote it.
-            Err(item) => {
-                table.insert_formatted(&key, item);
-                return false;
+        Some((key, item)) => {
+            let above = decor_prefix(key.leaf_decor()).to_string();
+            let after = item
+                .as_value()
+                .map_or("", |v| decor_suffix(v.decor()))
+                .to_string();
+            match item.into_table() {
+                Ok(mut t) => {
+                    *t.decor_mut() = toml_edit::Decor::new(above, after);
+                    (Key::new("tags"), t)
+                }
+                // Not a table at all: left as the user wrote it.
+                Err(item) => {
+                    table.insert_formatted(&key, item);
+                    return false;
+                }
             }
-        },
+        }
         None if template => (Key::new("tags"), Table::new()),
         None => return false,
     };
     let mut changed = !last || !tags.is_dotted();
     if !tags.is_dotted() {
-        let above = decor_prefix(tags.decor())
+        let beside = decor_suffix(tags.decor()).trim();
+        let mut above = decor_prefix(tags.decor())
             .trim_start_matches('\n')
             .to_string();
+        if beside.starts_with('#') {
+            above = format!("{above}{beside}\n");
+        }
         tags.decor_mut().clear();
         tags.set_position(None);
         tags.set_dotted(true);
@@ -2430,6 +2535,10 @@ fn dot_tags(table: &mut Table, template: bool) -> bool {
 
 fn decor_prefix(decor: &toml_edit::Decor) -> &str {
     decor.prefix().and_then(|p| p.as_str()).unwrap_or("")
+}
+
+fn decor_suffix(decor: &toml_edit::Decor) -> &str {
+    decor.suffix().and_then(|p| p.as_str()).unwrap_or("")
 }
 
 /// The cleaning switches the file sets, the tags' under

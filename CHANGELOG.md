@@ -50,6 +50,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   next write put a second 50-line header above it, which stayed. A
   comment in place of the header's last line was taken for the header
   and deleted. A list that holds the header twice is written with one.
+- **Your comments in a song survive `sync`, `set`, `remove`, `restore`
+  and `add`**: a comment on a `[song.tags]` line or after an inline
+  `tags = { ... }` went at the first write; `set` dropped the comments
+  around the tag it set and moved it last; `remove` dropped those on
+  the `[[song]]` line and above `sources`; and a source joined, dropped,
+  renamed or put back rewrote `sources` on one line, without the
+  comments in it or after it.
 
 ## [0.11.2] - 2026-11-27
 
