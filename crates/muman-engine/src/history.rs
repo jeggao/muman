@@ -1515,7 +1515,7 @@ fn refuse_writing_over(
             } else if !record.complete {
                 None
             } else if let Some(s) = beside.get(rel) {
-                (!crate::reconcile::sidecar_as_written(&dirs.library, s)).then_some(changed)
+                (!crate::reconcile::sidecar_unchanged(&dirs.library, s)).then_some(changed)
             } else {
                 Some("is not muman's")
             };
@@ -2162,7 +2162,7 @@ fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path
             made.push(rel.clone());
         }
         for sidecar in &w.sidecars {
-            if mine(&sidecar.path) && crate::reconcile::sidecar_as_written(library, sidecar) {
+            if mine(&sidecar.path) && crate::reconcile::sidecar_unchanged(library, sidecar) {
                 made.push(sidecar.path.clone());
             }
         }
@@ -2484,6 +2484,35 @@ mod tests {
         std::fs::write(d.library.join("A/x.opus"), "new, retagged by hand").unwrap();
         let e = plan(&d).unwrap_err();
         assert!(format!("{e:#}").contains("A/x.opus changed since"), "{e:#}");
+    }
+
+    #[test]
+    fn lyrics_the_run_made_edited_keeping_their_size_and_time_are_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut state) = library(dir.path());
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        std::fs::write(d.library.join("A/n.opus"), "new").unwrap();
+        std::fs::write(d.library.join("A/n.lrc"), "[00:01.00]la la\n").unwrap();
+        let added = Written {
+            stamp: store::stamp_text(&d.library.join("A/n.opus")),
+            sidecars: vec![crate::state::Sidecar::vouched(&d.library, "A/n.lrc".into())],
+            ..written()
+        };
+        state.outputs.insert("A/n.opus".into(), added);
+        state.save(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.finish(&d.home).unwrap();
+        // A tool that keeps files' times moves a cue under the same size.
+        let lrc = d.library.join("A/n.lrc");
+        let time = std::fs::metadata(&lrc).unwrap().modified().unwrap();
+        std::fs::write(&lrc, "[00:01.50]la la\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&lrc).unwrap();
+        file.set_modified(time).unwrap();
+
+        let said = plan(&d).unwrap().lines().join("\n");
+        assert!(said.contains("the run added:\n  A/n.opus"), "{said}");
+        assert!(!said.contains("A/n.lrc"), "{said}");
     }
 
     #[test]

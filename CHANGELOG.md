@@ -102,6 +102,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   run stopped while it wrote a new folder's first songs left that
   folder empty once `undo` or the next `sync` removed the half-written
   files, and `check` did not name it.
+- **A `.lrc` or folder cover changed under the same size and time is
+  left alone**: as a song file is, it is caught by its bytes as muman
+  is about to write over, move or remove it. An edit by a tool that
+  keeps files' times, as a cue moved in a `.lrc`, was written over or
+  deleted without a word when its song was retitled, removed or written
+  in another codec.
 
 ## [0.11.2] - 2026-11-27
 

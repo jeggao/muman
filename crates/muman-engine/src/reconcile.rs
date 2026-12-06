@@ -62,7 +62,7 @@ use self::measure::{analyze, hash, sizes};
 pub use self::measure::{analyze_mixes, compare, gate_copies};
 pub use self::owned::{
     Adopted, LEFT_KEPT, adopt, as_found, changed_since_written, edited_since_written, found,
-    rehome, sidecar_as_written, vouch_for_copies,
+    rehome, sidecar_as_written, sidecar_unchanged, vouch_for_copies,
 };
 use self::plan::plan_awaiting;
 pub use self::plan::{
