@@ -3895,7 +3895,7 @@ fn a_mix_whose_decode_a_signal_stopped_is_analyzed_by_the_next_sync() {
         text.contains("Could not analyze the mix of youtube.com:aaaaaaaaaaa this time"),
         "{text}"
     );
-    assert!(State::load(&h.dirs.home).unwrap().mixes.is_empty());
+    assert_eq!(State::load(&h.dirs.home).unwrap().mixes, vec![]);
 
     let (ok, text) = h.run_plain(&fake, Options::default());
     assert!(ok && text.contains("Analyzing 1 mix(es)"), "{text}");
