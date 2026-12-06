@@ -254,6 +254,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   so an `.lrc` indented throughout was added but wrote no lyrics, and
   `status` called it untimed. Every song's lyrics are written once
   again.
+- **A lyrics file in GBK, Big5, EUC-KR, EUC-JP or Shift-JIS with one
+  stray byte loses only that byte**: one byte no text in the encoding
+  holds, or a file cut off inside its last character, read the whole
+  file in another encoding, as Cyrillic or Latin letters throughout, and
+  nothing said so.
 
 ## [0.11.2] - 2026-11-27
 

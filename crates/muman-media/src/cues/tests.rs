@@ -93,11 +93,11 @@ fn untimed_lyrics_make_no_cues_and_plain_text_drops_id_tags() {
 
 /// What reading, moving and writing make of lyrics in four encodings,
 /// short Shift-JIS whose letter pairs alone favour Windows-1251 among
-/// them, with control characters, and with times after a space,
-/// with [`crate::lyrics::WRITING`].
+/// them, GBK with a stray byte, with control characters, and with times
+/// after a space, with [`crate::lyrics::WRITING`].
 const WRITTEN: (&str, &str) = (
     "7",
-    "e62e96c1c9b22e1acee971129ef733f247221730b63cb877b34b2c63953df0aa",
+    "4d4376497849dddaef528b7cfea8b165f8245f9a2f2b5dd4f28ab994178961ee",
 );
 
 #[test]
@@ -128,6 +128,14 @@ fn writing_rises_with_what_it_makes() {
         b"[00:04.00]Near\n[00:10.00][59:00.00]Far past\n[00:30.00]Gone\n".to_vec(),
         b"[00:05.00]Bell\x07 and \x1b[1mbold\x1b[0m\r\n[00:06.00]End\r\n\x1a".to_vec(),
         b" [00:02.00]Indented\n\t[00:03.00] [00:05.00]Spaced\n".to_vec(),
+        [
+            &encoding_rs::GBK
+                .encode("[00:02.00]灯塔下的雨\n[00:04.00]")
+                .0[..],
+            b"\xFF",
+            &encoding_rs::GBK.encode("我们走回家\n").0,
+        ]
+        .concat(),
     ];
     let mut digest = crate::testing::Digest::default();
     digest.debug(&crate::facts::LRC_ARGS);

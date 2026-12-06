@@ -231,7 +231,8 @@ pub const RECORD_METHOD: &str = "record/3";
 /// it sings are Latin alone; since lyrics/2, its lines as
 /// [`crate::lyrics::read`] reads them, a control character dropped; since
 /// lyrics/3, in the legacy encoding that reads them most plausibly; since
-/// lyrics/4, a time after a space read as a time.
+/// lyrics/4, a time after a space read as a time, and a damaged file in
+/// its legacy encoding.
 pub const LYRICS_METHOD: &str = "lyrics/4";
 
 /// How the tags of a source of `kind` are read: `tags::METHOD`, and for
