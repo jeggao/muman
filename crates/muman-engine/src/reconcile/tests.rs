@@ -557,6 +557,69 @@ fn a_changed_lrc_of_a_song_dropped_is_said_left_by_status_and_sync_alike() {
 }
 
 #[test]
+fn a_file_manager_s_files_are_not_said_left_alone_as_they_go_with_their_folder() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    assert!(h.run(&infos(&["aaaaaaaaaaa"]), Options::default()).0);
+    let folder = "Chan/Title aaaaaaaaaaa";
+    for name in ["Thumbs.db", "desktop.ini", "notes.txt"] {
+        std::fs::write(h.lib(&format!("{folder}/{name}")), "mine").unwrap();
+    }
+    let said = crate::diagnose::diagnose(
+        &crate::testing::Fake::default(),
+        &h.dirs,
+        std::time::Duration::ZERO,
+    )
+    .unwrap()
+    .said;
+    let said = format!("{said:?}");
+    let theirs = format!("Not muman's, left alone: {folder}/notes.txt");
+    assert!(said.contains(&theirs), "{said}");
+    assert!(!said.contains("Thumbs.db"), "{said}");
+    assert!(!said.contains("desktop.ini"), "{said}");
+}
+
+/// Change a byte of `file` and give it back its time, as a tool set to
+/// keep files' times edits one under the same size.
+fn edit_keeping_size_and_time(file: &Path) -> Vec<u8> {
+    let time = std::fs::metadata(file).unwrap().modified().unwrap();
+    let mut edited = std::fs::read(file).unwrap();
+    let at = edited.len() / 2;
+    edited[at] ^= 0x01;
+    std::fs::write(file, &edited).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    edited
+}
+
+#[test]
+fn an_lrc_edited_keeping_its_size_and_time_is_left_in_place_when_its_song_goes() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run(&fake, Options::default()).0);
+    let lrc = "Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.lrc";
+    let edited = edit_keeping_size_and_time(&h.lib(lrc));
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let (ok, done) = h.run(&fake, Options::default());
+    assert!(ok, "{done}");
+    assert!(
+        crate::ui::plain(&done).contains(&format!(
+            "Left in place, changed since muman wrote it: {lrc}; it is yours now"
+        )),
+        "{done}"
+    );
+    assert_eq!(std::fs::read(h.lib(lrc)).unwrap(), edited);
+}
+
+#[test]
 fn a_folder_s_cover_freed_for_a_move_is_written_over_by_its_new_holder() {
     let h = home();
     let folder = "[[cover.out]]\nto = \"file\"\nscope = \"folder\"\nname = \"cover\"\n";
@@ -2593,6 +2656,29 @@ fn a_song_whose_changed_folder_cover_stays_behind_writes_one_where_its_holder_le
     assert_eq!(said.problems(), 0, "{:?}", said.said);
     let (_, again) = h.run(&fake, Options::default());
     assert!(again.contains("Up to date: 1 song(s)"), "{again}");
+}
+
+#[test]
+fn a_folder_s_cover_edited_keeping_its_size_and_time_is_not_written_over() {
+    let h = home();
+    let folder = "[[cover.out]]\nto = \"file\"\nscope = \"folder\"\nname = \"cover\"\n";
+    listing(&h, folder, &["a", "c"]);
+    let fake = Fake::default()
+        .probe("a.flac", &tagged_flac("Kite", 1, "Record", false))
+        .probe("c.flac", &tagged_flac("Moth", 1, "Other", false));
+    assert!(h.run(&fake, Options::default()).0);
+    let cover = "Artist/Other/cover.jpg";
+    let edited = edit_keeping_size_and_time(&h.lib(cover));
+    h.songs(&format!(
+        "{folder}[[song]]\nsources = [\"manual:c.flac\"]\ntags = {{ album = \"Record\" }}\n"
+    ));
+    let (ok, done) = h.run(&fake, Options::default());
+    assert!(ok, "{done}");
+    assert!(
+        done.contains(&format!("changed since muman wrote it: {cover}")),
+        "{done}"
+    );
+    assert_eq!(std::fs::read(h.lib(cover)).unwrap(), edited, "{done}");
 }
 
 #[test]

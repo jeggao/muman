@@ -44,9 +44,9 @@ any machine. It never deletes or writes over a file it did not write.
 
 ## What it promises
 
-- **Your files stay yours.** muman deletes or writes over only the
-  files it recorded writing. A song file or `.lrc` you changed since
-  stays as you left it, with a warning, until `sync --force`.
+- **Your files stay yours.** muman deletes or writes over only the files
+  it recorded writing, and a `Thumbs.db` in a folder it empties. A song
+  file or `.lrc` you changed stays, with a warning, until `sync --force`.
 - **Nothing is half written.** muman writes each file under a temporary
   name and renames it into place, so a player never sees half a track,
   and a crash leaves the old song list or the new one.

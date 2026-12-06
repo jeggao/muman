@@ -22,7 +22,7 @@ use crate::library::{Ledger, Owned, Removal};
 use crate::source::SourceKey;
 use crate::state::Written;
 
-use super::owned::{edited_since_written, sidecar_as_written};
+use super::owned::{edited_since_written, sidecar_unchanged};
 
 /// What becomes of an output no song keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub(super) fn removal(
         gone.push(path.to_path_buf());
     }
     for sidecar in (written.sidecars.iter()).filter(|s| there(&s.path) && !kept(&s.path)) {
-        if rewritten || sidecar_as_written(library, sidecar) {
+        if rewritten || sidecar_unchanged(library, sidecar) {
             gone.push(sidecar.path.clone());
         } else {
             left.push(sidecar.path.clone());

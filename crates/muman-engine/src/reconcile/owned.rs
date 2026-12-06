@@ -63,7 +63,7 @@ pub(super) fn foreign(
             is(p)
                 || w.sidecars
                     .iter()
-                    .any(|s| is(&s.path) && sidecar_as_written(library, s))
+                    .any(|s| is(&s.path) && sidecar_unchanged(library, s))
         })
     };
     std::iter::once(path.to_path_buf())
@@ -123,7 +123,7 @@ pub(super) fn carried_edit(
         .sidecars
         .iter()
         .filter(|s| std::fs::symlink_metadata(library.join(&s.path)).is_ok())
-        .filter(|s| !sidecar_as_written(library, s) && !stays(library, (filled, changed), from, s))
+        .filter(|s| !sidecar_unchanged(library, s) && !stays(library, (filled, changed), from, s))
         .find(|s| !kept.contains(&crate::outputs::moved(from, to, &s.path)))
         .map(|s| s.path.clone())
 }
@@ -144,7 +144,7 @@ pub(super) fn stays(
     let folder = sidecar.path.parent().unwrap_or(Path::new(""));
     crate::outputs::of_folder(from, &sidecar.path)
         && (changed || filled.contains(&crate::relpath::folded(folder)))
-        && !sidecar_as_written(library, sidecar)
+        && !sidecar_unchanged(library, sidecar)
 }
 
 /// The files beside the song's file at `from`, as `written` records
@@ -272,15 +272,26 @@ pub fn sidecar_as_written(library: &Path, sidecar: &Sidecar) -> bool {
     sidecar.stamp.is_none() || !matches!(sidecar_written(library, sidecar), AsWritten::Not)
 }
 
-/// [`sidecar_as_written`] of `sidecar` with its file at `file`: where it
+/// [`sidecar_as_written`], and, its size and time as written, its bytes
+/// the ones written, as [`edited_since_written`] reads a song's: for a
+/// file beside a song about to be written over, moved or removed, which
+/// alone is read.
+#[must_use]
+pub fn sidecar_unchanged(library: &Path, sidecar: &Sidecar) -> bool {
+    sidecar_written_at(Some(&library.join(&sidecar.path)), sidecar)
+}
+
+/// [`sidecar_unchanged`] of `sidecar` with its file at `file`: where it
 /// has none, only one recorded by its place alone is.
 pub(super) fn sidecar_written_at(file: Option<&Path>, sidecar: &Sidecar) -> bool {
+    let digest = sidecar.digest.as_ref();
     sidecar.stamp.is_none()
-        || file.is_some_and(|f| {
-            !matches!(
-                stamped(f, sidecar.stamp.as_ref(), sidecar.digest.as_ref()),
-                AsWritten::Not
-            )
+        || file.is_some_and(|f| match stamped(f, sidecar.stamp.as_ref(), digest) {
+            AsWritten::Same => {
+                digest.is_none_or(|was| crate::hash::digest_file(f).is_none_or(|now| now == *was))
+            }
+            AsWritten::Copied(_) => true,
+            AsWritten::Not => false,
         })
 }
 

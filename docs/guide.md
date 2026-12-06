@@ -63,8 +63,9 @@ song's file going first; two songs that swap paths are written again.
 
 ### Files muman owns
 
-muman deletes or writes over only the files its state records as
-its own. Anything else in the library folder stays as it is:
+muman deletes or writes over only the files its state records as its
+own, and what a file manager left, as `Thumbs.db`, `desktop.ini` or
+`.DS_Store`, in a folder whose songs all go. Anything else stays as it is:
 
 - A file of yours at a song's path, or where a file beside the song
   goes, holds that song back until `sync --force`.
@@ -76,11 +77,10 @@ its own. Anything else in the library folder stays as it is:
   stays when any of its songs moves to another folder. `sync --force`
   writes it again, or removes one its song no longer has, as a `.lrc`
   once lyrics are off, and `undo` brings your change back.
-- muman knows its files by their size and modification time, else by
-  their bytes, so a restored backup or a copy without its times is
-  still muman's. A file whose bytes changed under the same size and
-  time, as some taggers leave one, is caught as muman is about to
-  write over it or remove it.
+- muman knows its files by their size and modification time, else by their
+  bytes, so a restored backup or a copy without its times is still muman's.
+  A file whose bytes changed under the same size and time, as some taggers
+  leave one, is caught as muman is about to write over it or remove it.
 
 muman writes every file as its name and `.part`, renamed into place so a
 player never sees half a track; a file of yours so named stays. Messages

@@ -27,7 +27,9 @@
 //! which a filesystem blind to case would otherwise take for a rename
 //! onto itself; a second step that fails puts the file back. A folder a
 //! removal or a move leaves empty goes too, the files a file manager
-//! leaves in a folder it showed aside.
+//! leaves in a folder it showed aside: they go with it, not kept for
+//! `undo`, as they hold its thumbnails and view, which it makes again,
+//! and kept, they would leave every emptied album folder in place.
 //!
 //! What a run stopped partway leaves, a `.part` it was writing or a
 //! `.moving` it was renaming through, is known by the records it made
@@ -35,7 +37,8 @@
 //! an output the state records as about to be written, and a `.moving`
 //! beside a path the stopped run's record lists a move to. Any other file
 //! so named is the user's, left alone, whatever its name says. A `.part`
-//! of a stopped run is removed; a `.moving` never is, as it holds the
+//! of a stopped run is removed, with a folder that leaves empty, as a
+//! removal takes it; a `.moving` never is, as it holds the
 //! only copy of its file, the user's edits to it among them: its move is
 //! finished, and one that cannot be is left for the user.
 
@@ -506,19 +509,22 @@ impl Leftovers {
         Recorded::of(self.parts.iter().chain(&self.moving).cloned()).holds(library, rel)
     }
 
-    /// Remove each `.part` of them that is a file in `library`. A
-    /// `.moving` is never removed: a rename moves a file whole, so it is
-    /// the only copy of the file its move was taking, which the next sync
-    /// finishes moving ([`finish_move`]) or leaves where it is.
+    /// Remove each `.part` of them that is a file in `library`, and each
+    /// folder that leaves empty, as a removal does: a run stopped in a new
+    /// folder's first song made the folder for it. A `.moving` is left, as
+    /// a rename moves a file whole, so it is the only copy of the file its
+    /// move was taking, which the next sync finishes moving
+    /// ([`finish_move`]) or leaves where it is.
     // Removes what a stopped run left beside the paths it wrote.
     #[expect(clippy::disallowed_methods)]
     pub fn clear(&self, library: &Path) {
+        let mut gone = Vec::new();
         for left in &self.parts {
-            let left = library.join(left);
-            if left.is_file() {
-                let _ = crate::atomic::remove(&left);
+            if library.join(left).is_file() && crate::atomic::remove(&library.join(left)).is_ok() {
+                gone.push(left.clone());
             }
         }
+        remove_empty_folders(library, &gone);
     }
 }
 
@@ -854,6 +860,25 @@ mod tests {
             std::fs::read_to_string(root.join("A/Z.opus.moving")).unwrap(),
             "the only copy"
         );
+    }
+
+    #[test]
+    fn clearing_a_part_takes_the_folder_it_empties() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("A/B")).unwrap();
+        std::fs::create_dir_all(root.join("C")).unwrap();
+        std::fs::write(root.join("A/B/x.opus.part"), "half").unwrap();
+        std::fs::write(root.join("C/y.opus.part"), "half").unwrap();
+        std::fs::write(root.join("C/z.opus"), "z").unwrap();
+        let outputs = BTreeMap::from([
+            (PathBuf::from("A/B/x.opus"), written(None, None)),
+            (PathBuf::from("C/y.opus"), written(None, None)),
+        ]);
+        Leftovers::of(&outputs, &[]).clear(root);
+        assert!(!root.join("A").exists());
+        assert!(!root.join("C/y.opus.part").exists());
+        assert!(root.join("C/z.opus").exists());
     }
 
     #[test]
