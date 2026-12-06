@@ -88,6 +88,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   it wrote would not read. The refusal names the album and says how to
   go on: put the `[[album]]` back, or delete `album` and `track` from
   the song under `[[removed]]`.
+- **`undo` works on a song list with CRLF line endings or a byte-order
+  mark**: it refused every run, saying the song list changed after the
+  last run when nothing had touched it. Undoing a stopped run went
+  through, but wrote the list back with LF endings and said it differed
+  from the run's last record when it did not.
 
 ## [0.11.2] - 2026-11-27
 

@@ -82,7 +82,9 @@
 //! `undo` holds the library's lock while
 //! it puts files back, as a sync does while it writes them, and
 //! refuses when the song list changed after the run, by hand or
-//! otherwise, rather than lose those changes. It marks the record
+//! otherwise, rather than lose those changes. The song list is kept and
+//! compared with LF endings and no byte-order mark, and put back in the
+//! form the file has, as a save keeps it. `undo` marks the record
 //! `undoing` before it changes anything and skips each step already
 //! done, so an undo stopped partway finishes when run again. The record
 //! goes only once the sync after it has brought the library in line:
@@ -382,9 +384,11 @@ enum Seen {
     As(Option<String>),
 }
 
+/// The song list's text in `home`, with LF endings and no byte-order mark,
+/// as a run notes it from the list it read or wrote ([`Run::saw`]).
 fn songs_text(home: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(home.join(MANIFEST)) {
-        Ok(text) => Ok(Some(text)),
+        Ok(text) => Ok(Some(crate::manifest::plain(&text))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).context("reading the song list"),
     }
@@ -1160,10 +1164,11 @@ impl Record {
     /// The song list undoing the run puts back: the one before it, a new
     /// home's for none, each key it followed a file of the user's from
     /// written as the key it followed it to, as the state and the file
-    /// stay where the run left them.
+    /// stay where the run left them. It has LF endings and no mark, as an
+    /// earlier muman may not have kept it.
     fn put_back(&self) -> String {
         let before = self.songs_before.as_deref().unwrap_or(crate::manifest::NEW);
-        crate::manifest::moved_in(before, &self.followed)
+        crate::manifest::moved_in(&crate::manifest::plain(before), &self.followed)
     }
 
     /// The record `text` holds, its outputs as the run began made whole
@@ -1899,7 +1904,8 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
     take_out_copies(dirs, &record, out)?;
     // A home that had no song list before gets one that lists nothing, so
     // the sync after removes what the run added.
-    let put_back = record.put_back();
+    let now = std::fs::read_to_string(home.join(MANIFEST)).ok();
+    let put_back = crate::manifest::in_form_of(&record.put_back(), now.as_deref());
     atomic::write(home, &atomic::Name::new(MANIFEST)?, put_back.as_bytes())?;
     state.save(home)?;
     if !record.undone {
@@ -2473,6 +2479,59 @@ mod tests {
             "{e:#}"
         );
         assert!(format!("{e:#}").contains("changed after"), "{e:#}");
+    }
+
+    /// `text` as a Windows editor may save it: `crlf` endings, or a mark.
+    fn windows_form(text: &str, crlf: bool) -> String {
+        if crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            format!("\u{feff}{text}")
+        }
+    }
+
+    #[test]
+    fn a_song_list_with_crlf_endings_or_a_mark_is_undone_in_its_form() {
+        for crlf in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (d, state) = library(dir.path());
+            for said in ["one", "two"] {
+                let mut run = Run::begin(&d.home).unwrap();
+                run.outputs_before(&state.outputs);
+                let text = windows_form(&format!("version = 1\n# {said}\n"), crlf);
+                std::fs::write(d.home.join(MANIFEST), text).unwrap();
+                run.saw(&crate::manifest::Manifest::load(&d.home).unwrap());
+                run.finish(&d.home).unwrap();
+            }
+            assert_eq!(songs_as_last_left(&d.home), Some(true), "crlf {crlf}");
+            let planned = plan(&d).unwrap();
+            undo(&d, planned, &mut Vec::new())
+                .unwrap()
+                .finish()
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(d.home.join(MANIFEST)).unwrap(),
+                windows_form("version = 1\n# one\n", crlf)
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_run_on_a_song_list_with_crlf_endings_says_no_change_since() {
+        for crlf in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (d, state) = library(dir.path());
+            let mut run = Run::begin(&d.home).unwrap();
+            run.outputs_before(&state.outputs);
+            let text = windows_form("version = 1\n# saved by the run\n", crlf);
+            std::fs::write(d.home.join(MANIFEST), text).unwrap();
+            run.saw(&crate::manifest::Manifest::load(&d.home).unwrap());
+            run.checkpoint(&d.home).unwrap();
+            drop(run);
+            let said = plan(&d).unwrap().lines().join("\n");
+            assert!(said.contains("stopped before it ended"), "{said}");
+            assert!(!said.contains("taken back too"), "crlf {crlf}: {said}");
+        }
     }
 
     /// A library with one file muman wrote, `A/x.opus`, and its state.

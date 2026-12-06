@@ -1048,6 +1048,20 @@ pub fn moved_in(text: &str, moved: &BTreeMap<SourceKey, SourceKey>) -> String {
     doc.to_string()
 }
 
+/// The song list's text `raw`, as the file holds it, with LF endings and
+/// no byte-order mark, as [`Manifest::text`] holds it.
+#[must_use]
+pub fn plain(raw: &str) -> String {
+    raw.trim_start_matches('\u{feff}').replace("\r\n", "\n")
+}
+
+/// The song list `text`, with LF endings and no mark, in the form of the
+/// file that holds `raw` now, as a save writes it: LF for none.
+#[must_use]
+pub fn in_form_of(text: &str, raw: Option<&str>) -> String {
+    raw.map(Form::of).unwrap_or_default().apply(text)
+}
+
 /// Every key a song or a removed song lists in the song list `text`;
 /// none when it does not read.
 #[must_use]
@@ -1075,7 +1089,7 @@ fn read_text(dir: &Path) -> Result<(DocumentMut, Option<String>, Form)> {
         Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
     let form = raw.as_deref().map(Form::of).unwrap_or_default();
-    let raw = raw.map(|t| t.trim_start_matches('\u{feff}').replace("\r\n", "\n"));
+    let raw = raw.as_deref().map(plain);
     let doc: DocumentMut = raw
         .as_deref()
         .unwrap_or(NEW)
