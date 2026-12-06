@@ -188,6 +188,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   aria2c says: an aria2c that ended well saying nothing, or said a
   download finished, had its files kept as they were, so a damaged file
   taken up with `--from` was listed and `check` found no problem.
+- **A video fetched again that comes under another ID is not kept**:
+  when the page of a source gone from the store brought another video,
+  that file stayed in the store, listed by no song and unsaid. muman
+  names it and removes it.
 
 ## [0.11.2] - 2026-11-27
 

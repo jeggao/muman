@@ -666,14 +666,39 @@ impl<R: Runner, W: Write> Acquire<'_, R, W> {
             return Ok(false);
         };
         let (ok, fetched) = self.fetcher.fetch(self.runner, self.out, None, &[url])?;
+        self.drop_unasked(&[key], &fetched)?;
         Ok(ok && fetched.iter().any(|f| &f.key == key))
+    }
+
+    /// Remove from the store each of `fetched` that is none of `asked`
+    /// and no key known, saying so: what a page fetched again brings in
+    /// place of what was asked for, which no song would list.
+    // Removes a fetched file from the store, never one in the library.
+    #[expect(clippy::disallowed_methods)]
+    fn drop_unasked(&mut self, asked: &[&SourceKey], fetched: &[Fetched]) -> Result<()> {
+        for f in fetched {
+            if asked.contains(&&f.key) || self.known.contains(&f.key) {
+                continue;
+            }
+            crate::atomic::remove(&f.path)
+                .with_context(|| format!("removing {}", f.path.display()))?;
+            crate::ui::warning(
+                self.out,
+                &format!(
+                    "yt-dlp brought {}, which was not asked for and no song lists; it is not kept",
+                    f.key
+                ),
+            )?;
+        }
+        Ok(())
     }
 
     /// Fetch again every listed source the store no longer holds that
     /// can be fetched, the archive bypassed: by its key's URL or the page
     /// its song records, in the format it records where that names one
-    /// stream. One that failed lately waits unless `retry`. Returns
-    /// whether all fetched arrived, and each that did not, with why.
+    /// stream. One that failed lately waits unless `retry`, and a file
+    /// arriving under a key no song lists is not kept. Returns whether
+    /// all fetched arrived, and each that did not, with why.
     pub fn missing(
         &mut self,
         manifest: &Manifest,
@@ -743,6 +768,8 @@ impl<R: Runner, W: Write> Acquire<'_, R, W> {
                     .fetch_as(self.runner, self.out, None, urls, format.as_deref())?;
             fetched.extend(got);
         }
+        let asked: Vec<&SourceKey> = gone.iter().map(|(k, _)| k).collect();
+        self.drop_unasked(&asked, &fetched)?;
         let mut failed = Vec::new();
         for (key, _) in &gone {
             if !fetched.iter().any(|f| &f.key == key) {
