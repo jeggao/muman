@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use crate::source::SourceKey;
 
 /// Names the measure; a measure by another is taken again.
-pub const METHOD: &str = "integrity/6";
+pub const METHOD: &str = "integrity/7";
 
 /// Seconds the lengths may differ by before a source counts as damaged:
 /// containers round lengths, and Opus skips its first few milliseconds.
@@ -493,10 +493,13 @@ mod tests {
     /// from probes that take the length of every format not known to state
     /// one for guessed, which 4 took for stated unless it was known not to.
     /// Version 6 measures as 5 did, from probes that take the length a
-    /// WAVE, CAF or ASF header states where ffmpeg estimated one.
+    /// WAVE, CAF or ASF header states where ffmpeg estimated one. Version 7
+    /// measures as 6 did, from probes that take the length of an MP3
+    /// running more than a 16th past the bytes its Xing or Info tag states
+    /// for guessed, as ffmpeg's is.
     const WRITTEN: (&str, &str) = (
-        "integrity/6",
-        "a96d2411c3a392e02d46d20d6a914e2206a8726aface112bddbc5bec7dcb1610",
+        "integrity/7",
+        "4a54154691a8b141b2a43b59f0e4e6de5002d7c0fd8526745a6d7c8cef0004d5",
     );
 
     #[test]
