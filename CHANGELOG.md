@@ -264,6 +264,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   and of lines at one time, and writing WebVTT or SubRip in the number
   of timed lines: twice the blank timed lines in an `.lrc` took over
   three times as long to add.
+- **Untimed lyrics open with a line of words**: ID tags followed by a
+  blank line, as `[ti:]`, `[ar:]` and then the first stanza, left the
+  lyrics opening with that blank line once the tags were dropped.
 
 ## [0.11.2] - 2026-11-27
 

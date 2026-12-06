@@ -168,6 +168,11 @@ fn the_title_restated_goes_but_a_title_sung_stays() {
 fn headers_name_only_the_song_in_timed_lyrics_and_nothing_in_untimed() {
     assert_eq!(run("[length:03:00]\nThe lamps\n"), "The lamps\n");
     assert_eq!(
+        run("[ti:Paper Comets]\n[ar:Marlo Venn]\n\nThe lamps\n\nAlong the quay\n"),
+        "The lamps\n\nAlong the quay\n",
+        "no blank line opens untimed lyrics once their tags go"
+    );
+    assert_eq!(
         run("[ar:Marlo Venn]\n[by:someone]\n[re:a tool]\n[length:03:00]\n[00:01.00]The lamps\n"),
         "[ar:Marlo Venn]\n[length:03:00]\n[00:01.00]The lamps\n"
     );
@@ -300,7 +305,7 @@ fn every_rule_reading_the_song_is_named() {
 /// Lyrics every rule changes something in.
 const SAMPLES: [&str; 9] = [
     "\n[00:01.00] <b>Paper comets</b>\\h \n[00:00.50]\"Paper Comets\"\n[00:00.60]Art: @someone\n",
-    "[length:03:00]\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
+    "[length:03:00]\n\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
     "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) Quay &amp; lamps\n[00:02.00]Pier\n",
     "[00:08.00]I don't\n[00:09.00]I don't know\n[00:09.50]I don't know what it is\n[00:11.00]to feel\n",
     "[00:01.00]Marlo Venn feat. Ada Quill\n[00:02.00]Voice  Rin Hollow\n[00:03.00]The lamps\n",

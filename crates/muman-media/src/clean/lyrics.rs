@@ -977,13 +977,17 @@ fn credits(l: &mut Lyrics, ctx: &Context<'_>) {
 fn headers(l: &mut Lyrics, _: &Context<'_>) {
     let timed = l.timed();
     let mut seen = BTreeSet::new();
-    l.0.retain(|line| match line {
-        Line::Other(text) => match id_key(text) {
-            Some(key) => timed && !MAKERS.contains(&key.as_str()) && seen.insert(key),
-            None => true,
-        },
-        Line::Timed { .. } => true,
-    });
+    let doomed: BTreeSet<usize> = (l.0.iter().enumerate())
+        .filter(|(_, line)| {
+            let Line::Other(text) = line else {
+                return false;
+            };
+            id_key(text)
+                .is_some_and(|key| !(timed && !MAKERS.contains(&key.as_str()) && seen.insert(key)))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    drop_lines(l, &doomed);
 }
 
 // ---- Structure ----
