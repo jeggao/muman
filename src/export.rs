@@ -69,6 +69,12 @@
 //! is in, so an export made anew needs about its own size free beside it,
 //! not twice that.
 //!
+//! Each entry is stamped with its file's time, but a file encoded for the
+//! export with its song's library file's, and a redacted song list with
+//! the song list's: the time of an encode is no time of the song's, and
+//! two exports of one library under the same settings are alike byte for
+//! byte.
+//!
 //! **Where it goes.** The zip or folder is checked before any song is
 //! resolved: none is written in the home or the library, where the song
 //! list, the state, the sources and muman's songs are, and a zip takes
@@ -79,13 +85,14 @@
 //! **A folder.** `--folder` writes what the zip would hold as files, for
 //! a card or a player. It is made whole in a scratch folder inside the
 //! folder named, the files encoded for it moved in and the library's
-//! copied with their times, each flushed to the disk, then its song list
-//! and library renamed up into place. The folder named is never removed
-//! or replaced, so a link to it or a card's mount point stays; one there
-//! already is taken only when empty, so no file of another's is written
-//! over or mixed in. An export stopped partway leaves its scratch folder,
-//! beside the zip or inside the folder, holding a lock no run holds any
-//! more; the next export there removes it first ([`crate::atomic::Scratch`]).
+//! copied, each with the time a zip stamps it with and flushed to the
+//! disk, then its song list and library renamed up into place. The
+//! folder named is never removed or replaced, so a link to it or a
+//! card's mount point stays; one there already is taken only when empty,
+//! so no file of another's is written over or mixed in. An export
+//! stopped partway leaves its scratch folder, beside the zip or inside
+//! the folder, holding a lock no run holds any more; the next export
+//! there removes it first ([`crate::atomic::Scratch`]).
 //! Each file counts whole blocks of `[library] block_size`, as the
 //! library does, since a card's filesystem spends them.
 
@@ -93,6 +100,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use toml_edit::DocumentMut;
@@ -318,6 +326,8 @@ struct Song {
     sources: Option<BTreeMap<SourceKey, Located>>,
     /// Its place in the song list, when a song lists it.
     n: Option<usize>,
+    /// Its library file's time, which each file encoded of it takes.
+    time: Option<SystemTime>,
 }
 
 /// The songs encoded for the zip, by their place and rung, with their
@@ -331,6 +341,8 @@ struct Entry {
     name: String,
     /// Whether `from` was encoded for the zip, and goes once it is in.
     made: bool,
+    /// The time it is stamped with, where not its file's own.
+    time: Option<SystemTime>,
 }
 
 /// What the zip spends on an entry of `bytes` named `name`.
@@ -516,6 +528,7 @@ fn list_entry<W: Write>(list: PathBuf, redact: bool, scratch: &Path, out: &mut W
             from: list,
             name,
             made: false,
+            time: None,
         });
     }
     let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
@@ -530,6 +543,7 @@ fn list_entry<W: Write>(list: PathBuf, redact: bool, scratch: &Path, out: &mut W
         from: scratch.join(dirs::MANIFEST),
         name,
         made: true,
+        time: fs::metadata(&list).and_then(|m| m.modified()).ok(),
     })
 }
 
@@ -777,6 +791,9 @@ fn songs<W: Write>(
             anew: false,
             sources: located(store, plan).filter(|_| !changed && !as_built),
             n,
+            time: fs::metadata(dirs.library.join(path))
+                .and_then(|m| m.modified())
+                .ok(),
         };
         let mut asked = fitted;
         if let (Some(export), Some(n)) = (&export, n) {
@@ -865,6 +882,7 @@ fn held_entries(library: &Path, song: &Song) -> Vec<Entry> {
             from: library.join(p),
             name: name_in_zip(&name),
             made: false,
+            time: None,
         })
         .collect()
 }
@@ -1335,6 +1353,7 @@ fn encode<R: Runner>(
             from: library.join(p),
             name: name_in_zip(p),
             made: true,
+            time: song.time,
         })
         .collect();
     Ok((entries, rendered.problems))
@@ -1374,6 +1393,10 @@ fn write_folder<'a>(
         }
         if entry.made {
             crate::atomic::rename(&entry.from, &file).map_err(made)?;
+            if let Some(time) = entry.time {
+                let time = filetime::FileTime::from_system_time(time);
+                filetime::set_file_mtime(&file, time).map_err(made)?;
+            }
         } else {
             fs::copy(&entry.from, &file).map_err(made)?;
             if let Ok(time) = fs::metadata(&entry.from).and_then(|meta| meta.modified()) {
@@ -1469,7 +1492,7 @@ fn add_to_zip(
     let mut options = FullFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .large_file(large);
-    let modified = meta.and_then(|m| m.modified().ok());
+    let modified = entry.time.or_else(|| meta.and_then(|m| m.modified().ok()));
     if let Some(time) = modified.and_then(zip_time) {
         options = options.last_modified_time(time);
     }
@@ -1544,6 +1567,7 @@ mod tests {
                 from: PathBuf::from(format!("{name}.flac")),
                 name: format!("library/{name}.flac"),
                 made: false,
+                time: None,
             };
             (
                 Song {
@@ -1554,6 +1578,7 @@ mod tests {
                     anew: false,
                     sources: None,
                     n: None,
+                    time: None,
                 },
                 vec![entry],
             )
@@ -1677,6 +1702,7 @@ mod tests {
             from: song,
             name: "library/A/song.opus".into(),
             made: false,
+            time: None,
         };
         write_zip(&zip, std::iter::once(&entry)).unwrap();
         let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();

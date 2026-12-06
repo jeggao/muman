@@ -137,6 +137,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   SONG`, whose `[length:]` is far off the song's, listed the file and
   exited 0, though the song never takes such lyrics unpinned. It is now
   not added, said so, and `add` exits with code 5.
+- **Two exports of one library are alike byte for byte**: a song the
+  export encoded, as under `--codec`, and a song list `--redact` wrote
+  anew were stamped with the time they were made, so each export's zip
+  differed. Each takes the time of its song's library file, or of the
+  song list.
 
 ## [0.11.2] - 2026-11-27
 
