@@ -817,6 +817,28 @@ fn a_user_s_leading_comment_stays_below_the_header() {
 }
 
 #[test]
+fn a_user_s_comment_above_the_header_or_after_one_cut_short_stays_once() {
+    let mine = format!("{HEADER}# mine\nversion = 1\n");
+    let above = format!("# mine\n{HEADER}version = 1\n");
+    assert_eq!(with_header(&above), Some(mine.clone()));
+    let twice = format!("{HEADER}# mine\n{HEADER}version = 1\n");
+    assert_eq!(
+        with_header(&twice),
+        Some(mine.clone()),
+        "one header is left"
+    );
+    let cut: String = HEADER
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with(HEADER_END))
+        .collect();
+    assert_eq!(
+        with_header(&format!("{cut}# mine\nversion = 1\n")),
+        Some(mine.clone())
+    );
+    assert_eq!(with_header(&mine), None);
+}
+
+#[test]
 fn tags_set_replace_every_spelling_and_keep_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     write(

@@ -48,9 +48,10 @@
 //! whole keeps its form and one muman never saw stays LF.
 //!
 //! Every write puts the usage comment atop the file, replacing one an
-//! earlier version wrote, while the user's own comments below it stay;
-//! and it gives each song the common `tags.<name>` keys it lacks, under
-//! any spelling, added empty, so the file shows what can be set. A tag
+//! earlier version wrote, while the user's own comments stay below it,
+//! as do those written above it or in place of its last line; and it
+//! gives each song the common `tags.<name>` keys it lacks, under any
+//! spelling, added empty, so the file shows what can be set. A tag
 //! muman sets is written under the one name the song list gives it
 //! ([`tags::song_list_name`]), over its other spellings. Tags are
 //! dotted keys last in their song, not a `[song.tags]` table, so each
@@ -998,32 +999,33 @@ impl Manifest {
     }
 }
 
-/// `text` with the current header in place of its leading comments when
-/// those are no header or an earlier one; `None` when already current.
-/// Leading comments of the user's own are kept below it.
+/// `text` with the current header atop it, in place of each header its
+/// leading comments hold, this version's or an earlier one's; `None` when
+/// already so. Leading comments of the user's own, above a header or
+/// below it, are kept below it, in their order.
 fn with_header(text: &str) -> Option<String> {
-    let comments = text.lines().take_while(|l| l.starts_with('#')).count();
-    // Every version's header ends on this line; a comment below it is the
-    // user's, even with no blank line between.
-    let lead = text
-        .lines()
-        .take(comments)
-        .position(|l| l.starts_with(HEADER_END))
-        .map_or(comments, |at| at + 1);
-    let ours = text
-        .lines()
-        .next()
-        .is_some_and(|l| l.starts_with(HEADER_START));
-    let rest = if ours {
-        text.lines().skip(lead).fold(String::new(), |mut acc, l| {
-            acc.push_str(l);
-            acc.push('\n');
-            acc
-        })
-    } else {
-        text.to_string()
-    };
-    let new = format!("{HEADER}{rest}");
+    let comments: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
+    let mut kept = String::new();
+    let mut header = false;
+    for (n, line) in comments.iter().enumerate() {
+        if line.starts_with(HEADER_START) {
+            header = true;
+        } else if header && line.starts_with(HEADER_END) {
+            // Every version's header ends on this line; a comment below it
+            // is the user's, even with no blank line between.
+            header = false;
+            continue;
+        } else if header && !comments[n..].iter().any(|l| l.starts_with(HEADER_END)) {
+            // A header cut short of its last line runs while it reads as this one.
+            header = HEADER.lines().any(|h| h == *line);
+        }
+        if !header {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    let rest: String = text.split_inclusive('\n').skip(comments.len()).collect();
+    let new = format!("{HEADER}{kept}{rest}");
     (new != text).then_some(new)
 }
 
