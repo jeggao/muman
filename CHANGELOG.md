@@ -41,6 +41,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   lacks**: a FLAC with flipped bits read as lacking `41 s of its audio,
   52 s of it in holes`, where corrupt frame headers listed packets
   apart that decoded all the same.
+- **A whole MP3 with other bytes after its audio is copied whole**: an
+  MP3 with a Xing header running more than a 16th past the bytes it
+  states, as with a large APEv2 tag at its end, was judged cut off by
+  the length ffmpeg guesses for it from its bitrate, and encoded to
+  Opus. Every source's damage is measured again, by one decode.
 
 ## [0.11.2] - 2026-11-27
 
