@@ -93,6 +93,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   last run when nothing had touched it. Undoing a stopped run went
   through, but wrote the list back with LF endings and said it differed
   from the run's last record when it did not.
+- **`undo` takes back a run that wrote a file where it moved one
+  away**: as `restore` of a song whose name another song had taken, or
+  a folder's cover written again after the old one went with a song to
+  another folder. `undo` refused, saying the path was taken by the very
+  file the run wrote there, and every `undo` after stopped at that run.
 
 ## [0.11.2] - 2026-11-27
 

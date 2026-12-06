@@ -38,15 +38,16 @@
 //! the count. A file such a run moved before
 //! the state could say so is followed by the next run, by the moves the
 //! record lists, so it stays muman's. `undo` goes in the reverse of the
-//! run's order: files put back where the run wrote over them, then moves
-//! reversed, as a song retagged where it moved to needs, then the files
-//! no song kept that the run removed to free a path a move landed on, put
-//! back where the moves back left it free: kept apart from the files it
-//! wrote over, as a song moved there and retagged is kept at that path
-//! too. Then each file
-//! the run made, an output or one beside it, taken out: the sync after
-//! cannot, as the song list put back may still name its path, and a file
-//! no record names is the user's to it. A file the user
+//! run's order: files put back where the run wrote over them, and each
+//! file the run made, an output or one beside it, taken out: the sync
+//! after cannot, as the song list put back may still name its path, and
+//! a file no record names is the user's to it. Then moves reversed, as a
+//! song retagged where it moved to needs, and as a file the run wrote
+//! where a move left needs, as a song restored under the name of one that
+//! moved aside for it; then the files no song kept that the run removed
+//! to free a path a move landed on, put back where the moves back left it
+//! free: kept apart from the files it wrote over, as a song moved there
+//! and retagged is kept at that path too. A file the user
 //! had changed since muman wrote it, which only a forced run writes over,
 //! is noted so as it is kept and put back with the stamp it no longer
 //! matches, still the user's to the sync after.
@@ -1483,8 +1484,14 @@ fn refuse_another_library(record: &Record, state: &State, dirs: &Dirs) -> Result
 }
 
 /// Refuse to undo `record`'s run where it would write over a file not
-/// as the run left it, or move a song back onto a file in its way.
-fn refuse_writing_over(record: &Record, state: &State, dirs: &Dirs) -> Result<()> {
+/// as the run left it, or move a song back onto a file in its way, but
+/// one of those it `made`, which it takes out first.
+fn refuse_writing_over(
+    record: &Record,
+    state: &State,
+    dirs: &Dirs,
+    made: &[PathBuf],
+) -> Result<()> {
     // What undoing would write over must be muman's as the run left it,
     // as the state stamps it: a file a stopped run was writing it stamps
     // not, and an undo resumed put some files back already.
@@ -1522,14 +1529,15 @@ fn refuse_writing_over(record: &Record, state: &State, dirs: &Dirs) -> Result<()
             .into());
         }
         // Each move goes back, last first, to where it came from, which a
-        // move after it freed, or a file the run kept puts back; any other
-        // file there would be moved over.
+        // move after it freed, a file the run kept puts back, or one it made
+        // is taken out of; any other file there would be moved over.
         for (n, m) in record.moves.iter().enumerate() {
             let freed = record.moves[n + 1..].iter().any(|later| later.to == m.from);
             if dirs.library.join(&m.from).exists()
                 && dirs.library.join(&m.to).exists()
                 && !freed
                 && !record.kept.contains(&m.from)
+                && !made.contains(&m.from)
             {
                 return Err(crate::errors::Refused(format!(
                     "{} is taken; undoing would move {} back onto it. Move it aside first",
@@ -1575,7 +1583,9 @@ pub fn plan_hearing(
         .into());
     }
     refuse_another_library(&record, &state, dirs)?;
-    refuse_writing_over(&record, &state, dirs)?;
+    // What `undo` removes, the files beside a song, as its lyrics, too.
+    let added = made_by_run(&record, &state.outputs, &dirs.library);
+    refuse_writing_over(&record, &state, dirs, &added)?;
     all_trashed_back(dirs, (&record, &state), settling, hear)?;
     let mut lines = Vec::new();
     if record.undoing {
@@ -1657,8 +1667,6 @@ pub fn plan_hearing(
         lines.push(format!("{}: {how}", crate::relpath::show(rel)));
     }
     lines.extend(copies_said(dirs, &record));
-    // What `undo` removes, the files beside a song, as its lyrics, too.
-    let added = made_by_run(&record, &state.outputs, &dirs.library);
     if !added.is_empty() {
         let files = if added.len() == 1 { "file" } else { "files" };
         lines.push(format!("Remove {} {files} the run added:", added.len()));
@@ -1854,6 +1862,14 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
             let _ = crate::library::finish_move(&dirs.library, &m.from, &m.to);
         }
     }
+    // Before the moves back: the run wrote some where a move left.
+    let made = made_by_run(&record, &state.outputs, &dirs.library);
+    for rel in &made {
+        atomic::remove(&dirs.library.join(rel))
+            .with_context(|| format!("removing {}", crate::relpath::show(rel)))?;
+        changed.removed += 1;
+        crate::ui::info(out, &format!("Removed: {}", crate::relpath::show(rel)))?;
+    }
     for m in record.moves.iter().rev() {
         let (from, to) = (dirs.library.join(&m.from), dirs.library.join(&m.to));
         if from.exists() || !to.exists() {
@@ -1889,13 +1905,6 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         .map(|m| &m.to)
         .collect();
     crate::library::Leftovers::of(&state.outputs, moving).clear(&dirs.library);
-    let made = made_by_run(&record, &state.outputs, &dirs.library);
-    for rel in &made {
-        atomic::remove(&dirs.library.join(rel))
-            .with_context(|| format!("removing {}", crate::relpath::show(rel)))?;
-        changed.removed += 1;
-        crate::ui::info(out, &format!("Removed: {}", crate::relpath::show(rel)))?;
-    }
     let left: Vec<PathBuf> = (record.moves.iter().map(|m| m.to.clone()))
         .chain(made)
         .collect();
@@ -2122,6 +2131,12 @@ fn as_copied(file: &Path, digest: &str) -> bool {
 /// that the outputs as the run began did not record, still as muman
 /// wrote it. One the run kept is put back instead, and one changed since
 /// it was written is left, the user's once its record is put back.
+///
+/// A file at a path a move left, its file not yet moved back, is one the
+/// run wrote there after the move, as a song restored under the name of
+/// one that moved aside for it, or a folder's cover written again where
+/// the old one went with a song: no later move filled the path, and a
+/// file kept there is put back instead.
 fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path) -> Vec<PathBuf> {
     let then: BTreeSet<&Path> = (record.was.iter())
         .flat_map(|(rel, w)| w.files(rel))
@@ -2131,9 +2146,13 @@ fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path
     let moved: BTreeSet<&Path> = (record.moves.iter())
         .flat_map(|m| [m.from.as_path(), m.to.as_path()])
         .collect();
+    let left: BTreeSet<&Path> = (record.moves.iter().enumerate())
+        .filter(|(n, m)| !record.moves[n + 1..].iter().any(|later| later.to == m.from))
+        .filter(|(_, m)| library.join(&m.to).exists())
+        .map(|(_, m)| m.from.as_path())
+        .collect();
     let mine = |rel: &Path| {
-        !then.contains(rel)
-            && !moved.contains(rel)
+        (left.contains(rel) || (!then.contains(rel) && !moved.contains(rel)))
             && !record.kept.contains(rel)
             && library.join(rel).is_file()
     };
@@ -2166,7 +2185,9 @@ fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path
 /// the record from before this run would take that file for the user's.
 /// A song none of whose files the run changed, as one whose write failed,
 /// is recorded whole as `now` has it, under the sources it had, so the
-/// plan recorded is the one its files were written from.
+/// plan recorded is the one its files were written from; one `now` gives
+/// a file the run wrote where a move left, as a folder's cover written
+/// again, is not, as [`made_by_run`] took that file out.
 fn outputs_put_back(
     record: &Record,
     now: &BTreeMap<PathBuf, Written>,
@@ -2191,7 +2212,8 @@ fn outputs_put_back(
         .map(|s| (&s.path, s))
         .collect();
     for (rel, before) in &record.was {
-        let untouched = !before.files(rel).any(changed_by_run);
+        let files_now = now.get(rel).into_iter().flat_map(|w| w.files(rel));
+        let untouched = !before.files(rel).chain(files_now).any(changed_by_run);
         if let Some(w) = now.get(rel).filter(|_| untouched) {
             let written = Written {
                 sources: before.sources.clone(),
@@ -2624,6 +2646,129 @@ mod tests {
             back.outputs.keys().collect::<Vec<_>>(),
             [Path::new("A/x.opus")]
         );
+    }
+
+    /// A run that moves `A/x.opus` to `A/y.opus`, then writes another
+    /// song where it was, as `restore` does for a song of the same name.
+    fn moved_aside_and_written_where_it_was(root: &Path) -> Dirs {
+        let (d, mut state) = library(root);
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        run.moving(Path::new("A/x.opus"), Path::new("A/y.opus"));
+        run.checkpoint(&d.home).unwrap();
+        std::fs::rename(d.library.join("A/x.opus"), d.library.join("A/y.opus")).unwrap();
+        let moved = state.outputs.remove(Path::new("A/x.opus")).unwrap();
+        state.outputs.insert("A/y.opus".into(), moved);
+        std::fs::write(d.library.join("A/x.opus"), "restored").unwrap();
+        let stamp = store::stamp_text(&d.library.join("A/x.opus"));
+        let restored = Written { stamp, ..written() };
+        state.outputs.insert("A/x.opus".into(), restored);
+        state.save(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.finish(&d.home).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_written_where_a_move_left_is_taken_out_before_the_move_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = moved_aside_and_written_where_it_was(dir.path());
+        let said = plan(&d).unwrap().lines().join("\n");
+        assert!(
+            said.contains("A/x.opus: moved back from A/y.opus"),
+            "{said}"
+        );
+        assert!(said.contains("the run added:\n  A/x.opus"), "{said}");
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.library.join("A/x.opus")).unwrap(),
+            "old"
+        );
+        assert!(!d.library.join("A/y.opus").exists());
+        let back = State::load(&d.home).unwrap();
+        assert_eq!(
+            back.outputs.keys().collect::<Vec<_>>(),
+            [Path::new("A/x.opus")]
+        );
+    }
+
+    #[test]
+    fn a_file_written_where_a_move_left_and_changed_since_is_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = moved_aside_and_written_where_it_was(dir.path());
+        std::fs::write(d.library.join("A/x.opus"), "restored, retagged by hand").unwrap();
+        let e = plan(&d).unwrap_err();
+        assert!(format!("{e:#}").contains("A/x.opus is taken"), "{e:#}");
+    }
+
+    #[test]
+    fn a_folder_s_file_written_again_where_a_move_left_is_taken_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut state) = library(dir.path());
+        let sidecar = |path: &str, stamp| crate::state::Sidecar {
+            path: path.into(),
+            stamp,
+            digest: None,
+        };
+        std::fs::write(d.library.join("A/cover.jpg"), "cover").unwrap();
+        std::fs::write(d.library.join("A/z.opus"), "other").unwrap();
+        let stamp = store::stamp_text(&d.library.join("A/cover.jpg"));
+        state
+            .outputs
+            .get_mut(Path::new("A/x.opus"))
+            .unwrap()
+            .sidecars = vec![sidecar("A/cover.jpg", stamp)];
+        state.outputs.insert("A/z.opus".into(), written());
+        state.save(&d.home).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        run.moving(Path::new("A/x.opus"), Path::new("B/x.opus"));
+        run.moving(Path::new("A/cover.jpg"), Path::new("B/cover.jpg"));
+        run.checkpoint(&d.home).unwrap();
+        std::fs::create_dir_all(d.library.join("B")).unwrap();
+        for name in ["x.opus", "cover.jpg"] {
+            std::fs::rename(
+                d.library.join("A").join(name),
+                d.library.join("B").join(name),
+            )
+            .unwrap();
+        }
+        let mut moved = state.outputs.remove(Path::new("A/x.opus")).unwrap();
+        moved.sidecars[0].path = "B/cover.jpg".into();
+        state.outputs.insert("B/x.opus".into(), moved);
+        // The songs left in the folder have its cover written again.
+        std::fs::write(d.library.join("A/cover.jpg"), "cover again").unwrap();
+        let stamp = store::stamp_text(&d.library.join("A/cover.jpg"));
+        state
+            .outputs
+            .get_mut(Path::new("A/z.opus"))
+            .unwrap()
+            .sidecars = vec![sidecar("A/cover.jpg", stamp)];
+        state.save(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.finish(&d.home).unwrap();
+
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.library.join("A/cover.jpg")).unwrap(),
+            "cover"
+        );
+        assert!(!d.library.join("B").exists());
+        let back = State::load(&d.home).unwrap();
+        assert_eq!(
+            back.outputs[Path::new("A/x.opus")].sidecars,
+            [sidecar(
+                "A/cover.jpg",
+                store::stamp_text(&d.library.join("A/cover.jpg"))
+            )]
+        );
+        assert!(back.outputs[Path::new("A/z.opus")].sidecars.is_empty());
     }
 
     #[test]
