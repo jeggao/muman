@@ -25,7 +25,6 @@ clap = { workspace = true, features = ["env", "wrap_help"] }
 clap_complete.workspace = true
 ctrlc.workspace = true
 dunce.workspace = true
-filetime.workspace = true
 icu_properties.workspace = true
 regex.workspace = true
 serde_json.workspace = true
@@ -92,7 +91,6 @@ directories = "6"
 dunce = "1"
 ebur128 = "0.1.10"
 encoding_rs = "0.8"
-filetime = "0.2"
 html-escape = "0.3"
 httpdate = "1"
 icu_casemap = "2.3"
@@ -105,7 +103,7 @@ isolang = { version = "2.4", default-features = false }
 lofty = "0.25"
 # Pinned to one release: template.rs reads its unstable_machinery, which
 # may change in any release.
-minijinja = { version = "=3.0.5", features = ["serde", "unstable_machinery"] }
+minijinja = { version = "=3.1.0", features = ["serde", "unstable_machinery"] }
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 percent-encoding = "2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

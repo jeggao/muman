@@ -327,7 +327,7 @@ impl World {
         let bytes = holding(n, self.recording[n], tags).into_bytes();
         std::fs::write(&path, &bytes).unwrap();
         let earlier = SystemTime::now() - std::time::Duration::from_secs(60);
-        filetime::set_file_mtime(&path, filetime::FileTime::from_system_time(earlier)).unwrap();
+        crate::platform::set_modified(&path, earlier).unwrap();
         self.put.insert(rel.to_string(), bytes);
     }
 
@@ -689,7 +689,7 @@ impl World {
         // As old as a part a stopped run left long ago.
         let earlier = SystemTime::now() - std::time::Duration::from_secs(3600);
         for part in parts_in(&self.s) {
-            filetime::set_file_mtime(&part, filetime::FileTime::from_system_time(earlier)).unwrap();
+            crate::platform::set_modified(&part, earlier).unwrap();
         }
         if self.undoing() {
             let _ = self.attempt(&["undo", "-y"]);

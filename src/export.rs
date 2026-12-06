@@ -1376,9 +1376,8 @@ fn write_folder<'a>(
             crate::atomic::rename(&entry.from, &file).map_err(made)?;
         } else {
             fs::copy(&entry.from, &file).map_err(made)?;
-            if let Ok(meta) = fs::metadata(&entry.from) {
-                let time = filetime::FileTime::from_last_modification_time(&meta);
-                filetime::set_file_mtime(&file, time).map_err(made)?;
+            if let Ok(time) = fs::metadata(&entry.from).and_then(|meta| meta.modified()) {
+                crate::platform::set_modified(&file, time).map_err(made)?;
             }
         }
         // Opened to write: Windows flushes no file opened only to read.
@@ -1671,7 +1670,8 @@ mod tests {
         let song = dir.path().join("song.opus");
         fs::write(&song, b"opus").unwrap();
         let secs = 1_717_243_506;
-        filetime::set_file_mtime(&song, filetime::FileTime::from_unix_time(secs, 0)).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        crate::platform::set_modified(&song, time).unwrap();
         let zip = dir.path().join("out.zip");
         let entry = Entry {
             from: song,

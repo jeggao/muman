@@ -175,7 +175,7 @@ pub(super) fn relocate<W: Write>(
 /// song three levels down changes neither the root nor its children.
 /// Best effort: a filesystem that refuses it costs only a rescan.
 pub(super) fn touch<W: Write>(dir: &Path, out: &mut W) -> Result<()> {
-    if let Err(e) = filetime::set_file_mtime(dir, filetime::FileTime::now()) {
+    if let Err(e) = crate::platform::set_modified(dir, std::time::SystemTime::now()) {
         crate::ui::warning(
             out,
             &format!("Could not update the time of {}: {e}", dir.display()),

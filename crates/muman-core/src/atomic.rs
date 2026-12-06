@@ -602,8 +602,7 @@ mod tests {
                 std::fs::write(path.join(file), "measured").unwrap();
             }
             if old {
-                filetime::set_file_mtime(&path, filetime::FileTime::from_system_time(earlier))
-                    .unwrap();
+                crate::platform::set_modified(&path, earlier).unwrap();
             }
             path
         };
@@ -612,8 +611,7 @@ mod tests {
         let fresh = folder("new", &[], false);
         let mine = folder("notes", &["facts-1"], true);
         let held = Scratch::within(dir.path()).unwrap();
-        filetime::set_file_mtime(held.path(), filetime::FileTime::from_system_time(earlier))
-            .unwrap();
+        crate::platform::set_modified(held.path(), earlier).unwrap();
         let other = Scratch::within(dir.path()).unwrap();
         assert!(!left.exists(), "its lock free, at once");
         assert!(!unlocked.exists(), "empty and settled");
@@ -633,8 +631,7 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, "half").unwrap();
             if old {
-                filetime::set_file_mtime(&path, filetime::FileTime::from_system_time(earlier))
-                    .unwrap();
+                crate::platform::set_modified(&path, earlier).unwrap();
             }
             path
         };

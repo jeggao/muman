@@ -25,7 +25,6 @@ muman-net.workspace = true
 anstream.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
-filetime.workspace = true
 lofty.workspace = true
 rusqlite.workspace = true
 same-file.workspace = true

@@ -51,8 +51,5 @@ which.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
-[dev-dependencies]
-filetime.workspace = true
-
 [lints]
 workspace = true

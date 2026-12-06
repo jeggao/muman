@@ -1361,9 +1361,9 @@ fn a_move_stopped_anywhere_in_a_library_folder_moved_is_finished() {
 /// Give every file in the library a new time, as a copy made without
 /// its times, or a backup put back, does.
 fn copied_without_times(h: &Home) {
-    let then = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     for file in files(&h.dirs.library) {
-        filetime::set_file_mtime(file, then).unwrap();
+        crate::platform::set_modified(&file, then).unwrap();
     }
 }
 
@@ -2789,7 +2789,8 @@ fn a_source_whose_file_times_change_writes_nothing_again() {
     assert!(h.run(&fake, Options::default()).0);
     let song = h.lib("Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.opus");
     let written = std::fs::metadata(&song).unwrap().modified().unwrap();
-    filetime::set_file_mtime(&source, filetime::FileTime::from_unix_time(1_000_000, 0)).unwrap();
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    crate::platform::set_modified(&source, then).unwrap();
     let (ok, text) = h.run(&fake, Options::default());
     assert!(ok, "{text}");
     assert!(!text.contains("Measuring"), "the same bytes: {text}");
