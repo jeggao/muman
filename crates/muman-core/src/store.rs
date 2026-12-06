@@ -129,12 +129,14 @@ fn kept_in_name(c: char) -> bool {
 
 /// A key's ID as its file's name spells it: each `/` written `⧸`, as
 /// yt-dlp writes one in a name, and each character [`kept_in_name`]
-/// refuses written `%` and its UTF-8 bytes in hex, so a name holds
-/// nothing Windows, FAT or a phone refuses and reads back as the one ID.
-/// A torrent's file is named by lookalikes instead ([`crate::torrent::stored`]),
-/// as its metainfo says what each is; this name is all a fetched file's
-/// key is read from. An ID of letters, digits and `-_.()+,=@!'&~` alone,
-/// as every ID was before others were taken, is named by itself.
+/// refuses written `%` and its UTF-8 bytes in hex, as is a `.` the name
+/// would begin with, which would hide it from every scan: so a name
+/// holds nothing Windows, FAT or a phone refuses and reads back as the
+/// one ID. A torrent's file is named by lookalikes instead
+/// ([`crate::torrent::stored`]), as its metainfo says what each is; this
+/// name is all a fetched file's key is read from. An ID of letters,
+/// digits and `-_.()+,=@!'&~` alone, as every ID was before others were
+/// taken, is named by itself, but for that `.`.
 fn stored_id(id: &str) -> String {
     let mut out = String::with_capacity(id.len());
     for (n, part) in id.split('/').enumerate() {
@@ -142,7 +144,7 @@ fn stored_id(id: &str) -> String {
             out.push('⧸');
         }
         for c in part.chars() {
-            if kept_in_name(c) {
+            if kept_in_name(c) && !(c == '.' && out.is_empty()) {
                 out.push(c);
             } else {
                 for b in c.encode_utf8(&mut [0; 4]).bytes() {
@@ -1682,6 +1684,18 @@ mod tests {
         assert_eq!(link(&root, &key, &old).unwrap(), Some(to.clone()), "once");
         unplace(&root, &old).unwrap();
         assert!(!old.exists() && to.is_file());
+    }
+
+    #[test]
+    fn a_file_fetched_under_an_id_beginning_with_a_dot_is_not_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sources/yt-dlp");
+        let key = SourceKey::parse("files.example:.lantern").unwrap();
+        let staged = touch(dir.path(), "sources/yt-dlp/.incoming/Generic/.lantern.mp3");
+        let placed = place(&root, &key, &staged).unwrap();
+        assert_eq!(placed, root.join("files.example").join("%2Elantern.mp3"));
+        let store = Store::scan(&dirs(dir.path())).unwrap();
+        assert_eq!(store.locate(&key).unwrap().path, placed);
     }
 
     #[test]

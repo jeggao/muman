@@ -199,6 +199,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A v2 torrent naming a file with an empty path is refused**, as a v1
   torrent is: it was read as a file at the empty path, whose key did
   not read back.
+- **A file fetched under an ID that begins with a `.` is found in the
+  store**: its file's name began with that `.`, which hid it, so no
+  scan saw the file it was fetched to.
 
 ## [0.11.2] - 2026-11-27
 
