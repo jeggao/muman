@@ -296,10 +296,17 @@ impl Lyrics {
         self.0.iter().any(|l| matches!(l, Line::Timed { .. }))
     }
 
+    /// Each line's words edited, but never to open with a bracket shaped
+    /// as a time: written after the line's times, or alone, it would read
+    /// as a time, or as damaged and be left out, so such a line stays as
+    /// it was. `[00:01.00](Spoken) [00:99.00]Lantern` keeps its cue.
     fn edit_texts(&mut self, mut edit: impl FnMut(&str) -> String) {
         for line in &mut self.0 {
             if let Some(text) = line.text_mut() {
-                *text = edit(text);
+                let edited = edit(text);
+                if !lyrics::time_shaped(&edited) {
+                    *text = edited;
+                }
             }
         }
     }

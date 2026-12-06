@@ -1564,7 +1564,7 @@ pub(crate) fn opened(line: &str) -> Opened<'_> {
 /// Whether `s` opens with a bracket holding only what a time is written
 /// with, digits and `: . , + - e E`, a digit and a colon among them; an
 /// ID tag's name, as `length` or `offset`, holds other letters.
-fn time_shaped(s: &str) -> bool {
+pub(crate) fn time_shaped(s: &str) -> bool {
     let inner = s
         .trim_start()
         .strip_prefix('[')

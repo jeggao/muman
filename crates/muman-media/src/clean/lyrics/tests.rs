@@ -98,6 +98,22 @@ fn cues_go_timed_or_not() {
 }
 
 #[test]
+fn no_rule_makes_a_line_open_with_a_time() {
+    for text in [
+        "[00:01.00](Spoken) [00:99.00]Lantern\n[00:02.00]Quay\n",
+        "[00:01.00][Chorus] [00:05.00]Lantern\n[00:09.00]Quay\n",
+        "[00:01.00]<i>[00:05.00]Lantern</i>\n[00:09.00]Quay\n",
+        "[00:01.00]&#91;00:99.00]Lantern\n[00:09.00]Quay\n",
+        "[00:01.00]\u{200b}[00:99.00]Lantern\n[00:09.00]Quay\n",
+        "(Spoken) [00:99.00]Lantern\nQuay\n",
+    ] {
+        let out = run(text);
+        assert_eq!(out, text, "{text:?}");
+        assert_eq!(clean(&out, &song(), &[]).damaged, 0, "{text:?}");
+    }
+}
+
+#[test]
 fn credits_at_either_end_go_in_every_shape() {
     let lrc = "[00:01.00]Lyricist / Songwriter / Producer: Marlo Venn\n\
                [00:02.00]Composed and Written by: Ada Quill\n\
@@ -311,7 +327,7 @@ fn every_rule_reading_the_song_is_named() {
 const SAMPLES: [&str; 9] = [
     "\n[00:01.00] <b>Paper comets</b>\\h \n[00:00.50]\"Paper Comets\"\n[00:00.60]Art: @someone\n",
     "[length:03:00]\n\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
-    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) &lt;i&gt;Quay&lt;/i&gt; &amp; lamps\n[00:02.00]Pier\n",
+    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) &lt;i&gt;Quay&lt;/i&gt; &amp; lamps\n[00:02.00]Pier\n[00:04.00](Spoken) [00:99.00]Pier\n",
     "[00:08.00]I don't\n[00:09.00]I don't know\n[00:09.50]I don't know what it is\n[00:11.00]to feel\n",
     "[00:01.00]Marlo Venn feat. Ada Quill\n[00:02.00]Voice  Rin Hollow\n[00:03.00]The lamps\n",
     "[00:01.00]灯台の夢\u{3000}雨\u{200b}\n[00:02.00]*GuitarSolo*\n[00:03.00]詞：ほしのきり\n",
@@ -326,7 +342,7 @@ const SAMPLES: [&str; 9] = [
 /// is written again, then record the new digest here.
 const WRITTEN: (u32, &str) = (
     6,
-    "66998b2ad0c0ccdb486a034b0940c9be6ad4c8da7f49aa3351da8e8af49d47f2",
+    "321749b716f4091c0d8328a3a69f3d041e000b68c5d81998fd413302eaa9be8f",
 );
 
 #[test]

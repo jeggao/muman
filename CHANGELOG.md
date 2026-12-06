@@ -273,6 +273,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A tag of deeply nested brackets is cleaned in one pass**: each level
   of brackets, as in `((( )))`, took every rule another pass over the
   whole value, so cleaning took time quadratic in its length.
+- **A lyrics line whose cue is followed by a time keeps its words**: a
+  cue, markup or an unseen character dropped from the front of a line,
+  as `(Spoken)` in `[00:01.00](Spoken) [00:99.00]Lantern`, left its
+  words opening with that time, so the line was left out, and nothing
+  counted it, or sung at that time too.
 
 ## [0.11.2] - 2026-11-27
 
