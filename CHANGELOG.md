@@ -202,6 +202,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A file fetched under an ID that begins with a `.` is found in the
   store**: its file's name began with that `.`, which hid it, so no
   scan saw the file it was fetched to.
+- **The trust prompt hides secrets**: it showed the logins, passwords,
+  headers and tokens in `[ytdlp] args`, `[torrent] args`,
+  `extractor_args`, a hook or an address in clear, with `--trust` too,
+  so a CI log kept them. It hides each as `export --redact` does.
 
 ## [0.11.2] - 2026-11-27
 

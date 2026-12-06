@@ -224,13 +224,13 @@ every machine. That means a song list you are given, or one in a zip
 addresses too, which a sync fetches from. Read a song list as you would
 a script before you run muman on it.
 
-muman runs none of these until you trust them. It keeps what you
-trusted in its state, by each setting's value, not its spelling or
-comments. When a command could run a program, a hook or a request, and
-the song list holds such a setting you have not trusted as it is now,
-muman lists every one, marks the new and the changed, and asks once. A
-no runs nothing. Without a terminal muman stops with exit code 5,
-unless `--trust` or `MUMAN_TRUST` is given; `-y` trusts nothing.
+muman runs none of these until you trust them. It keeps what you trusted
+in its state, by each setting's value, not its spelling or comments.
+When a command could run any of them, and the song list holds one you
+have not trusted as it is now, muman lists every one, its secrets hidden
+as `export --redact` hides them, marks the new and the changed, and asks
+once. A no runs nothing. Without a terminal muman stops with exit code
+5, unless `--trust` or `MUMAN_TRUST` is given; `-y` trusts nothing.
 
 A setting at its default needs no trust, so a new home's song list
 never asks. Nor does a setting taken out, which is asked about again

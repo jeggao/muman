@@ -37,7 +37,11 @@
 //! command is refused, exit 5, unless `--trust` trusts the list as it is.
 //! `-y` answers what a command asks about songs, never this. Names and
 //! values are shown escaped, so neither a control character nor a
-//! bidirectional mark can hide part of one.
+//! bidirectional mark can hide part of one. A secret among them, a login,
+//! password, header, token or an address's credentials, is shown hidden
+//! as `export --redact` hides it ([`crate::redact`]), and a key by its
+//! length alone, so the listing can stand in a log; each is still
+//! recorded by its value, so a changed password is asked about.
 //!
 //! Every command that may run a tool, a hook or a request asks first, as
 //! its traits in [`crate::run_with`] say. `undo` asks about the list it puts back, before putting
@@ -60,6 +64,8 @@ use toml_edit::DocumentMut;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
+use crate::redact::{self, Takes};
+use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP};
 use crate::state::State;
 use crate::ui::Prompter;
 
@@ -69,16 +75,17 @@ use crate::ui::Prompter;
 pub struct Held {
     /// As `[ytdlp] args`.
     pub name: String,
-    /// Its value as said to the user, a key masked.
+    /// Its value as said to the user, its secrets hidden.
     pub shown: String,
     digest: String,
 }
 
 impl Held {
-    fn new(name: String, value: String) -> Self {
+    /// `value` as `name`, said to the user as `shown`.
+    fn new(name: String, value: &str, shown: String) -> Self {
         Self {
-            digest: digest(&name, &value),
-            shown: value,
+            digest: digest(&name, value),
+            shown,
             name,
         }
     }
@@ -132,12 +139,13 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         .enumerate()
         .filter(|(_, h)| h.refused.is_none())
     {
-        let value = format!(
-            "on = {}, run = {}",
-            canonical(&json!("changed")),
-            canonical(&json!(hook.run))
-        );
-        held.push(Held::new(format!("[[hook]] {}", n + 1), value));
+        let on = canonical(&json!("changed"));
+        let run = |run: &[String]| format!("on = {on}, run = {}", canonical(&json!(run)));
+        held.push(Held::new(
+            format!("[[hook]] {}", n + 1),
+            &run(&hook.run),
+            run(&redact::words(&hook.run, &[])),
+        ));
     }
     let (tools, default) = (&settings.tools, &defaults.tools);
     for (name, program, default) in [
@@ -157,7 +165,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                 &format!("tools.{name}.command"),
                 format!("[{table}] command"),
             ),
-            &json!(program.command),
+            args(&program.command, &[]),
             &json!(default.command),
         );
     }
@@ -165,7 +173,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
     unless_default(
         &mut held,
         ("ytdlp.args", "[ytdlp] args".into()),
-        &json!(ytdlp.args),
+        args(&ytdlp.args, YTDLP),
         &json!(defaults.ytdlp.args),
     );
     for (extractor, args) in &ytdlp.extractor_args {
@@ -175,14 +183,14 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                 &format!("ytdlp.extractor_args.{extractor}"),
                 format!("[ytdlp] extractor_args.{}", canonical(&json!(extractor))),
             ),
-            &json!(args),
+            (json!(args), json!(redact::extractor(args))),
             &json!(defaults.ytdlp.extractor_args.get(extractor)),
         );
     }
     unless_default(
         &mut held,
         ("torrent.args", "[torrent] args".into()),
-        &json!(settings.torrent.args),
+        args(&settings.torrent.args, ARIA2C),
         &json!(defaults.torrent.args),
     );
     for p in Provider::ALL {
@@ -190,7 +198,8 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         if let Some(url) = set.url.as_ref().filter(|_| set.url != p.defaults().url) {
             held.push(Held::new(
                 format!("[providers.{p}] url"),
-                canonical(&json!(url)),
+                &canonical(&json!(url)),
+                canonical(&json!(redact::text(url))),
             ));
         }
         if let Some(key) = set.key.as_ref().filter(|_| set.key != p.defaults().key) {
@@ -208,22 +217,24 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                     "[sites.\"{domain}\"] fetch, prefix {}",
                     canonical(&json!(prefix))
                 ),
-                canonical(&json!(fetch)),
+                &canonical(&json!(fetch)),
+                canonical(&json!(redact::text(fetch))),
             ));
         }
     }
     Ok(held)
 }
 
-/// Push `value` as `name` unless it is `default`, or the default an
-/// earlier edition gave `key`, the setting as `migrate` names it.
+/// Push `value` as `name`, shown as `shown`, unless it is `default`, or
+/// the default an earlier edition gave `key`, the setting as `migrate`
+/// names it.
 fn unless_default(
     held: &mut Vec<Held>,
     (key, name): (&str, String),
-    value: &Value,
+    (value, shown): (Value, Value),
     default: &Value,
 ) {
-    let text = canonical(value);
+    let text = canonical(&value);
     let was = HISTORY
         .iter()
         .flat_map(|edition| edition.steps)
@@ -235,8 +246,14 @@ fn unless_default(
         .chain(was)
         .any(|d| canonical(&d) == text)
     {
-        held.push(Held::new(name, text));
+        held.push(Held::new(name, &text, canonical(&shown)));
     }
+}
+
+/// `words`, a program's arguments, as held and as shown, each value of
+/// `known`'s options hidden.
+fn args(words: &[String], known: &[(&str, Takes)]) -> (Value, Value) {
+    (json!(words), json!(redact::words(words, known)))
 }
 
 /// `text`, a TOML value, as JSON.
@@ -387,10 +404,42 @@ run = ["mpc", "update"]
         assert_ne!(held_of(one).unwrap(), held_of(three).unwrap());
         let mut held = Vec::new();
         let format = |v: &str| ("ytdlp.format", v.to_string());
-        unless_default(&mut held, format("old"), &json!("bv*+ba/b"), &json!("ba/b"));
+        let value = |v: &str| (json!(v), json!(v));
+        unless_default(&mut held, format("old"), value("bv*+ba/b"), &json!("ba/b"));
         assert_eq!(held, [], "an earlier edition's default is a default");
-        unless_default(&mut held, format("mine"), &json!("ba"), &json!("ba/b"));
+        unless_default(&mut held, format("mine"), value("ba"), &json!("ba/b"));
         assert_eq!(held.len(), 1);
+    }
+
+    #[test]
+    fn secrets_are_shown_hidden_and_held_by_their_value() {
+        let text = r#"version = 1
+[ytdlp]
+args = ["--username", "marlo", "--password=pw0001", "--add-header", "Cookie:s=1", "-x"]
+extractor_args = { youtube = "po_token=tok0001;player_client=web" }
+[torrent]
+args = ["--rpc-secret", "rs0001", "--bt-tracker=https://tracker.example/pk0001/announce"]
+[providers.lrclib]
+url = "https://lyrics.example/api?token=tk0001"
+[[hook]]
+on = "changed"
+run = ["curl", "https://marlo:hk0001@hooks.example/"]
+"#;
+        let held = held_of(text).unwrap();
+        let shown: Vec<&str> = held.iter().map(|h| h.shown.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                r#"on = "changed", run = ["curl", "https://<redacted>@hooks.example/"]"#,
+                r#"["--username", "<redacted>", "--password=<redacted>", "--add-header", "Cookie:<redacted>", "-x"]"#,
+                r#""po_token=<redacted>;player_client=web""#,
+                r#"["--rpc-secret", "<redacted>", "--bt-tracker=https://tracker.example/<redacted>"]"#,
+                r#""https://lyrics.example/api?token=<redacted>""#,
+            ]
+        );
+        let other = held_of(&text.replace("pw0001", "pw0002")).unwrap();
+        assert_eq!(other[1].shown, held[1].shown);
+        assert_ne!(other, held, "a changed password is a changed setting");
     }
 
     #[test]
