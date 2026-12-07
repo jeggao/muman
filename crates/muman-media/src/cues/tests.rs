@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use super::*;
 
 const SONG: &str = "[00:01.00]Paper comets\n[00:03.50]Lantern weather\n";

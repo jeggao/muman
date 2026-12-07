@@ -65,6 +65,9 @@
 //! opening a word is `“`, any other `”`. A `-` between letters
 //! or digits, though not between two digits, is `‐`. The rule runs last,
 //! so the rules reading quotes read them as the source wrote them.
+//!
+//! `brackets`, which writes `((x))` once as `(x)`, and the tidying after
+//! every rule read nested brackets in one pass, however deep.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -836,9 +839,6 @@ fn spacing(v: &str, _: &At<'_>) -> Option<Vec<String>> {
     changed(v, tidy(&s))
 }
 
-/// A bracket inside no other that holds only a bracket of its kind, as
-/// `((x))`, written once, `(x)`, however deep, each level read in one
-/// pass; and no empty bracket.
 fn brackets(v: &str, _: &At<'_>) -> Option<Vec<String>> {
     let pairs = pairs(v);
     let ends: BTreeMap<usize, usize> = pairs.iter().map(|(p, _)| (p.start, p.end)).collect();

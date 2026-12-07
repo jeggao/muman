@@ -25,6 +25,12 @@
 //! them, a library kept lyrics as the muman that wrote them cleaned
 //! them, however its rules changed after.
 //!
+//! No rule leaves a line's words opening with a bracket shaped as a
+//! time: written after the line's times, or alone, it would read as a
+//! time, or as damaged and be left out, so such a line stays as it was,
+//! as `[00:01.00](Spoken) [00:99.00]Lantern` keeps its cue. Markup is
+//! taken out after the HTML entities are read, so `&lt;i&gt;` goes too.
+//!
 //! What a line is, sung, a cue or a credit, is read by
 //! [`crate::lyrics`], which matching reads too. Here a line may also be
 //! a *heading*, the song's title or its artist restated before the
@@ -296,10 +302,6 @@ impl Lyrics {
         self.0.iter().any(|l| matches!(l, Line::Timed { .. }))
     }
 
-    /// Each line's words edited, but never to open with a bracket shaped
-    /// as a time: written after the line's times, or alone, it would read
-    /// as a time, or as damaged and be left out, so such a line stays as
-    /// it was. `[00:01.00](Spoken) [00:99.00]Lantern` keeps its cue.
     fn edit_texts(&mut self, mut edit: impl FnMut(&str) -> String) {
         for line in &mut self.0 {
             if let Some(text) = line.text_mut() {
@@ -367,8 +369,6 @@ fn unmarked(line: &str) -> String {
     out
 }
 
-/// Each line without markup ([`unmarked`]), its HTML entities read
-/// first, so markup written as entities, as `&lt;i&gt;`, goes too.
 fn markup(l: &mut Lyrics, _: &Context<'_>) {
     l.edit_texts(|text| {
         unmarked(&html_escape::decode_html_entities(text))
