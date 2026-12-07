@@ -14,10 +14,12 @@
 //!
 //! The options are the ones a trace hides, read from one table
 //! ([`crate::runner::YTDLP_SECRET`], [`crate::runner::ARIA2C_SECRET`]),
-//! so the two never disagree. An option's value is replaced given apart
-//! (`--password x`), joined by `=` (`--password=x`), or, for a short
-//! option, joined on (`-px`). A header keeps its field's name, so
-//! `--add-header Cookie:x` says which header was sent. An address an
+//! so the two never disagree; the trust prompt ([`crate::trust`]) hides
+//! a setting's secrets through [`words`], [`text`] and [`extractor`].
+//! An option's value is replaced given apart (`--password x`), joined by
+//! `=` (`--password=x`), or, for a short option, joined on (`-px`). A
+//! header keeps its field's name, so `--add-header Cookie:x` says which
+//! header was sent. An address an
 //! option takes, as a proxy or a tracker, keeps its scheme and host
 //! alone, with or without a scheme, as `user:pass@proxy:3128`: a
 //! tracker's passkey may be in its path. A path is no secret: `--cookies`
@@ -85,6 +87,34 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         n += strings(item, &mut address);
     }
     Ok((doc.to_string(), n))
+}
+
+/// `words`, a program's arguments, with each value of `known`'s options,
+/// and each address's credentials, replaced.
+#[must_use]
+pub fn words(words: &[String], known: &[(&str, Takes)]) -> Vec<String> {
+    let mut words = words.to_vec();
+    redact_words(&mut words, known);
+    words
+}
+
+/// `text`, an address or a word, with its credentials and secret query
+/// values replaced.
+#[must_use]
+pub fn text(text: &str) -> String {
+    let mut text = text.to_string();
+    address(&mut text);
+    text
+}
+
+/// `text`, yt-dlp's extractor arguments, with each secret one's value
+/// and each address's credentials replaced.
+#[must_use]
+pub fn extractor(text: &str) -> String {
+    let mut text = text.to_string();
+    extractor_args(&mut text);
+    address(&mut text);
+    text
 }
 
 fn table<'a>(doc: &'a mut DocumentMut, name: &str) -> Option<&'a mut dyn TableLike> {

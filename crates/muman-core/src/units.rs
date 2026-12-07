@@ -380,7 +380,9 @@ impl TryFrom<Written> for Frequency {
             Written::Whole(n) => u32::try_from(n)
                 .map(Self)
                 .map_err(|_| format!("{n} Hz is not a frequency")),
-            Written::Real(n) => whole(n).map(Self).ok_or_else(|| format!("{n} Hz")),
+            Written::Real(n) => whole(n)
+                .map(Self)
+                .ok_or_else(|| format!("{n} Hz is not a frequency")),
             Written::Text(t) => t.parse(),
         }
     }
@@ -467,11 +469,29 @@ pub fn ppm_of_ratio(fraction: f64) -> f64 {
 }
 
 /// Readers for `#[serde(deserialize_with)]`: a setting whose value takes
-/// a unit, kept as a number in the unit its field names.
+/// a unit, kept as a number in the unit its field names, and a table of
+/// text.
 pub mod serde_as {
+    use std::collections::BTreeMap;
+
     use serde::{Deserialize, Deserializer};
 
     use super::{Bitrate, Frequency, Level, Loudness, Share, Time};
+
+    /// The one key of the table the `toml` crate hands serde for a date.
+    const TOML_DATE: &str = "$__toml_private_datetime";
+
+    /// A table of text by name. A date is refused: TOML hands it to serde
+    /// as a table of one key, which a map alone would take as its entry.
+    pub fn table<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+        let table = BTreeMap::<String, String>::deserialize(d)?;
+        match table.get(TOML_DATE) {
+            Some(date) => Err(serde::de::Error::custom(format!(
+                "date `{date}`, expected a map"
+            ))),
+            None => Ok(table),
+        }
+    }
 
     pub fn kbps<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
         Bitrate::deserialize(d).map(|b| b.0)
@@ -758,6 +778,14 @@ mod tests {
             "9999999999999 kHz".parse::<Frequency>().unwrap_err(),
         ] {
             assert!(e.contains("out of range"), "{e}");
+        }
+        for e in [
+            Written::Whole(1 << 40),
+            Written::Real(1e12),
+            Written::Real(-3.0),
+        ] {
+            let e = Frequency::try_from(e).unwrap_err();
+            assert!(e.ends_with("Hz is not a frequency"), "{e}");
         }
         assert!(
             "soon"

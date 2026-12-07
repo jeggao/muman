@@ -10,9 +10,11 @@
 //! words typed apart find; all of it may still name a file whole, as
 //! `"02 tide.flac"`. Quotes around a term, or around a field's text, read
 //! alike whether a shell took them, as the song list's queries are split,
-//! or they reached muman in one argument. `field:text` a field containing
-//! the text, spaces and all, `field:=text` one equal to it, `field::regex`
-//! one matching it; `^` before any term negates it. A field, or a tag
+//! or they reached muman in one argument, so a word or a field's text
+//! that opens a double quote it never closes is refused, as a shell
+//! would; a single quote may start a word, as `'til`. `field:text` a
+//! field containing the text, spaces and all, `field:=text` one equal to
+//! it, `field::regex` one matching it; `^` before any term negates it. A field, or a tag
 //! `has:` asks for, that is no tag muman knows and that no song has is
 //! refused, so a misspelled one neither matches nothing nor, negated,
 //! every song.
@@ -36,7 +38,10 @@
 //! and a site or scheme some key in the song list uses, or one
 //! [`crate::sites::Sites`] names, so `youtube.com:<id>` names a key
 //! where `composer:quill` names a field; `youtube:<id>`, as keys were
-//! once named, names the same. A song that does not resolve
+//! once named, names the same. `list` writes a key's backslashes, tabs
+//! and line breaks as `\\`, `\t`, `\n` and `\r`, which a key term reads
+//! back, so each key it writes names its song; a backslash before any
+//! other character stays as it is. A song that does not resolve
 //! yet, its sources not measured, offers its own `tags` and the tags of
 //! its first measured source, so a query still finds it. A song whose
 //! file a sync leaves as it is, as built or as the user's, is read as
@@ -59,8 +64,8 @@ use crate::resolve::Resolved;
 use crate::source::SourceKey;
 use crate::state::State;
 use crate::tags::{self, Field};
+use crate::terms::{self, DERIVED, Term, Test, fold, is_field};
 pub use crate::terms::{Closed, Have, Query, parse_text};
-use crate::terms::{DERIVED, Term, Test, fold, is_field};
 
 /// What a query reads of one song.
 // Each is a fact of its own a query reads.
@@ -524,13 +529,15 @@ pub fn format(template: &str, view: &View) -> String {
             continue;
         };
         let field = &after[..close];
-        let values = if field == "key" {
-            vec![view.first("key")]
+        // One song a line, whatever its values hold; a key as a query reads it back.
+        let flat = if field == "key" {
+            vec![terms::key_escaped(&view.first("key"))]
         } else {
             view.values(field)
+                .iter()
+                .map(|v| tags::escaped(v))
+                .collect()
         };
-        // One song a line, whatever its values hold, a file's name too.
-        let flat: Vec<String> = values.iter().map(|v| tags::escaped(v)).collect();
         out.push_str(&flat.join("; "));
         rest = &after[close + 1..];
     }
@@ -705,12 +712,21 @@ mod tests {
             "musicbrainz:00000000-0000-0000-0000-000000000001",
             "coverart:00000000-0000-0000-0000-000000000002",
             "youtube.com:vid00000001",
+            "manual:in/one\ttab.wav",
+            "manual:in/back\\tslash.wav",
+            "manual:in/two\r\nlines\\.wav",
         ] {
-            let q = Query::parse(&[key.to_string()], &schemes).unwrap_or_else(|e| panic!("{e:#}"));
-            assert!(q.names_keys(), "{key}");
             let v = view("Tide", "Ada Quill", key);
-            assert!(q.matches(&v), "{key}");
+            let listed = format("{key}", &v);
+            assert!(!listed.contains(['\t', '\r', '\n']), "{listed}");
+            let q = Query::parse(std::slice::from_ref(&listed), &schemes)
+                .unwrap_or_else(|e| panic!("{e:#}"));
+            assert!(q.names_keys(), "{listed}");
+            assert!(q.matches(&v), "{listed}");
         }
+        let tab = view("Tide", "Ada Quill", "manual:in/back\tslash.wav");
+        let q = Query::parse(&["manual:in/back\\\\tslash.wav".into()], &schemes).unwrap();
+        assert!(!q.matches(&tab), "an escaped backslash is no tab");
     }
 
     #[test]
@@ -816,6 +832,23 @@ mod tests {
         assert!(parse("title::(").is_err());
         assert!(parse(":x").is_err());
         assert!(parse("^").is_err());
+        for open in [
+            "\"",
+            "\"paper",
+            "^\"paper",
+            "title:\"paper",
+            "title:=\"paper",
+        ] {
+            assert!(
+                parse(open).is_err(),
+                "{open} opens a quote it does not close"
+            );
+        }
+        let manual = ["manual".to_string()].into();
+        Query::parse(&["manual:\"quote.flac".into()], &manual).unwrap();
+        for fine in ["'til", "'", "o\"clock", "title:\"paper\"", "title::\"x"] {
+            parse(fine).unwrap_or_else(|e| panic!("{fine}: {e:#}"));
+        }
     }
 
     #[test]

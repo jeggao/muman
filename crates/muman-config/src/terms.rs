@@ -67,6 +67,14 @@ fn unquoted(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+/// Whether `text` opens a double quote it never closes: a slip, as a
+/// shell would refuse, that would find only the songs holding a quote. A
+/// single quote may start a word, as `'til`.
+fn unclosed(text: &str) -> bool {
+    text.strip_prefix('"')
+        .is_some_and(|rest| !rest.contains('"'))
+}
+
 impl Query {
     /// Parse the terms of a query. `extractors` are the key schemes in
     /// use, so `youtube.com:<id>` names a key where `composer:quill` names
@@ -130,14 +138,16 @@ impl Query {
                 bail!("`{raw}` is an empty term");
             }
             let test = match body.split_once(':') {
+                None if unclosed(body) => bail!("`{raw}` opens a quote it does not close"),
                 None => Test::Word(fold(body)),
                 Some(("", _)) => bail!("`{raw}` names no field"),
                 Some((scheme, rest))
                     if extractors.contains(&scheme.to_ascii_lowercase()) && !is_field(scheme) =>
                 {
                     Test::Key(SourceKey::parse(&format!(
-                        "{}:{rest}",
-                        scheme.to_ascii_lowercase()
+                        "{}:{}",
+                        scheme.to_ascii_lowercase(),
+                        key_unescaped(rest)
                     ))?)
                 }
                 Some((field, rest)) if closed_field(field) && !rest.starts_with(':') => {
@@ -157,6 +167,8 @@ impl Query {
                             .build()
                             .with_context(|| format!("`{raw}`"))?;
                         Test::Matches(field, re)
+                    } else if unclosed(rest.strip_prefix('=').unwrap_or(rest)) {
+                        bail!("`{raw}` opens a quote it does not close");
                     } else {
                         let (exact, text) = match rest.strip_prefix('=') {
                             Some(text) => (true, fold(unquoted(text))),
@@ -276,6 +288,45 @@ impl std::fmt::Display for Closed {
             Self::Has(tag) => write!(f, "has:{}", tags::song_list_name(tag)),
         }
     }
+}
+
+/// `key` on one line, as `list` writes it: each backslash, tab and line
+/// break escaped, as `\\`, `\t`, `\n` and `\r`, so a query reads the key
+/// back whole.
+#[must_use]
+pub fn key_escaped(key: &str) -> String {
+    key.chars().fold(String::new(), |mut out, c| {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+        out
+    })
+}
+
+/// `text`, a key as [`key_escaped`] writes it, read back; a backslash
+/// before any other character stays, as one typed in a file's name.
+fn key_unescaped(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = match chars.peek() {
+            Some('\\') if c == '\\' => '\\',
+            Some('t') if c == '\\' => '\t',
+            Some('n') if c == '\\' => '\n',
+            Some('r') if c == '\\' => '\r',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        chars.next();
+        out.push(escaped);
+    }
+    out
 }
 
 /// A query written as one string, as the song list's settings hold one:

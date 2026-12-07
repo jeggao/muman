@@ -211,7 +211,7 @@ is written as `1` or `0`. These tags take a value in a set form:
 | `track`, `disc` | `3`, or `3/12`, which sets the total too unless the song sets it |
 | `date` | `YYYY-MM-DD`, `YYYY-MM` or a year; `2019/07/04` and `20190704` read too, and so does an unquoted TOML date |
 | `isrc` | An ISRC, kept without the dashes it is often shown with |
-| `bpm` | A number from 1 to 9999 with up to two decimals, rounded where a format holds whole ones (`TBPM`, `tmpo`) |
+| `bpm` | A number with up to two decimals that rounds to a whole from 1 to 9999, as a format holding whole ones (`TBPM`, `tmpo`) writes it |
 | `barcode` | Its digits |
 | `language` | Any tag for a language, as `ja`, written as its ISO 639-2 code, `jpn`, or ISO 639-3's where 639-2 has none, as `yue`; `xx`, which none names, is refused |
 | `initialkey` | Written as `KEY` and `INITIALKEY` in Vorbis comments; in MP3 as `TKEY` when it is a key that frame holds (`Abm`, `F#`), else as a user text frame |

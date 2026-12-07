@@ -310,7 +310,9 @@ impl Kind {
             Self::Mbid => mbid(v).ok_or("no MusicBrainz ID"),
             Self::Gain => gain(v).ok_or("no gain: give one as -6.12 dB"),
             Self::Peak => peak(v).ok_or("no peak: give one as 0.988312"),
-            Self::Decimal => decimal(v).ok_or("no tempo: give one from 1 to 9999, as 127.5"),
+            Self::Decimal => {
+                decimal(v).ok_or("no tempo: give one that rounds to 1 to 9999, as 127.5")
+            }
             Self::Flag => flag(v).ok_or("no yes or no: give 1 or 0"),
             Self::MusicalKey => {
                 (!v.is_empty() && v.chars().count() <= 16 && !v.chars().any(char::is_control))
@@ -388,8 +390,8 @@ fn isrc(text: &str) -> Option<String> {
     fine.then_some(code)
 }
 
-/// A tempo to two decimals, whole from 1 to 9999 as `TBPM` and `tmpo`
-/// hold it.
+/// A tempo to two decimals whose whole, as `TBPM` and `tmpo` hold it, is
+/// from 1 to 9999: 0.5 is written as 1.
 fn decimal(text: &str) -> Option<String> {
     let n: f64 = text.trim().parse().ok()?;
     let n = (n * 100.0).round() / 100.0;

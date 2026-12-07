@@ -28,11 +28,13 @@ Words quoted together, as `"paper comets"`, are still each a word of
 its own, so a script passing a query as one argument finds what the
 words typed apart find; all of them together may also name a file
 whole, as `"02 Tide.flac"`. Quotes read alike on the command line, where
-a script may pass them in one argument, and in a provider's `skip`. A field's text is one phrase:
-`title:"paper comets"` finds that title, not "Comets of Paper". A
-regular expression is matched against the field lower-cased and with
-its accents taken off, and its own accents are taken off too, so
-`title::^cafe` and `title::^café` both find "Café Noir".
+a script may pass them in one argument, and in a provider's `skip`, so a
+term that opens a double quote and never closes it is refused. A field's
+text is one phrase: `title:"paper comets"` finds that title, not
+"Comets of Paper". A regular expression is matched against the field
+lower-cased and with its accents taken off, and its own accents are
+taken off too, so `title::^cafe` and `title::^café` both find "Café
+Noir".
 
 A field is any tag, or one of these:
 
@@ -64,7 +66,9 @@ tags and `path` are its file's, not what the sync would write.
   separated by tabs. `-f` takes a template of `{field}`s instead,
   `--keys` writes the first key alone, and `--removed` lists the songs
   `remove` took out, each by the title and artist it had, which its
-  `[[removed]]` entry keeps once `--purge` deleted its sources.
+  `[[removed]]` entry keeps once `--purge` deleted its sources. A key
+  is written on one line, its backslashes, tabs and line breaks as
+  `\\`, `\t`, `\n` and `\r`, which a query reads back as they were.
 - **`set`** sets tags, pins and the lyrics offset. `genre=Folk` sets a
   tag, and given twice sets two values; `genre!` clears it so the
   sources' value shows. `audio=<key>` pins the audio to a source and

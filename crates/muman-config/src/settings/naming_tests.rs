@@ -301,6 +301,30 @@ fn what_the_template_spells_is_made_safe_too() {
         naming(&custom).stem(&tags("A", "x", "T")).unwrap(),
         path(&["A： T？"])
     );
+    let ascii = Library {
+        restrict: Restrict::Ascii,
+        ..custom
+    };
+    assert_eq!(
+        naming(&ascii).stem(&tags("A", "x", "T")).unwrap(),
+        path(&["A_ T_"]),
+        "no lookalike outside ASCII"
+    );
+}
+
+#[test]
+fn a_device_name_s_mark_stays_within_the_limit() {
+    let long = format!("nul.{}", "a".repeat(300));
+    for max_folder_bytes in [MIN_FOLDER_BYTES, 120, 255] {
+        let library = Library {
+            max_folder_bytes,
+            ..Library::default()
+        };
+        let stem = naming(&library).stem(&tags("X", &long, "T")).unwrap();
+        let album = stem.iter().nth(1).unwrap().to_string_lossy().into_owned();
+        assert!(album.starts_with("nul_."), "{album}");
+        assert!(album.len() <= max_folder_bytes, "{} bytes", album.len());
+    }
 }
 
 #[test]

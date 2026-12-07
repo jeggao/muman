@@ -158,6 +158,7 @@ pub struct Library {
     pub template: String,
     /// Characters replaced in every tag value before it is put in a
     /// path, merged over the defaults.
+    #[serde(deserialize_with = "serde_as::table")]
     pub replace: BTreeMap<String, String>,
     pub restrict: Restrict,
     /// The longest file name kept, in UTF-8 bytes, which bounds it on
@@ -1575,15 +1576,7 @@ fn checked(doc: &DocumentMut, overrides: &[Override]) -> Result<Settings> {
     {
         bail!("`edition` must be a whole number of {FIRST} or more");
     }
-    for (name, program) in [
-        ("ffmpeg", &settings.tools.ffmpeg),
-        ("ffprobe", &settings.tools.ffprobe),
-        ("yt-dlp", &settings.tools.yt_dlp),
-    ] {
-        if program.command.first().is_none_or(|p| p.trim().is_empty()) {
-            bail!("[tools.{name}] command names no program");
-        }
-    }
+    programs(&settings)?;
     let prefer = &settings.lyrics.prefer;
     if let Some((_, p)) = prefer
         .iter()
@@ -1635,11 +1628,30 @@ fn checked(doc: &DocumentMut, overrides: &[Override]) -> Result<Settings> {
     settings.cover.pick.check()?;
     settings.cover.check()?;
     settings.lyrics.check()?;
+    Ok(settings)
+}
+
+/// Refuse what would leave a program unnamed, or that yt-dlp or aria2c
+/// would refuse or never stop on.
+fn programs(settings: &Settings) -> Result<()> {
+    for (name, program) in [
+        ("ffmpeg", &settings.tools.ffmpeg),
+        ("ffprobe", &settings.tools.ffprobe),
+        ("yt-dlp", &settings.tools.yt_dlp),
+        ("aria2c", &settings.tools.aria2c),
+    ] {
+        if program.command.first().is_none_or(|p| p.trim().is_empty()) {
+            bail!("[tools.{name}] command names no program");
+        }
+    }
+    if settings.ytdlp.concurrent_fragments == 0 {
+        bail!("[ytdlp] concurrent_fragments must be 1 or more, as yt-dlp refuses 0");
+    }
     // aria2c counts its stop in whole seconds, and 0 as never stopping.
     if settings.torrent.stall < std::time::Duration::from_secs(1) {
         bail!("[torrent] stall must be at least 1 s; under it, a fetch would wait for ever");
     }
-    Ok(settings)
+    Ok(())
 }
 
 /// `error`, which names a line of `text`, the settings alone, named by
@@ -1785,6 +1797,42 @@ mod tests {
 
     fn settings(text: &str) -> Result<Settings> {
         read(&text.parse().unwrap())
+    }
+
+    #[test]
+    fn a_site_that_contradicts_itself_is_said_at_its_own_table() {
+        let text = "version = 1\n[sites.\"a.example\"]\nextractors = { a = \"\" }\n\n\
+                    [sites.\"b.example\"]\nkinds = [{ prefix = \"\" }, { prefix = \"\" }]\n";
+        let e = format!("{:#}", settings(text).unwrap_err());
+        assert!(
+            e.contains("line 5, `[sites.\"b.example\"]`: [sites.\"b.example\"] lists the prefix"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_date_where_a_table_goes_is_refused_at_its_line() {
+        for (text, said) in [
+            (
+                "[library]\nreplace = 1979-05-27\n",
+                "line 3, `replace = 1979-05-27`: date `1979-05-27`, expected a map",
+            ),
+            (
+                "[ytdlp]\nextractor_args = 1979-05-27\n",
+                "line 3, `extractor_args = 1979-05-27`: date `1979-05-27`, expected a map",
+            ),
+            (
+                "[sites.\"tunes.example\"]\nextractors = 1979-05-27T07:32:00Z\n",
+                "line 3, `extractors = 1979-05-27T07:32:00Z`: date `1979-05-27T07:32:00Z`, \
+                 expected a map",
+            ),
+        ] {
+            let e = format!(
+                "{:#}",
+                settings(&format!("version = 1\n{text}")).unwrap_err()
+            );
+            assert!(e.contains(said), "{e}");
+        }
     }
 
     #[test]
@@ -1994,6 +2042,28 @@ mod tests {
             );
         }
         assert!(settings("[torrent]\nstall = \"1 s\"\n").is_ok());
+    }
+
+    #[test]
+    fn a_setting_yt_dlp_or_aria2c_would_refuse_is_refused() {
+        for (text, said) in [
+            (
+                "[ytdlp]\nconcurrent_fragments = 0\n",
+                "[ytdlp] concurrent_fragments must be 1 or more",
+            ),
+            (
+                "[tools.aria2c]\ncommand = []\n",
+                "[tools.aria2c] command names no program",
+            ),
+            (
+                "[tools.aria2c]\ncommand = [\" \"]\n",
+                "[tools.aria2c] command names no program",
+            ),
+        ] {
+            let e = format!("{:#}", settings(text).unwrap_err());
+            assert!(e.contains(said), "{e}");
+        }
+        assert!(settings("[ytdlp]\nconcurrent_fragments = 1\n").is_ok());
     }
 
     #[test]

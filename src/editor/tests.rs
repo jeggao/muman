@@ -127,6 +127,33 @@ fn a_mistake_reopens_with_what_is_wrong_and_a_fix_applies() {
 }
 
 #[test]
+fn a_file_that_does_not_read_is_said_at_its_line_in_the_file_reopened() {
+    let h = home(TWO);
+    let broken = |t: &str| {
+        t.replacen(
+            "sources = [\"manual:c.flac\"]",
+            "lyrics_offset_ms = \nsources = [\"manual:c.flac\"]",
+            1,
+        )
+    };
+    let (changed, _, seen) = edit_with(&h, &[Box::new(broken), Box::new(str::to_string), quit()]);
+    assert!(!changed);
+    for shown in &seen[1..] {
+        let said = shown
+            .split("parse error at line ")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .unwrap_or_else(|| panic!("{shown}"));
+        let at = shown
+            .lines()
+            .position(|l| l == "lyrics_offset_ms = ")
+            .unwrap()
+            + 1;
+        assert_eq!(said, at.to_string(), "{shown}");
+    }
+}
+
+#[test]
 fn a_source_listed_twice_is_said_by_the_file_s_own_numbers() {
     let h = home(
         "[[song]]\nsources = [\"manual:a.flac\"]\n\n[[song]]\nsources = [\"manual:b.flac\"]\n\n\

@@ -1,7 +1,8 @@
 //! `muman edit`: the songs a query picks opened in an editor as
 //! their song-list entries, and what changed applied. A file that does
-//! not read reopens with what is wrong atop it; songs changed in the
-//! song list while it was open are said so, and saving again applies.
+//! not read reopens with what is wrong atop it, by the line numbers of
+//! the file reopened; songs changed in the song list while it was open
+//! are said so, and saving again applies.
 //!
 //! A file saved over songs changed meanwhile reopens on the songs as
 //! they are now, comments and values alike, so that saving it again
@@ -277,6 +278,23 @@ fn with_notes(text: &str, prefix: &str, notes: &[String]) -> String {
     out
 }
 
+/// `error`, what is wrong with `text`, said at the lines of the file
+/// reopened with it atop in place of muman's notes `text` holds.
+fn not_toml(text: &str, error: &toml_edit::TomlError) -> String {
+    let body = without_notes(text);
+    let mut said = error.to_string();
+    // The lines the message takes shift the line it names; read again
+    // below that many, it names the line the reopened file shows.
+    for _ in 0..3 {
+        let atop = "\n".repeat(said.lines().count());
+        match format!("{atop}{body}").parse::<DocumentMut>() {
+            Err(e) if e.to_string() != said => said = e.to_string(),
+            _ => break,
+        }
+    }
+    said
+}
+
 fn content(t: &Table) -> String {
     let mut t = t.clone();
     t.decor_mut().clear();
@@ -293,7 +311,7 @@ fn interpret(
     read: &Read,
     store: &Store,
 ) -> std::result::Result<Option<Edit>, Vec<String>> {
-    let doc: DocumentMut = text.parse().map_err(|e| vec![format!("{e}")])?;
+    let doc: DocumentMut = text.parse().map_err(|e| vec![not_toml(text, &e)])?;
     let tables: Vec<Table> = match doc.get("song") {
         None => Vec::new(),
         Some(item) => item

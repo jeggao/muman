@@ -202,6 +202,52 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **A file fetched under an ID that begins with a `.` is found in the
   store**: its file's name began with that `.`, which hid it, so no
   scan saw the file it was fetched to.
+- **The trust prompt hides secrets**: it showed the logins, passwords,
+  headers and tokens in `[ytdlp] args`, `[torrent] args`,
+  `extractor_args`, a hook or an address in clear, with `--trust` too,
+  so a CI log kept them. It hides each as `export --redact` does.
+- **Every key `list` writes names its song**: a key holding a tab or a
+  line break was written with it as `\t` or `\n`, which a query read
+  as a backslash and a letter, so the key named no song; and a key
+  holding a backslash and a `t` was written the same. `list` writes a
+  backslash as `\\`, and a key term reads the escapes back.
+- **`edit` names the line at fault in the file it reopens**: a file
+  that was no TOML reopened with the error atop it, and the line the
+  error named was its number before those lines were put there, five
+  or so too few.
+- **A date where a settings table goes is refused**: `[library]
+  replace`, `[ytdlp] extractor_args` or a site's `extractors` set to a
+  TOML date read as a table of one odd entry, so a sync went on, and
+  the trust prompt showed `extractor_args."$__toml_private_datetime"`.
+  It stops with exit code 2 and names the line, as a number there does.
+- **A `[sites]` table that contradicts itself is named at its own
+  line**: a prefix listed twice, a `fetch` without `{id}` or a bad
+  extractor or alias was reported at the line of the first `[sites]`
+  table in the file, whichever table was at fault.
+- **The guide says which tempos `bpm` takes**: it said a number from 1
+  to 9999, and `set` refused 0.4 but took 0.5, as both it and the
+  message refusing a tempo now say: one that rounds to 1 to 9999, the
+  whole number `TBPM` and `tmpo` hold.
+- **A query that opens a double quote and never closes it is
+  refused**: `muman list '"'` or `title:"paper` exited 0, matching only
+  songs holding a quote, where the same in a provider's `skip` was
+  refused. It exits 5 as other bad queries; a word may still start with
+  a single quote, as `'til`.
+- **A frequency too large says what is wrong**: `[audio.pick.bandwidth]
+  step = 1e12` was refused with `1000000000000 Hz` alone; it says the
+  number is not a frequency, as a whole number does.
+- **Settings yt-dlp or aria2c cannot run with are refused**: `[ytdlp]
+  concurrent_fragments = 0`, which yt-dlp refuses, and an empty
+  `[tools.aria2c] command` passed every check; a fetch then failed, and
+  `info` said the command `names , which is no program found`. Both
+  stop with exit code 2, as an empty command for ffmpeg does.
+- **A device name's `_` stays within the name's limit**: a folder or
+  file named as a device, as `nul.` and a long title, took its `_`
+  after it was cut to `max_folder_bytes` or `max_name_bytes`, one byte
+  over; at 255, a folder no filesystem can make.
+- **`restrict = "ascii"` leaves nothing outside ASCII in a path**: a
+  `:` or `?` the `[library] template` spells itself became its
+  full-width lookalike; it becomes `_`, as in a tag value.
 
 ## [0.11.2] - 2026-11-27
 
