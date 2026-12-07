@@ -248,6 +248,36 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **`restrict = "ascii"` leaves nothing outside ASCII in a path**: a
   `:` or `?` the `[library] template` spells itself became its
   full-width lookalike; it becomes `_`, as in a tag value.
+- **A timed lyrics line indented by a space or a tab is read**: such a
+  line, and one with a space between two times, as `[00:10.00]
+  [00:20.00]`, was left out as opening with a time that reads as none,
+  so an `.lrc` indented throughout was added but wrote no lyrics, and
+  `status` called it untimed. Every song's lyrics are written once
+  again.
+- **A lyrics file in GBK, Big5, EUC-KR, EUC-JP or Shift-JIS with one
+  stray byte loses only that byte**: one byte no text in the encoding
+  holds, or a file cut off inside its last character, read the whole
+  file in another encoding, as Cyrillic or Latin letters throughout, and
+  nothing said so.
+- **Long lyrics are cleaned and written in time linear in their lines**:
+  cleaning took time quadratic in the number of timed lines of no words
+  and of lines at one time, and writing WebVTT or SubRip in the number
+  of timed lines: twice the blank timed lines in an `.lrc` took over
+  three times as long to add.
+- **Untimed lyrics open with a line of words**: ID tags followed by a
+  blank line, as `[ti:]`, `[ar:]` and then the first stanza, left the
+  lyrics opening with that blank line once the tags were dropped.
+- **Markup written as HTML entities is dropped from lyrics**:
+  `&lt;i&gt;` read as `<i>` only after markup was dropped, so it was
+  written into the lyrics, while `<i>` itself was dropped.
+- **A tag of deeply nested brackets is cleaned in one pass**: each level
+  of brackets, as in `((( )))`, took every rule another pass over the
+  whole value, so cleaning took time quadratic in its length.
+- **A lyrics line whose cue is followed by a time keeps its words**: a
+  cue, markup or an unseen character dropped from the front of a line,
+  as `(Spoken)` in `[00:01.00](Spoken) [00:99.00]Lantern`, left its
+  words opening with that time, so the line was left out, and nothing
+  counted it, or sung at that time too.
 
 ## [0.11.2] - 2026-11-27
 

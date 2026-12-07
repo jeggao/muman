@@ -65,8 +65,11 @@
 //! opening a word is `“`, any other `”`. A `-` between letters
 //! or digits, though not between two digits, is `‐`. The rule runs last,
 //! so the rules reading quotes read them as the source wrote them.
+//!
+//! `brackets`, which writes `((x))` once as `(x)`, and the tidying after
+//! every rule read nested brackets in one pass, however deep.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use icu_properties::props::{Emoji, EmojiPresentation, ExtendedPictographic, Script};
 use icu_properties::script::ScriptWithExtensions;
@@ -511,6 +514,14 @@ impl Span {
 /// The brackets not inside another, nesting-aware; one left open
 /// encloses nothing.
 fn spans(s: &str) -> Vec<Span> {
+    (pairs(s).into_iter())
+        .filter_map(|(span, top)| top.then_some(span))
+        .collect()
+}
+
+/// Every bracket that closes, as [`spans`] pairs them, in the order
+/// closed, and whether it is inside no other.
+fn pairs(s: &str) -> Vec<(Span, bool)> {
     let mut out = Vec::new();
     let mut open: Vec<(usize, char)> = Vec::new();
     for (i, c) in s.char_indices() {
@@ -521,13 +532,12 @@ fn spans(s: &str) -> Vec<Span> {
         {
             let (start, _) = open[at];
             open.truncate(at);
-            if open.is_empty() {
-                out.push(Span {
-                    start,
-                    end: i + c.len_utf8(),
-                    open: *o,
-                });
-            }
+            let span = Span {
+                start,
+                end: i + c.len_utf8(),
+                open: *o,
+            };
+            out.push((span, open.is_empty()));
         }
     }
     out
@@ -580,23 +590,33 @@ fn collapse(s: &str) -> String {
 }
 
 /// What a rule leaves, tidied: spaces collapsed, none just inside a
-/// bracket, no empty bracket.
+/// bracket, no empty bracket. A bracket emptied by one inside it going is
+/// empty too, so the value is read once, whatever its nesting: a title
+/// of a thousand `(` and as many `)` is tidied in one pass, not one a
+/// level.
 fn tidy(s: &str) -> String {
-    let mut t = collapse(s);
-    loop {
-        let mut next = t.clone();
-        for (o, c) in BRACKETS {
-            next = next
-                .replace(&format!("{o} "), &o.to_string())
-                .replace(&format!(" {c}"), &c.to_string())
-                .replace(&format!("{o}{c}"), "");
+    let opens = |c: char| BRACKETS.iter().any(|(o, _)| *o == c);
+    let mut out = String::with_capacity(s.len());
+    for c in collapse(s).chars() {
+        if c == ' ' {
+            if !(out.is_empty() || out.ends_with(' ') || out.ends_with(opens)) {
+                out.push(c);
+            }
+            continue;
         }
-        let next = collapse(&next);
-        if next == t {
-            return t;
+        if let Some((o, _)) = BRACKETS.iter().find(|(_, close)| *close == c) {
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            if out.ends_with(*o) {
+                out.pop();
+                continue;
+            }
         }
-        t = next;
+        out.push(c);
     }
+    out.truncate(out.trim_end_matches(' ').len());
+    out
 }
 
 /// Lower-cased runs of letters and digits.
@@ -820,29 +840,29 @@ fn spacing(v: &str, _: &At<'_>) -> Option<Vec<String>> {
 }
 
 fn brackets(v: &str, _: &At<'_>) -> Option<Vec<String>> {
-    let mut s = v.to_string();
-    loop {
-        let doubled = spans(&s).into_iter().find_map(|outer| {
-            let inner = outer.inner(&s).trim();
-            let only = spans(inner);
-            match only.as_slice() {
-                [one] if one.start == 0 && one.end == inner.len() && one.open == outer.open => {
-                    Some((outer, one.inner(inner).to_string()))
-                }
-                _ => None,
+    let pairs = pairs(v);
+    let ends: BTreeMap<usize, usize> = pairs.iter().map(|(p, _)| (p.start, p.end)).collect();
+    let mut s = String::with_capacity(v.len());
+    let mut from = 0;
+    for (outer, _) in pairs.into_iter().filter(|(_, top)| *top) {
+        let (open, close) = (outer.open.len_utf8(), outer.close().len_utf8());
+        let (mut lo, mut hi) = (outer.start + open, outer.end - close);
+        loop {
+            let inner = &v[lo..hi];
+            let start = lo + inner.len() - inner.trim_start().len();
+            let end = start + inner.trim().len();
+            if !v[start..end].starts_with(outer.open) || ends.get(&start) != Some(&end) {
+                break;
             }
-        });
-        let Some((outer, inner)) = doubled else {
-            break;
-        };
-        s = format!(
-            "{}{}{inner}{}{}",
-            &s[..outer.start],
-            outer.open,
-            outer.close(),
-            &s[outer.end..]
-        );
+            (lo, hi) = (start + open, end - close);
+        }
+        s.push_str(&v[from..outer.start]);
+        s.push(outer.open);
+        s.push_str(&v[lo..hi]);
+        s.push(outer.close());
+        from = outer.end;
     }
+    s.push_str(&v[from..]);
     for (o, c) in BRACKETS {
         s = s.replace(&format!("{o}{c}"), "");
     }

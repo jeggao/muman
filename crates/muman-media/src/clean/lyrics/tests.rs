@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -58,6 +60,11 @@ fn markup_and_subtitle_escapes_are_no_text() {
         run("[00:01.00]<00:01.00>rain <00:01.50>falls a < b {c}\n"),
         "[00:01.00]<00:01.00>rain <00:01.50>falls a < b {c}\n"
     );
+    assert_eq!(
+        run("[00:01.00]&lt;i&gt;Lantern&lt;/i&gt; &amp; rain\n[00:02.00]I &lt;3 the quay\n"),
+        "[00:01.00]Lantern & rain\n[00:02.00]I <3 the quay\n",
+        "markup written as entities is markup"
+    );
 }
 
 #[test]
@@ -88,6 +95,22 @@ fn cues_go_timed_or_not() {
         ),
         "[00:03.00]Maybe the lamps\n[00:04.00](Down by the river)\n"
     );
+}
+
+#[test]
+fn no_rule_makes_a_line_open_with_a_time() {
+    for text in [
+        "[00:01.00](Spoken) [00:99.00]Lantern\n[00:02.00]Quay\n",
+        "[00:01.00][Chorus] [00:05.00]Lantern\n[00:09.00]Quay\n",
+        "[00:01.00]<i>[00:05.00]Lantern</i>\n[00:09.00]Quay\n",
+        "[00:01.00]&#91;00:99.00]Lantern\n[00:09.00]Quay\n",
+        "[00:01.00]\u{200b}[00:99.00]Lantern\n[00:09.00]Quay\n",
+        "(Spoken) [00:99.00]Lantern\nQuay\n",
+    ] {
+        let out = run(text);
+        assert_eq!(out, text, "{text:?}");
+        assert_eq!(clean(&out, &song(), &[]).damaged, 0, "{text:?}");
+    }
 }
 
 #[test]
@@ -166,6 +189,11 @@ fn the_title_restated_goes_but_a_title_sung_stays() {
 fn headers_name_only_the_song_in_timed_lyrics_and_nothing_in_untimed() {
     assert_eq!(run("[length:03:00]\nThe lamps\n"), "The lamps\n");
     assert_eq!(
+        run("[ti:Paper Comets]\n[ar:Marlo Venn]\n\nThe lamps\n\nAlong the quay\n"),
+        "The lamps\n\nAlong the quay\n",
+        "no blank line opens untimed lyrics once their tags go"
+    );
+    assert_eq!(
         run("[ar:Marlo Venn]\n[by:someone]\n[re:a tool]\n[length:03:00]\n[00:01.00]The lamps\n"),
         "[ar:Marlo Venn]\n[length:03:00]\n[00:01.00]The lamps\n"
     );
@@ -195,6 +223,31 @@ fn lines_are_put_in_order_and_frames_of_one_line_are_one() {
     assert_eq!(run(stutter), stutter, "a line sung again is two lines");
     let two = "[00:01.00]There once was a lamp\n[00:01.00]that lit the quay\n";
     assert_eq!(run(two), two, "a subtitle of two lines");
+}
+
+#[test]
+fn many_lines_are_cleaned_in_time_linear_in_their_number() {
+    let mut blanks = String::from("[00:01.00]Paper comets\n");
+    let (mut together, mut next) = (String::new(), String::new());
+    for i in 0..20_000 {
+        let cs = 200 + i;
+        let _ = writeln!(
+            blanks,
+            "[{:02}:{:02}.{:02}]",
+            cs / 6000,
+            cs / 100 % 60,
+            cs % 100
+        );
+        let _ = writeln!(together, "[00:01.00]Lantern {i}");
+        let _ = writeln!(next, "[00:01.10]Quay {i}");
+    }
+    blanks.push_str("[09:00.00]The lamps\n");
+    assert_eq!(
+        run(&blanks),
+        "[00:01.00]Paper comets\n[00:02.00]\n[09:00.00]The lamps\n"
+    );
+    let text = together + &next;
+    assert_eq!(run(&text), text);
 }
 
 #[test]
@@ -273,12 +326,12 @@ fn every_rule_reading_the_song_is_named() {
 /// Lyrics every rule changes something in.
 const SAMPLES: [&str; 9] = [
     "\n[00:01.00] <b>Paper comets</b>\\h \n[00:00.50]\"Paper Comets\"\n[00:00.60]Art: @someone\n",
-    "[length:03:00]\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
-    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) Quay &amp; lamps\n[00:02.00]Pier\n",
+    "[length:03:00]\n\n[Chorus]\nTurn your h\u{435}ad\n\n\nLyrics posted by Ada Quill\n",
+    "[by:someone]\n[00:01.00]Lantern\n[00:01.03]Lantern\n[00:03.00](Spoken) &lt;i&gt;Quay&lt;/i&gt; &amp; lamps\n[00:02.00]Pier\n[00:04.00](Spoken) [00:99.00]Pier\n",
     "[00:08.00]I don't\n[00:09.00]I don't know\n[00:09.50]I don't know what it is\n[00:11.00]to feel\n",
     "[00:01.00]Marlo Venn feat. Ada Quill\n[00:02.00]Voice  Rin Hollow\n[00:03.00]The lamps\n",
     "[00:01.00]灯台の夢\u{3000}雨\u{200b}\n[00:02.00]*GuitarSolo*\n[00:03.00]詞：ほしのきり\n",
-    "[ar:Lantern Hollow]\n[ar:Marlo Venn]\n[00:01.00]Paper comets\n",
+    "[ar:Lantern Hollow]\n[ar:Marlo Venn]\n [00:01.00]Paper comets\n[00:02.00] [00:04.00]Lanterns\n",
     "[00:00.00]These captions are made for desktop players.\n[00:01.00]Why are you\n\
      [00:01.00]drifting there?\n[00:02.00][Quiet buzzing of a lamp]\n[00:03.00]The lamps along the quay\n",
     "Verse 1:\nPaper comets\n{Chorus}\nCHORUS x2\nLantern weather\n\u{a9} 2024 Marlo Venn\n",
@@ -288,8 +341,8 @@ const SAMPLES: [&str; 9] = [
 /// rule's output changes it: raise [`EDITION`], so every song with lyrics
 /// is written again, then record the new digest here.
 const WRITTEN: (u32, &str) = (
-    5,
-    "8916a79645d00a3dedd4f3d95954e48cc82ccee0a2eea6dd05bbb0e53b3054cd",
+    6,
+    "321749b716f4091c0d8328a3a69f3d041e000b68c5d81998fd413302eaa9be8f",
 );
 
 #[test]

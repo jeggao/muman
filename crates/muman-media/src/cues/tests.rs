@@ -24,6 +24,20 @@ fn a_line_is_a_cue_until_the_next_and_the_last_until_the_song_ends() {
 }
 
 #[test]
+fn many_lines_make_their_cues_in_time_linear_in_their_number() {
+    let mut lrc = String::new();
+    for i in 0..50_000 {
+        let _ = writeln!(lrc, "[{:02}:{:02}.00]Paper comets {i}", i / 60, i % 60);
+    }
+    let srt = write(&lrc, LyricsFormat::Srt, false, None).unwrap();
+    assert!(
+        srt.ends_with("50000\n13:53:19,000 --> 13:53:23,000\nPaper comets 49999\n"),
+        "{}",
+        &srt[srt.len() - 80..]
+    );
+}
+
+#[test]
 fn a_line_sung_twice_is_two_cues_and_lines_at_one_time_are_one() {
     let lrc = "[00:05.00][00:01.00]Chorus\n[00:01.00](backing)\n[00:02.00]\n[00:03.00]Verse\n";
     assert_eq!(
@@ -93,11 +107,11 @@ fn untimed_lyrics_make_no_cues_and_plain_text_drops_id_tags() {
 
 /// What reading, moving and writing make of lyrics in four encodings,
 /// short Shift-JIS whose letter pairs alone favour Windows-1251 among
-/// them, and with control characters,
-/// with [`crate::lyrics::WRITING`].
+/// them, GBK with a stray byte, with control characters, and with times
+/// after a space, with [`crate::lyrics::WRITING`].
 const WRITTEN: (&str, &str) = (
-    "6",
-    "cb3db72b7db805ade0ac2fc2dec7e1f527ad1e2b071715f5a2711872cf85c49f",
+    "7",
+    "4d4376497849dddaef528b7cfea8b165f8245f9a2f2b5dd4f28ab994178961ee",
 );
 
 #[test]
@@ -127,6 +141,15 @@ fn writing_rises_with_what_it_makes() {
         b"[offset:+500]\n[offset:-900]\n[00:04.00]Two offsets\n".to_vec(),
         b"[00:04.00]Near\n[00:10.00][59:00.00]Far past\n[00:30.00]Gone\n".to_vec(),
         b"[00:05.00]Bell\x07 and \x1b[1mbold\x1b[0m\r\n[00:06.00]End\r\n\x1a".to_vec(),
+        b" [00:02.00]Indented\n\t[00:03.00] [00:05.00]Spaced\n".to_vec(),
+        [
+            &encoding_rs::GBK
+                .encode("[00:02.00]灯塔下的雨\n[00:04.00]")
+                .0[..],
+            b"\xFF",
+            &encoding_rs::GBK.encode("我们走回家\n").0,
+        ]
+        .concat(),
     ];
     let mut digest = crate::testing::Digest::default();
     digest.debug(&crate::facts::LRC_ARGS);

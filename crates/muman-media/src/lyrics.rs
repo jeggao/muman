@@ -41,24 +41,34 @@
 //! lines leave that close: two lines of kana and kanji in Shift-JIS read
 //! as Windows-1251 by a few points of thousands. So its guess is weighed
 //! with each family's, its guess for a site of that family's country
-//! ([`FAMILIES`]), by how plausibly each reads the bytes as text
-//! ([`oddities`]): a reading that decodes them whole with the fewest
-//! oddities is taken. Mojibake is no text: Shift-JIS read as
-//! Windows-1251 puts a `‚` between every two letters, and read as GBK
-//! makes kana Han characters no one writes. Of readings as plausible,
-//! the family an `[la:]` tag names comes first, then a CJK encoding's,
-//! as bytes that pair into its common characters say more than any
-//! reading of one byte a character can, which reads every byte as some
-//! letter; then chardetng's own guess. Where neither the tag nor
-//! chardetng chose the reading taken and another as plausible reads the
-//! bytes otherwise, it is in doubt ([`Doubt`]), which a sync names: a
-//! line of two or three CJK characters can be Chinese or Korean alike.
+//! ([`FAMILIES`]), and each CJK encoding's, by how plausibly each reads
+//! the bytes as text ([`oddities`]): a reading that decodes them whole,
+//! or in a CJK encoding but for a few bytes, as a file cut off or holding
+//! a stray byte does ([`DAMAGED`]), with the fewest oddities is taken.
+//! Such a byte costs only itself, as in damaged UTF-8; chardetng counts
+//! out an encoding the bytes do not decode in whole, so the CJK encodings
+//! are weighed apart from its guesses. Mojibake is no text: Shift-JIS
+//! read as Windows-1251 puts a `‚` between every two letters, and read
+//! as GBK makes kana Han characters no one writes. Of readings as
+//! plausible, the family an `[la:]` tag names comes first, then a CJK
+//! encoding's, as bytes that pair into its common characters say more
+//! than any reading of one byte a character can, which reads every byte
+//! as some letter; then the one meeting the fewest damaged bytes, then
+//! chardetng's own guess. Where neither the tag nor chardetng chose the
+//! reading taken and another as plausible reads the bytes otherwise, it
+//! is in doubt ([`Doubt`]), which a sync names: a line of two or three
+//! CJK characters can be Chinese or Korean alike.
 //! Run on short invented lines in each family, two lines of Shift-JIS
 //! that chardetng read as Windows-1251, and one character of GBK or
 //! three Hangul syllables it read as Latin or Cyrillic, read as written;
 //! only readings alike letter for letter, as KOI8-R and KOI8-U, and a
 //! Turkish line Windows-1252 reads as other Latin letters, stay as
-//! chardetng guessed, the last settled by `[la:tr]`.
+//! chardetng guessed, the last settled by `[la:tr]`. Two lines of each
+//! CJK encoding with a stray byte before a character, or cut off inside
+//! their last, read as written; a stray byte inside a character, which
+//! shifts the rest of its line, left two lines of EUC-KR read as Big5 in
+//! doubt, and a line of a few characters so damaged reads as chardetng
+//! guessed.
 //!
 //! [`WRITING`] names how a song's lyrics are read from their source,
 //! moved and written: [`decode`], [`shift_lrc`], [`until`], ffmpeg's
@@ -82,7 +92,7 @@ use crate::info::VideoInfo;
 use crate::probe::Subtitle;
 
 /// How a song's lyrics are read, moved and written; see the module docs.
-pub const WRITING: u32 = 6;
+pub const WRITING: u32 = 7;
 
 /// What a stream or file of lyrics is known to be written in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -878,14 +888,28 @@ const FAMILIES: [&[u8]; 14] = [
 /// script to tell text from mojibake, and a bound on a body of megabytes.
 const WEIGHED: usize = 16 * 1024;
 
+/// How seldom a reading in a CJK encoding may meet a byte that would not
+/// decode and still be one: fewer such bytes than one in this many of
+/// the characters past ASCII it reads, as a file cut off or holding a
+/// stray byte does. Run on two invented lines in each script, Latin,
+/// Cyrillic, Greek, Hebrew and Arabic read in a CJK encoding met one in
+/// two or three; two lines of CJK holding one stray byte meet one in
+/// fifteen or more. A reading in one byte a character still decodes the
+/// bytes whole: Windows-874 leaves a few bytes no letter, and allowed to
+/// miss them it read cut-off GBK as Thai letters, one script throughout.
+const DAMAGED: usize = 4;
+
 /// The legacy encoding `bytes` read as most plausibly: of chardetng's
-/// guess and each family's ([`FAMILIES`]), those that decode them whole,
-/// with the fewest [`oddities`]; among those, the one the file's `[la:]`
-/// tag names a family of, else a CJK one, which decoding few bytes whole
-/// and into common characters says more for than any reading in one byte
-/// a character, chardetng's guess first, then as [`cjk`] orders them;
-/// else chardetng's guess. The one taken is in doubt where another reads
-/// the bytes otherwise and neither the tag nor chardetng's guess chose it.
+/// guess, each family's ([`FAMILIES`]) and each of [`cjk`]'s, which
+/// chardetng leaves out where a byte would not decode, those that decode
+/// them whole or, in a CJK encoding, but for a few damaged bytes
+/// ([`DAMAGED`]), with the fewest [`oddities`]; among those, the one the
+/// file's `[la:]` tag names a family of, else a CJK one, which decoding
+/// few bytes whole and into common characters says more for than any
+/// reading in one byte a character, the one meeting the fewest damaged
+/// bytes, chardetng's guess first, then as [`cjk`] orders them; else
+/// chardetng's guess. The one taken is in doubt where another reads the
+/// bytes otherwise and neither the tag nor chardetng's guess chose it.
 fn legacy(bytes: &[u8]) -> (&'static encoding_rs::Encoding, Option<Doubt>) {
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
@@ -896,38 +920,79 @@ fn legacy(bytes: &[u8]) -> (&'static encoding_rs::Encoding, Option<Doubt>) {
     let general = guess(None);
     let mut candidates: Vec<&'static encoding_rs::Encoding> = Vec::new();
     let families = FAMILIES.iter().map(|t| guess(Some(t)));
-    for encoding in named.into_iter().chain([general]).chain(families) {
+    let cjk = cjk().map(|(e, _)| e);
+    for encoding in named
+        .into_iter()
+        .chain([general])
+        .chain(families)
+        .chain(cjk)
+    {
         if !candidates.contains(&encoding) {
             candidates.push(encoding);
         }
     }
-    let mut read: Vec<(&'static encoding_rs::Encoding, String, usize)> = candidates
+    let mut read: Vec<Reading> = candidates
         .into_iter()
         .filter_map(|e| {
-            let text = e.decode_without_bom_handling_and_without_replacement(bytes)?;
+            let (text, _) = e.decode_without_bom_handling(bytes);
             let weighed = text
                 .char_indices()
                 .nth(WEIGHED)
                 .map_or(&*text, |(at, _)| &text[..at]);
+            let (mut past_ascii, mut damaged) = (0, 0);
+            for c in weighed.chars().filter(|c| !c.is_ascii()) {
+                if c == char::REPLACEMENT_CHARACTER {
+                    damaged += 1;
+                } else {
+                    past_ascii += 1;
+                }
+            }
+            if damaged > 0 && (common_of(e).is_none() || damaged * DAMAGED >= past_ascii) {
+                return None;
+            }
             let odd = oddities(weighed, e);
-            Some((e, text.into_owned(), odd))
+            Some(Reading {
+                encoding: e,
+                odd,
+                damaged,
+                text: text.into_owned(),
+            })
         })
         .collect();
-    let Some(fewest) = read.iter().map(|(_, _, odd)| *odd).min() else {
+    let Some(fewest) = read.iter().map(|r| r.odd).min() else {
         return (general, None);
     };
-    read.retain(|(_, _, odd)| *odd == fewest);
-    read.sort_by_key(|(e, _, _)| {
-        let place = common_of(e).map(|(at, _)| at);
-        (Some(*e) != named, place.is_none(), *e != general, place)
+    read.retain(|r| r.odd == fewest);
+    read.sort_by_key(|r| {
+        let place = common_of(r.encoding).map(|(at, _)| at);
+        let e = Some(r.encoding);
+        (
+            e != named,
+            place.is_none(),
+            r.damaged,
+            e != Some(general),
+            place,
+        )
     });
-    let (taken, text, _) = &read[0];
-    let sure = Some(*taken) == named || *taken == general;
+    let taken = &read[0];
+    let sure = Some(taken.encoding) == named || taken.encoding == general;
     let other = (!sure)
-        .then(|| read.iter().find(|(_, t, _)| t != text))
+        .then(|| read.iter().find(|r| r.text != taken.text))
         .flatten();
-    let doubt = other.map(|(other, _, _)| Doubt { taken, other });
-    (taken, doubt)
+    let doubt = other.map(|other| Doubt {
+        taken: taken.encoding,
+        other: other.encoding,
+    });
+    (taken.encoding, doubt)
+}
+
+/// The text of `bytes` in one legacy encoding, as [`legacy`] weighs it:
+/// its [`oddities`], and how many bytes would not decode.
+struct Reading {
+    encoding: &'static encoding_rs::Encoding,
+    odd: usize,
+    damaged: usize,
+    text: String,
 }
 
 /// The language an LRC's `[la:]` tag names, read from its bytes, which
@@ -977,7 +1042,8 @@ enum Sign {
     /// Japanese writes one word in all three; half-width katakana another.
     Letter(Script),
     /// ASCII but a letter, a combining mark, a mark of CJK text, or an
-    /// apostrophe or a hyphen: what any word may hold.
+    /// apostrophe or a hyphen: what any word may hold; and a byte that
+    /// would not decode, which [`legacy`] weighs apart.
     Plain,
     /// Punctuation past ASCII that opens or closes a word, as a quote, a
     /// bracket, a dash or `¿`: what a word holds at its ends.
@@ -991,6 +1057,9 @@ enum Sign {
 fn sign(c: char) -> Sign {
     if c.is_control() {
         return Sign::Odd;
+    }
+    if c == char::REPLACEMENT_CHARACTER {
+        return Sign::Plain;
     }
     if c.is_ascii() {
         return if c.is_ascii_alphabetic() {
@@ -1470,6 +1539,8 @@ pub(crate) fn rewrite_word_times(
 /// none follows them, as `[00:-3.00]` or `[01:00:00.00]`. Such a line is
 /// damaged: no lyric, no header, and not written on. Every reader of a
 /// line's times reads them here, so none takes a damaged time for text.
+/// A space before a time, as in an indented line or in `[00:10.00]
+/// [00:20.00]`, is read past.
 pub(crate) struct Opened<'a> {
     pub times: Vec<i64>,
     pub rest: &'a str,
@@ -1479,7 +1550,7 @@ pub(crate) struct Opened<'a> {
 pub(crate) fn opened(line: &str) -> Opened<'_> {
     let mut rest = line;
     let mut times = Vec::new();
-    while let Some((ms, after)) = rest.strip_prefix('[').and_then(lrc_time) {
+    while let Some((ms, after)) = rest.trim_start().strip_prefix('[').and_then(lrc_time) {
         times.push(ms);
         rest = after;
     }
@@ -1493,7 +1564,7 @@ pub(crate) fn opened(line: &str) -> Opened<'_> {
 /// Whether `s` opens with a bracket holding only what a time is written
 /// with, digits and `: . , + - e E`, a digit and a colon among them; an
 /// ID tag's name, as `length` or `offset`, holds other letters.
-fn time_shaped(s: &str) -> bool {
+pub(crate) fn time_shaped(s: &str) -> bool {
     let inner = s
         .trim_start()
         .strip_prefix('[')
@@ -1643,6 +1714,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_damaged_file_in_a_legacy_encoding_loses_only_its_damaged_bytes() {
+        let texts = [
+            (encoding_rs::GBK, "灯塔下的雨还在下", "我们沿着河岸走回家"),
+            (encoding_rs::BIG5, "燈塔下的雨還在下", "我們沿著河岸走回家"),
+            (
+                encoding_rs::EUC_KR,
+                "등대 아래 비가 내려",
+                "우리는 강을 따라 걸었다",
+            ),
+            (encoding_rs::EUC_JP, "青い灯台の上で", "ふたりは歌った"),
+            (encoding_rs::SHIFT_JIS, "青い灯台の上で", "ふたりは歌った"),
+        ];
+        for (encoding, first, second) in texts {
+            let lrc = format!("[00:01.00]{first}\n[00:05.00]{second}\n");
+            let (bytes, _, lossy) = encoding.encode(&lrc);
+            assert!(!lossy);
+            let (head, tail) = lrc.split_at(lrc.rfind(']').unwrap() + 1);
+            let stray = [
+                &encoding.encode(head).0[..],
+                &[0xFF],
+                &encoding.encode(tail).0,
+            ]
+            .concat();
+            let marked = format!("{head}\u{FFFD}{tail}");
+            assert_eq!(
+                decode(&stray),
+                marked,
+                "{} with a stray byte",
+                encoding.name()
+            );
+            let cut = &bytes[..bytes.len() - 2];
+            let mut whole: Vec<char> = lrc.trim_end().chars().collect();
+            whole.pop();
+            let cut_off = format!("{}\u{FFFD}", String::from_iter(whole));
+            assert_eq!(decode(cut), cut_off, "{} cut off", encoding.name());
+            assert!(read(cut).is_some());
+        }
+    }
+
     fn guessed(bytes: &[u8]) -> &'static encoding_rs::Encoding {
         let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
         detector.feed(bytes, true);
@@ -1773,6 +1884,33 @@ mod tests {
             "{cleaned}"
         );
         assert_eq!(timing(lrc).map(|t| t.lines), Some(1));
+    }
+
+    #[test]
+    fn a_time_after_a_space_or_a_tab_reads_as_a_time() {
+        let lrc = "[ti:Lantern Weather]\n [00:01.00]first\n\t[00:05.00]second\n\
+                   [00:09.00] [00:20.00]twice\n";
+        assert_eq!(sung(lrc), "first\nsecond\ntwice\n");
+        assert_eq!(
+            timing(lrc),
+            Some(Timing {
+                lines: 4,
+                first_ms: 1000,
+                last_ms: 20_000
+            })
+        );
+        assert_eq!(
+            shift_lrc(lrc, 0, 0),
+            "[ti:Lantern Weather]\n[00:01.00]first\n[00:05.00]second\n[00:09.00][00:20.00]twice\n"
+        );
+        assert_eq!(until(lrc, 10_000), (lrc.replace(" [00:20.00]", ""), 0));
+        let ctx = crate::clean::lyrics::Context::default();
+        let cleaned = crate::clean::lyrics::clean(lrc, &ctx, &[]);
+        assert_eq!(cleaned.damaged, 0);
+        assert_eq!(
+            cleaned.text,
+            "[ti:Lantern Weather]\n[00:01.00]first\n[00:05.00]second\n[00:09.00] [00:20.00]twice\n"
+        );
     }
 
     #[test]

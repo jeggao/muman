@@ -344,10 +344,11 @@ lyrics, and is said when its song is measured.
 
 A lyrics file in no UTF is read in the older encoding that reads its
 bytes as text rather than as letters of mixed scripts or symbols, as
-Shift-JIS read as Windows-1251 does. A few short lines may read as well
-in two, as a few Hangul syllables' bytes read as Chinese too: `sync`
-then names the one it took, and an `[la:]` line naming their language, as
-`[la:ja]` or `[la:ko]`, settles it.
+Shift-JIS read as Windows-1251 does. A stray byte, or a file cut off
+inside its last character, costs only itself. A few short lines may
+read as well in two, as a few Hangul syllables' bytes read as Chinese
+too: `sync` then names the one it took, and an `[la:]` line naming
+their language, as `[la:ja]` or `[la:ko]`, settles it.
 
 Each rule is a switch under `[tags.clean.<tier>]`, or
 `[lyrics.clean.<tier>]` for lyrics; the song list lists every one.
