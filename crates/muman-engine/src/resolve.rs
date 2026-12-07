@@ -23,7 +23,12 @@
 //!   audio by the bits it uses, and upsampled audio by the rate it
 //!   declares, which its bytes take: ranked by the rate its sound needs,
 //!   a 96 kHz file made from a CD would beat a 48 kHz copy scored alike,
-//!   at twice its size ([`crate::quality::Flags`]).
+//!   at twice its size ([`crate::quality::Flags`]). A copy that may have
+//!   been upsampled from another of its recording, by a resampler that
+//!   leaves an image past the lower rate's half, counts no wider than
+//!   that copy and ranks after it ([`bounded`]): ffmpeg's default
+//!   resampler made a 44.1 kHz recording 25.1 kHz wide at 96 kHz, and its
+//!   samples use every bit a 24-bit file holds.
 //! - Cover: the design its album's songs show ([`crate::album`]), then
 //!   square content, then effective resolution, then fewest block
 //!   artifacts; borders a video frame adds are cropped off, and a banner,
@@ -100,10 +105,13 @@
 //! for Opus, past its own lowpass for AAC, and
 //! [`crate::quality::SMEAR_BANDS`] for any other, whose noise moves the
 //! wall of a lowpass by as much; and of two copies that count alike, one
-//! narrowed to the other by more than that noise ranks after it, so an
-//! Opus or AAC transcode never wins over the file it may have been made
-//! from by a tie-break. Which was made from which no measure says: of a 64 kbit/s
-//! Opus copy measuring 20.6 kHz and its 128 kbit/s MP3 at 16.9, the MP3
+//! narrowed to the other by more than that noise ranks after it, and so
+//! does one within that noise of the other, wider or narrower, in a codec
+//! that fills more than the other's, so an Opus or AAC transcode never
+//! wins over the file it may have been made from by a tie-break: a
+//! 256 kbit/s AAC copy of an MP3 measured a band under it. Which was made
+//! from which no measure says: of a 64 kbit/s Opus copy measuring
+//! 20.6 kHz and its 128 kbit/s MP3 at 16.9, the MP3
 //! wins whichever came first, while an MP3 at 14.8 kHz, from which an
 //! Opus copy would have measured 15.75, bounds nothing. Whole steps alone
 //! do not absorb an encoder's noise, two near-equals straddling a step's
@@ -1758,9 +1766,16 @@ fn audio_why(input: &Input<'_>, chosen: &Scored<'_>, recordings: &Recordings) ->
 /// what an encoder fills in above it, and a step of bandwidth outweighs
 /// all of clipping and every tie-break. Lossy, it counts no wider either
 /// than any copy it may have been made from, one narrower by no more
-/// than its codec fills ([`crate::quality::fill_hz`]); and with it,
-/// whether such a copy narrowed it by more than an encoder's noise moves
-/// a lowpass, a fill that copy then ranks ahead of.
+/// than its codec fills ([`crate::quality::fill_hz`]). In any codec, it
+/// counts no wider than a lossless copy at a lower rate, not made from
+/// lossy audio, it may have been upsampled from: one whose half rate it tops by no
+/// more than [`crate::quality::IMAGE_SHARE`] of it, and no less than that
+/// copy's top mirrored about it, where an image of it begins. With it,
+/// whether it ranks after such a copy: one it may have been upsampled
+/// from, whatever bits it uses, which an upsample fills; one it may have
+/// been made from that narrowed it by more than an encoder's noise moves
+/// a lowpass, a fill; or one within that noise of it, wider or narrower,
+/// in a codec that fills less than its own.
 fn bounded(
     facts: &Facts,
     compared: &[&Aligned],
@@ -1791,19 +1806,35 @@ fn bounded(
         .filter(|(_, other)| lossy || other.clipping < q.clipping)
         .map(|(_, other)| other.bandwidth_hz)
         .reduce(f64::max);
-    let floor = measured - crate::quality::fill_hz(&audio.codec, audio.sample_rate);
+    let fills = crate::quality::fill_hz(&audio.codec, audio.sample_rate);
+    let smear = crate::quality::smear_hz(audio.sample_rate);
+    let floor = measured - fills;
     let made_from = others()
         .filter(|_| lossy)
         .map(|(audio, other)| carried(audio, &other))
         .filter(|hz| *hz >= floor)
         .reduce(f64::min)
         .filter(|hz| *hz < measured);
-    let bandwidth_hz = [cleaner, made_from]
+    let upsampled_from = others()
+        .filter(|(other, _)| other.is_lossless() && !other.flags().band_limited)
+        .filter(|(other, _)| other.sample_rate < audio.sample_rate)
+        .filter(|(other, q)| {
+            let rate = f64::from(other.sample_rate);
+            let reach = rate / 2.0 * (1.0 + crate::quality::IMAGE_SHARE);
+            (rate - q.bandwidth_hz..=reach).contains(&measured)
+        })
+        .map(|(_, q)| q.bandwidth_hz)
+        .reduce(f64::min);
+    let bandwidth_hz = [cleaner, made_from, upsampled_from]
         .into_iter()
         .flatten()
         .fold(measured, f64::min);
+    let alike = others()
+        .filter(|_| lossy)
+        .filter(|(audio, _)| crate::quality::fill_hz(&audio.codec, audio.sample_rate) < fills)
+        .any(|(audio, other)| (floor..=measured + smear).contains(&carried(audio, &other)));
     let filled =
-        made_from.is_some_and(|hz| measured - hz > crate::quality::smear_hz(audio.sample_rate));
+        made_from.is_some_and(|hz| measured - hz > smear) || alike || upsampled_from.is_some();
     Some((AudioQuality { bandwidth_hz, ..q }, filled))
 }
 

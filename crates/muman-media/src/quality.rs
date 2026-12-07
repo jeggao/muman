@@ -35,7 +35,10 @@
 //! - **Real stereo.** One minus the first two channels' squared
 //!   correlation at the lag within 1 ms that best aligns them: mono copied
 //!   into two channels, at two levels or a few samples apart, has next to
-//!   none and counts as mono, as one channel does.
+//!   none and counts as mono, as one channel does. Each excerpt's DC
+//!   offset is taken out of each channel first, as the gate takes it out
+//!   ([`crate::gate`]): an offset both channels share correlates them, and
+//!   a stereo recording shifted by 0.4 of full scale measured as mono.
 //! - **Clipping.** The share of samples in runs at full scale or just under
 //!   the peak, or piled up just under full scale once a lossy codec smeared
 //!   them. Float lossless audio holds samples past full scale unclipped, so
@@ -115,10 +118,18 @@ pub const SOFT_COVER: u32 = 500;
 
 /// Names the measures and their constants; facts measured by another
 /// are measured again, so changing anything below means changing this.
-pub const METHOD: &str = "quality/14";
+pub const METHOD: &str = "quality/15";
+/// The method before each channel's DC offset was taken out of real
+/// stereo: what it measured holds for audio in one channel, and for audio
+/// it measured at least ten times as incoherent as
+/// [`STEREO_INCOHERENCE`], which only an offset of a sixth of the sound's
+/// RMS level or more, opposite in the two channels, raises from mono;
+/// other audio is measured again, as are facts of the methods before it.
+pub const BEFORE_DC: &str = "quality/14";
 /// The method before a picture that is a source of its own, as a cover a
 /// lookup kept, was no cover when it did not decode whole: what it
-/// measured holds, unless a picture did not decode.
+/// measured holds, unless a picture did not decode, or as [`BEFORE_DC`]'s
+/// does not hold.
 pub const BEFORE_WHOLE_FILES: &str = "quality/13";
 /// The method before a TIFF was read as ffmpeg can read one
 /// ([`read_whole`]): what it measured holds, unless a picture did not
@@ -303,6 +314,19 @@ pub const HI_RES_HZ: u32 = 48_000;
 /// upsampled: past the 24 kHz audio at 48 kHz holds, so a 48 kHz master
 /// made larger is caught as a CD is.
 pub const UPSAMPLED_HZ: f64 = 24_500.0;
+/// How far past half the rate of the audio it was upsampled from, as a
+/// share of that half, a copy may measure. A resampler whose filter has
+/// not fallen far by that half lets the band under it through mirrored
+/// above it, an image that begins where the source's own top falls,
+/// mirrored about that half. Upsampled by ffmpeg's default resampler to
+/// 48 to 192 kHz, recordings sounding to 20.7 to 22.05 kHz at 44.1 kHz
+/// measured 24 to 25.5 kHz, and one sounding to 20.2 kHz no wider than
+/// itself; to 96 and 192 kHz, recordings sounding to 24 kHz at 48 kHz
+/// measured 27.4 and 27.8 kHz: 0.16 of the half at the most. Through
+/// soxr none measured past 21.8 kHz; through ffmpeg's resampler with a
+/// `filter_size` of 8, each measured its whole band, an image no share
+/// holds.
+pub const IMAGE_SHARE: f64 = 0.2;
 /// The bandwidth under which lossless audio at [`HI_RES_HZ`] or lower was
 /// made from lossy audio: past the 16 to 17.4 kHz MP3 and AAC at 128
 /// kbit/s reach, under the 20 kHz a converter's own filter stops at.
@@ -719,16 +743,24 @@ fn bits_used(segments: &[Segment]) -> u32 {
     lowest.map_or(0, |zeros| MOST_BITS.saturating_sub(zeros).max(1))
 }
 
-/// One minus the squared correlation of the channels at the lag within
-/// `reach` samples where it is highest, interpolated between whole lags. A
-/// silent channel beside a sounding one is no mono copy, and measures 1.
+/// One minus the squared correlation of the channels, each segment's DC
+/// offset taken out of each, at the lag within `reach` samples where it is
+/// highest, interpolated between whole lags: an offset is no sound, and
+/// one shared by stereo channels correlates them as mono. A silent channel
+/// beside a sounding one is no mono copy, and measures 1.
 fn incoherence(segments: &[Vec<[f32; 2]>], reach: usize) -> f64 {
     let lags = 2 * reach + 1;
     let (mut cross, mut right, mut left) = (vec![0.0; lags], vec![0.0; lags], 0.0);
     for samples in segments.iter().filter(|s| s.len() > 2 * reach) {
         let n = samples.len();
-        let l: Vec<f64> = samples.iter().map(|s| f64::from(s[0])).collect();
-        let r: Vec<f64> = samples.iter().map(|s| f64::from(s[1])).collect();
+        let channel = |c: usize| {
+            let mean = samples.iter().map(|s| f64::from(s[c])).sum::<f64>() / real(n);
+            samples
+                .iter()
+                .map(|s| f64::from(s[c]) - mean)
+                .collect::<Vec<f64>>()
+        };
+        let (l, r) = (channel(0), channel(1));
         let mut energy = vec![0.0; n + 1];
         for (i, x) in r.iter().enumerate() {
             energy[i + 1] = energy[i] + x.powi(2);
@@ -1544,6 +1576,26 @@ mod tests {
                 .unwrap()
                 .is_stereo(STEREO_INCOHERENCE)
         );
+    }
+
+    #[test]
+    fn a_dc_offset_makes_no_stereo_mono() {
+        let shifted = |x: &[f64], dc: f64| x.iter().map(|v| v * 0.03 + dc).collect::<Vec<_>>();
+        let (l, r) = (noise(FFT * 4, 1), noise(FFT * 4, 2));
+        let q = audio(
+            &[stereo(&shifted(&l, 0.4), &shifted(&r, 0.4))],
+            48_000,
+            false,
+        )
+        .unwrap();
+        assert!(q.is_stereo(STEREO_INCOHERENCE), "{q:?}");
+        let q = audio(
+            &[stereo(&shifted(&l, 0.4), &shifted(&l, -0.4))],
+            48_000,
+            false,
+        )
+        .unwrap();
+        assert!(!q.is_stereo(STEREO_INCOHERENCE), "{q:?}");
     }
 
     #[test]

@@ -213,7 +213,7 @@ is written as `1` or `0`. These tags take a value in a set form:
 | `isrc` | An ISRC, kept without the dashes it is often shown with |
 | `bpm` | A number with up to two decimals that rounds to a whole from 1 to 9999, as a format holding whole ones (`TBPM`, `tmpo`) writes it |
 | `barcode` | Its digits |
-| `language` | Any tag for a language, as `ja`, written as its ISO 639-2 code, `jpn`, or ISO 639-3's where 639-2 has none, as `yue`; `xx`, which none names, is refused |
+| `language` | Any tag for a language, as `ja`, written as its ISO 639-2 code, `jpn`, or ISO 639-3's where 639-2 has none, as `yue`; `xx`, which none names, is refused, and `und`, undetermined, sets nothing |
 | `initialkey` | Written as `KEY` and `INITIALKEY` in Vorbis comments; in MP3 as `TKEY` when it is a key that frame holds (`Abm`, `F#`), else as a user text frame |
 
 A song's `language` is the one it is sung in, which decides what its

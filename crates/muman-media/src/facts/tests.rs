@@ -422,6 +422,35 @@ fn facts_of_older_measures_of_audio_that_clips_are_measured_again() {
 }
 
 #[test]
+fn facts_of_older_measures_of_audio_near_mono_are_measured_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    for method in [before_dc(), before_whole_files(), before_sound()] {
+        let mut f = Facts::unreadable(source.rev());
+        f.method.clone_from(&method);
+        f.audio = Some(AudioFacts {
+            channels: 2,
+            quality: Some(AudioQuality {
+                bandwidth_hz: 20_437.0,
+                incoherence: 0.5,
+                clipping: 0.0,
+                bits: 16,
+            }),
+            codec: "flac".into(),
+            ..AudioFacts::default()
+        });
+        assert!(f.holds_for(&source.rev()), "{method}: stereo");
+        let audio = f.audio.as_mut().unwrap();
+        audio.quality.as_mut().unwrap().incoherence = 0.05;
+        assert!(!f.holds_for(&source.rev()), "{method}: measured again");
+        let audio = f.audio.as_mut().unwrap();
+        audio.channels = 1;
+        audio.quality.as_mut().unwrap().incoherence = 0.0;
+        assert!(f.holds_for(&source.rev()), "{method}: one channel");
+    }
+}
+
+#[test]
 fn facts_of_lossy_audio_before_the_lowest_wall_are_measured_again() {
     let dir = tempfile::tempdir().unwrap();
     let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
@@ -989,8 +1018,8 @@ fn quality_pictures() -> Vec<(Vec<u8>, u32, u32)> {
 /// [`quality_pictures`], of a graymap transparent in places, and of one
 /// past what [`quality::MOST_PIXELS`] allows, with [`quality::METHOD`].
 const QUALITY_WRITTEN: (&str, &str) = (
-    "quality/14",
-    "70e878c3c7d12fa9b6edb5efb0ea5d8db180c00f7bc4331e9c73fe1531405c9d",
+    "quality/15",
+    "049a38d3382830b8f804eb9970280108e8557bdb697c20f1613c5b2bdd199cb3",
 );
 
 #[test]

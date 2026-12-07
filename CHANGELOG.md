@@ -278,6 +278,41 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   as `(Spoken)` in `[00:01.00](Spoken) [00:99.00]Lantern`, left its
   words opening with that time, so the line was left out, and nothing
   counted it, or sung at that time too.
+- **A song made from an MP4 gets no `LANGUAGE=und`**: `und`,
+  undetermined, which ffmpeg and most encoders write into every MP4
+  track's header, was taken as the song's language, written into its
+  file and shown by `status`. A source's `und` now offers no language,
+  and one set by hand sets nothing. Each source's tags are read again
+  once, without measuring it again.
+- **A chapter keeps its name whatever order its comments stand in**: in
+  an Ogg, Opus or FLAC source whose `CHAPTER001NAME` comment stands
+  before its `CHAPTER001`, ffmpeg left the name out of the chapter, and
+  the song was written with the chapter untitled, in every format. The
+  name is now taken from the comment ffmpeg leaves.
+- **A stereo recording with a DC offset measures as stereo**: the
+  offset, which both channels shared, was counted as sound the channels
+  have in common, so a recording shifted by 0.4 of full scale measured
+  as mono and lost the pick to a 64 kbit/s MP3 of itself. Each channel's
+  offset is now taken out first. Sources whose audio measured near mono
+  in two channels or more are measured again once.
+- **An AAC or Opus file made from an MP3 never beats the MP3 by the
+  order of `sources`**: a 256 kbit/s AAC copy of an MP3 measured a band
+  under the MP3, both counted alike, and whichever was listed first won.
+  Of copies that count alike within an encoder's noise of each other,
+  one in a codec that fills past a lowpass now ranks after one in a
+  codec that fills less.
+- **A copy upsampled from a CD-rate copy never beats it**: ffmpeg's
+  default resampler leaves an image of the band under 22.05 kHz past
+  it, so a 44.1 kHz recording upsampled to 96 kHz measured 25.1 kHz,
+  and to 48 kHz 24 kHz, and won over its original in either order;
+  made 24-bit, it won on its bits too. Such a copy now counts no wider
+  than the lower-rate lossless copy it may have been made from and
+  ranks after it.
+- **A print of a short exact loop matches itself**: a half-word found
+  more than 32 times in a print does not vote for an offset, so a print
+  made of a few seconds repeated exactly had nothing to vote and came
+  out different from itself and from its copies. When every half-word
+  two prints share is that common, the rarest now vote.
 
 ## [0.11.2] - 2026-11-27
 
