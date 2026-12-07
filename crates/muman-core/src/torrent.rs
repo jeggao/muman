@@ -602,6 +602,7 @@ fn tree_files(
             bail!("not a torrent: its file tree holds what is no dictionary");
         };
         if name.is_empty() {
+            ensure!(!at.is_empty(), "not a torrent: a file with an empty path");
             let Some(Value::Int(length)) = get(inner, "length") else {
                 bail!("not a torrent: a file in its tree with no `length`");
             };

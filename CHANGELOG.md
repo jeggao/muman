@@ -176,6 +176,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   found, then said not to decode, and the lookup was not made again
   before its recheck. A cover whose segments or chunks stop short of
   the end they promise now fails the lookup as an error page does.
+- **A torrent's file that reads as no audio, its torrent holding those
+  bytes, is fetched no more**: muman said it was not fetched again, yet
+  every `sync`, `sync --retry` among them, ran aria2c for it again and
+  measured it again.
+- **A torrent's song file that reads as no audio is not listed**: `add`
+  names it among the files it could not add, as it does a file of your
+  own. It was listed as a song with no artist or title, which every
+  `sync` failed to write.
+- **A torrent's file is kept only once its pieces check**, whatever
+  aria2c says: an aria2c that ended well saying nothing, or said a
+  download finished, had its files kept as they were, so a damaged file
+  taken up with `--from` was listed and `check` found no problem.
+- **A video fetched again that comes under another ID is not kept**:
+  when the page of a source gone from the store brought another video,
+  that file stayed in the store, listed by no song and unsaid. muman
+  names it and removes it.
+- **A torrent with thousands of song files in one folder is quick to
+  add**: what each song file brings was found by reading its whole
+  folder again, so a thousand songs with their lyrics took half a
+  minute, and lyrics named alike but for case far longer.
+- **A v2 torrent naming a file with an empty path is refused**, as a v1
+  torrent is: it was read as a file at the empty path, whose key did
+  not read back.
+- **A file fetched under an ID that begins with a `.` is found in the
+  store**: its file's name began with that `.`, which hid it, so no
+  scan saw the file it was fetched to.
 
 ## [0.11.2] - 2026-11-27
 

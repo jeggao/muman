@@ -60,6 +60,7 @@
 //! unused until the metainfo is back.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -128,12 +129,14 @@ fn kept_in_name(c: char) -> bool {
 
 /// A key's ID as its file's name spells it: each `/` written `⧸`, as
 /// yt-dlp writes one in a name, and each character [`kept_in_name`]
-/// refuses written `%` and its UTF-8 bytes in hex, so a name holds
-/// nothing Windows, FAT or a phone refuses and reads back as the one ID.
-/// A torrent's file is named by lookalikes instead ([`crate::torrent::stored`]),
-/// as its metainfo says what each is; this name is all a fetched file's
-/// key is read from. An ID of letters, digits and `-_.()+,=@!'&~` alone,
-/// as every ID was before others were taken, is named by itself.
+/// refuses written `%` and its UTF-8 bytes in hex, as is a `.` the name
+/// would begin with, which would hide it from every scan: so a name
+/// holds nothing Windows, FAT or a phone refuses and reads back as the
+/// one ID. A torrent's file is named by lookalikes instead
+/// ([`crate::torrent::stored`]), as its metainfo says what each is; this
+/// name is all a fetched file's key is read from. An ID of letters,
+/// digits and `-_.()+,=@!'&~` alone, as every ID was before others were
+/// taken, is named by itself, but for that `.`.
 fn stored_id(id: &str) -> String {
     let mut out = String::with_capacity(id.len());
     for (n, part) in id.split('/').enumerate() {
@@ -141,7 +144,7 @@ fn stored_id(id: &str) -> String {
             out.push('⧸');
         }
         for c in part.chars() {
-            if kept_in_name(c) {
+            if kept_in_name(c) && !(c == '.' && out.is_empty()) {
                 out.push(c);
             } else {
                 for b in c.encode_utf8(&mut [0; 4]).bytes() {
@@ -363,11 +366,13 @@ pub fn is_disc_folder(name: &str) -> bool {
 /// folder's `COVER.JPG` covers it.
 #[must_use]
 pub fn named_as(a: &Path, b: &Path) -> bool {
-    let stem = |p: &Path| {
-        p.file_stem()
-            .map(|s| crate::relpath::to_portable(Path::new(s)).to_lowercase())
-    };
-    a.parent() == b.parent() && stem(a) == stem(b)
+    a.parent() == b.parent() && folded_stem(a) == folded_stem(b)
+}
+
+/// The stem of `p` as [`named_as`] compares it, blind to case.
+fn folded_stem(p: &Path) -> Option<String> {
+    p.file_stem()
+        .map(|s| crate::relpath::to_portable(Path::new(s)).to_lowercase())
 }
 
 #[must_use]
@@ -845,7 +850,7 @@ impl Store {
                 let files = self.torrents.get(t.hash())?;
                 let kind = *files.get(t.path())?;
                 let (lyrics, covers) = if kind == Kind::Media {
-                    sidecars(files, t.path(), true)
+                    sidecars(&Folders::around(files, t.path()), t.path(), true)
                 } else {
                     (None, Vec::new())
                 };
@@ -862,7 +867,7 @@ impl Store {
                 let rel = manual.path();
                 let kind = *self.manual.get(rel)?;
                 let (lyrics, covers) = if kind == Kind::Media {
-                    sidecars(&self.manual, rel, false)
+                    sidecars(&Folders::around(&self.manual, rel), rel, false)
                 } else {
                     (None, Vec::new())
                 };
@@ -1154,50 +1159,35 @@ impl Store {
     }
 }
 
-/// The `.lrc` and pictures that come with the song file `rel` among
-/// `files`, a folder's or a torrent's: named as it is in any case, those
-/// in its own case first, and none named in its case as another song
-/// file is; then its folder's cover, or, with none of its own, the cover
-/// of the album folder its disc's folder is in. `top_is_album` where the
-/// folder `files` are in, the empty path, may be that album folder, as a
-/// torrent's is and the manual folder is not.
+/// The `.lrc` and pictures that come with the song file `rel` among the
+/// files of `folders`, a folder's or a torrent's: named as it is in any
+/// case, those in its own case first, and none named in its case as
+/// another song file is; then its folder's cover, or, with none of its
+/// own, the cover of the album folder its disc's folder is in.
+/// `top_is_album` where the folder `files` are in, the empty path, may be
+/// that album folder, as a torrent's is and the manual folder is not.
 fn sidecars(
-    files: &BTreeMap<PathBuf, Kind>,
+    folders: &Folders<'_>,
     rel: &Path,
     top_is_album: bool,
 ) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let stem = rel.with_extension("");
+    let stem = rel.file_stem();
     let folder = rel.parent().unwrap_or(Path::new(""));
-    let here: Vec<(&PathBuf, Kind)> = in_folder(files, folder).collect();
-    let another_s = |p: &Path| {
-        here.iter().any(|(m, k)| {
-            *k == Kind::Media && *m != rel && m.with_extension("") == p.with_extension("")
-        })
-    };
-    let named = |kind: Kind| -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = here
-            .iter()
-            .filter(|(p, k)| *k == kind && named_as(p, rel))
-            .filter(|(p, _)| p.with_extension("") == stem || !another_s(p))
-            .map(|(p, _)| (*p).clone())
-            .collect();
-        found.sort_by_key(|p| p.with_extension("") != stem);
-        found
-    };
-    let lyrics = named(Kind::Lyrics).into_iter().next();
-    let mut covers = named(Kind::Image);
-    let of_folder = |files: &mut dyn Iterator<Item = (&PathBuf, Kind)>| -> Vec<PathBuf> {
-        files
-            .filter(|(p, k)| {
-                *k == Kind::Image
-                    && p.file_stem()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|s| FOLDER_COVERS.contains(&s.to_ascii_lowercase().as_str()))
-            })
-            .map(|(p, _)| p.clone())
-            .collect()
-    };
-    let mut own = of_folder(&mut here.iter().copied());
+    let none = Folder::default();
+    let here = folders.0.get(folder).unwrap_or(&none);
+    let another_s =
+        |p: &Path| (here.songs.get(&p.file_stem())).is_some_and(|s| s.iter().any(|m| *m != rel));
+    let alike = (here.alike.get(&folded_stem(rel))).map_or(&[][..], Vec::as_slice);
+    let exact = (here.exact.get(&stem)).map_or(&[][..], Vec::as_slice);
+    let lyrics = (exact.iter().find(|(_, k)| *k == Kind::Lyrics))
+        .or_else(|| (alike.iter()).find(|(p, k)| *k == Kind::Lyrics && !another_s(p)))
+        .map(|(p, _)| p.to_path_buf());
+    let mut covers: Vec<&Path> = (alike.iter())
+        .filter(|(p, k)| *k == Kind::Image && (p.file_stem() == stem || !another_s(p)))
+        .map(|(p, _)| *p)
+        .collect();
+    covers.sort_by_key(|p| p.file_stem() != stem);
+    let mut own = here.covers.as_slice();
     let disc = folder
         .file_name()
         .is_some_and(|n| is_disc_folder(&n.to_string_lossy()));
@@ -1206,7 +1196,7 @@ fn sidecars(
     let album = || {
         folder.parent().filter(|p| {
             (top_is_album || !p.as_os_str().is_empty())
-                && !in_folder(files, p).any(|(_, k)| k == Kind::Media)
+                && !folders.0.get(p).is_some_and(|f| f.songs_in)
         })
     };
     if covers.is_empty()
@@ -1214,18 +1204,125 @@ fn sidecars(
         && disc
         && let Some(album) = album()
     {
-        own = of_folder(&mut in_folder(files, album));
+        own = folders
+            .0
+            .get(album)
+            .map_or(&[][..], |f| f.covers.as_slice());
     }
     covers.extend(own);
-    (lyrics, covers)
+    (lyrics, covers.into_iter().map(Path::to_path_buf).collect())
+}
+
+/// The files of a folder or a torrent as [`sidecars`] reads them, each
+/// folder's apart, read once: what each song file brings is then found
+/// by its name, where reading the folder again for each took minutes for
+/// a torrent of thousands of songs in one folder, and hours where their
+/// lyrics were named alike but for case.
+#[derive(Debug, Default)]
+struct Folders<'a>(HashMap<&'a Path, Folder<'a>>);
+
+/// The files of one folder, each list in path order. Within a folder, a
+/// file's stem names it as its path without its extension would.
+#[derive(Debug, Default)]
+struct Folder<'a> {
+    /// Its lyrics and pictures by their stems as [`named_as`] compares them.
+    alike: HashMap<Option<String>, Vec<(&'a Path, Kind)>>,
+    /// Its lyrics and pictures by their stems.
+    exact: HashMap<Option<&'a OsStr>, Vec<(&'a Path, Kind)>>,
+    /// Its song files by their stems.
+    songs: HashMap<Option<&'a OsStr>, Vec<&'a Path>>,
+    /// Whether it holds a song file.
+    songs_in: bool,
+    /// Its cover pictures, named as [`FOLDER_COVERS`] says.
+    covers: Vec<&'a Path>,
+}
+
+impl<'a> Folders<'a> {
+    /// `files`, in path order, by their folders.
+    fn new(files: impl IntoIterator<Item = (&'a Path, Kind)>) -> Self {
+        let mut folders: HashMap<&'a Path, Folder<'a>> = HashMap::new();
+        for (p, kind) in files {
+            let f = (folders.entry(p.parent().unwrap_or(Path::new("")))).or_default();
+            if kind == Kind::Media {
+                f.songs_in = true;
+                f.songs.entry(p.file_stem()).or_default().push(p);
+            } else {
+                f.add(p, kind, None);
+            }
+        }
+        Self(folders)
+    }
+
+    /// The folders of `files` [`sidecars`] reads for the song file `rel`,
+    /// as much of them as it reads: its own folder's lyrics and pictures
+    /// named as `rel`, the song files named as one of them, and its cover;
+    /// where its folder is a disc's, the cover of the one above and
+    /// whether that holds a song file.
+    fn around(files: &'a BTreeMap<PathBuf, Kind>, rel: &'a Path) -> Self {
+        let folder = rel.parent().unwrap_or(Path::new(""));
+        let alike = folded_stem(rel);
+        let mut here = Folder::default();
+        let mut songs = Vec::new();
+        for (p, kind) in in_folder(files, folder) {
+            if kind == Kind::Media {
+                songs.push(p.as_path());
+            } else {
+                here.add(p, kind, Some(&alike));
+            }
+        }
+        here.songs_in = !songs.is_empty();
+        for m in songs
+            .into_iter()
+            .filter(|m| here.exact.contains_key(&m.file_stem()))
+        {
+            here.songs.entry(m.file_stem()).or_default().push(m);
+        }
+        let disc = folder
+            .file_name()
+            .is_some_and(|n| is_disc_folder(&n.to_string_lossy()));
+        let mut folders = HashMap::from([(folder, here)]);
+        if let Some(above) = folder.parent().filter(|_| disc) {
+            let mut album = Folder::default();
+            for (p, kind) in in_folder(files, above) {
+                album.songs_in |= kind == Kind::Media;
+                if kind == Kind::Image && is_cover(p) {
+                    album.covers.push(p);
+                }
+            }
+            folders.insert(above, album);
+        }
+        Self(folders)
+    }
+}
+
+impl<'a> Folder<'a> {
+    /// Take in `p`, a lyrics file or a picture of `kind`, but for one not
+    /// named as `alike` says where that is given, unless it is a cover.
+    fn add(&mut self, p: &'a Path, kind: Kind, alike: Option<&Option<String>>) {
+        if kind == Kind::Image && is_cover(p) {
+            self.covers.push(p);
+        }
+        let folded = folded_stem(p);
+        if alike.is_some_and(|a| *a != folded) {
+            return;
+        }
+        self.exact.entry(p.file_stem()).or_default().push((p, kind));
+        self.alike.entry(folded).or_default().push((p, kind));
+    }
+}
+
+/// Whether the picture `p` is named as its folder's cover is.
+fn is_cover(p: &Path) -> bool {
+    (p.file_stem().and_then(|s| s.to_str()))
+        .is_some_and(|s| FOLDER_COVERS.iter().any(|c| s.eq_ignore_ascii_case(c)))
 }
 
 /// The files of `files` in `folder` itself, in path order: a path sorts
 /// by its parts, so every path below `folder` follows it, together.
-fn in_folder<'a>(
+fn in_folder<'a, 'b>(
     files: &'a BTreeMap<PathBuf, Kind>,
-    folder: &'a Path,
-) -> impl Iterator<Item = (&'a PathBuf, Kind)> {
+    folder: &'b Path,
+) -> impl Iterator<Item = (&'a PathBuf, Kind)> + use<'a, 'b> {
     files
         .range::<Path, _>((
             std::ops::Bound::Included(folder),
@@ -1247,10 +1344,11 @@ pub fn brought_by(files: &[&Path], songs: &[&Path]) -> BTreeSet<PathBuf> {
         .filter_map(|f| Some((f.to_path_buf(), kind_of(f)?)))
         .filter(|(f, k)| *k != Kind::Media || listed.contains(f.as_path()))
         .collect();
+    let folders = Folders::new(kinds.iter().map(|(p, k)| (p.as_path(), *k)));
     songs
         .iter()
         .flat_map(|s| {
-            let (lyrics, covers) = sidecars(&kinds, s, true);
+            let (lyrics, covers) = sidecars(&folders, s, true);
             lyrics.into_iter().chain(covers)
         })
         .collect()
@@ -1589,6 +1687,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_fetched_under_an_id_beginning_with_a_dot_is_not_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sources/yt-dlp");
+        let key = SourceKey::parse("files.example:.lantern").unwrap();
+        let staged = touch(dir.path(), "sources/yt-dlp/.incoming/Generic/.lantern.mp3");
+        let placed = place(&root, &key, &staged).unwrap();
+        assert_eq!(placed, root.join("files.example").join("%2Elantern.mp3"));
+        let store = Store::scan(&dirs(dir.path())).unwrap();
+        assert_eq!(store.locate(&key).unwrap().path, placed);
+    }
+
+    #[test]
     fn a_file_fetched_is_placed_at_its_key_and_replaces_the_key_s_other() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("sources/yt-dlp");
@@ -1808,6 +1918,35 @@ mod tests {
             assert_eq!(tide("Tide/tide.flac"), Some(lrc));
             assert_eq!(tide("Tide/Tide.flac"), None);
         }
+    }
+
+    #[test]
+    fn a_thousand_songs_in_one_folder_named_alike_but_for_case_each_bring_their_own_lyrics() {
+        let name = |i: usize| -> String {
+            ("abcdefghij".chars().enumerate())
+                .map(|(n, c)| {
+                    if i >> n & 1 == 1 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        let songs: Vec<PathBuf> = (0..1000)
+            .map(|i| format!("{}.flac", name(i)).into())
+            .collect();
+        let lyrics: Vec<PathBuf> = (0..1000)
+            .map(|i| format!("{}.lrc", name(i)).into())
+            .collect();
+        let picture = PathBuf::from("ABCDEFGHIJ.jpg");
+        let all: Vec<&Path> = (songs.iter().chain(&lyrics).chain([&picture]))
+            .map(PathBuf::as_path)
+            .collect();
+        let songs: Vec<&Path> = songs.iter().map(PathBuf::as_path).collect();
+        let mut want: BTreeSet<PathBuf> = lyrics.iter().cloned().collect();
+        want.insert(picture.clone());
+        assert_eq!(brought_by(&all, &songs), want);
     }
 
     #[test]

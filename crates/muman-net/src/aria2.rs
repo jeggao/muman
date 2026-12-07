@@ -57,13 +57,16 @@
 //! (`--index-out`), so aria2c never writes a path the torrent names,
 //! which may not suit this system, and a fetch interrupted resumes at the
 //! same paths, its pieces checked again (`--check-integrity`). Pieces
-//! overlap the files next to a selected one, which aria2c writes in part
-//! and removes once done. A file aria2c has not finished may have holes
-//! where pieces came out of order, whatever its size, so a torrent the
-//! run did not finish has placed only each file whose every piece checks
-//! against its metainfo ([`crate::torrent::checks`]): one piece that
-//! never does, as archive.org's torrents hold of a file changed since,
-//! keeps the rest of the torrent from no one.
+//! overlap the files next to a selected one, which aria2c writes in part,
+//! kept beside it until every file is placed, so its pieces can be checked
+//! again. A file aria2c has not finished may have holes where pieces came
+//! out of order, whatever its size, and aria2c's word that a run finished
+//! is not taken either, as one that exits saying nothing gives it: a file
+//! is placed only once every piece it spans checks against its metainfo
+//! ([`crate::torrent::checks`]), read once more after aria2c's own check,
+//! and the rest stays to resume. One piece that never checks, as
+//! archive.org's torrents hold of a file changed since, keeps the rest of
+//! the torrent from no one.
 //!
 //! Each second aria2c says how far each download has got, as
 //! `20MiB/40MiB(50%)`: the bytes it has, of how many, and their share.
@@ -421,11 +424,7 @@ fn fetch_entry(metainfo: &Path, dir: &Path, files: &[&File], beside: &[&File]) -
 #[must_use]
 pub fn fetch_command(places: &Places<'_>, downloads: usize, input: &Path) -> Vec<OsString> {
     let mut cmd = common(places, downloads, input);
-    cmd.extend([
-        "--continue=true".into(),
-        "--check-integrity=true".into(),
-        "--bt-remove-unselected-file=true".into(),
-    ]);
+    cmd.extend(["--continue=true".into(), "--check-integrity=true".into()]);
     cmd.push(input_arg(input));
     cmd
 }
@@ -863,16 +862,22 @@ pub fn fetch_all<R: Runner, W: Write>(
 }
 
 /// Place each file of `wanted` a finished fetch wrote at its key's
-/// place.
+/// place, but one whose pieces do not all check, which stays to be
+/// fetched again.
 // Removes a torrent's unfinished folder once its files are placed.
 #[expect(clippy::disallowed_methods)]
 fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Result<Fetched> {
     let meta = wanted.meta;
     let dir = places.partial.join(meta.hash());
+    let at = |f: &File| dir.join(index_path(f));
+    // Each is checked before any moves: a piece may span the next.
+    let whole: Vec<bool> = (wanted.files.iter())
+        .map(|f| crate::torrent::checks(meta, f, at))
+        .collect();
     let mut fetched = Fetched::default();
     let mut unplaced = Vec::new();
-    for file in &wanted.files {
-        let from = dir.join(index_path(file));
+    for (file, whole) in wanted.files.iter().zip(whole) {
+        let from = at(file);
         let SourceKey::Torrent(key) = meta.key(file) else {
             continue;
         };
@@ -881,6 +886,13 @@ fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Res
                 out,
                 &format!("aria2c finished without {}", file.path.display()),
             )?;
+            continue;
+        }
+        if !whole {
+            unplaced.push(format!(
+                "aria2c finished {}, but its pieces do not check",
+                file.path.display()
+            ));
             continue;
         }
         if let Err(e) = put(places, key, &from, &mut fetched) {

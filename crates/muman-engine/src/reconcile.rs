@@ -1037,13 +1037,11 @@ pub fn as_foretold(
 #[cfg(test)]
 mod tests;
 
-/// Whether `key`'s file reads as none now, its Measure failure applying:
+/// Whether `key`'s file reads as none now, its failure to read applying:
 /// no song is made from it, and its song is held as it was rather than
 /// written from bytes that do not read.
 #[must_use]
 pub fn unread(state: &State, store: &Store, key: &SourceKey) -> bool {
-    (state.failures.get(key)).is_some_and(|f| {
-        f.step == crate::state::Step::Measure
-            && f.applies(store.locate(key).as_ref(), state.facts.get(key))
-    })
+    (state.failures.get(key))
+        .is_some_and(|f| f.unread() && f.applies(store.locate(key).as_ref(), state.facts.get(key)))
 }

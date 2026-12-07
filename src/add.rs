@@ -101,8 +101,9 @@ pub(crate) fn run<R: Runner, W: Write>(
         copied.finish()?;
         let mut proposals = imported?;
         if !torrents.is_empty() {
+            let given = (torrents.as_slice(), request.from);
             let (fine, found) =
-                add_torrents(job, (runner, http), &torrents, request.from, &mut run, out)?;
+                add_torrents(job, (runner, http), given, (&mut run, &mut unread), out)?;
             ok &= fine;
             proposals.extend(found);
         }
@@ -883,16 +884,17 @@ fn names_a_torrent(input: &str) -> bool {
 /// The longest a `.torrent` file named by its address takes to arrive.
 const METAINFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Fetch each torrent `inputs` names, its metainfo kept and recorded, and
-/// propose each of its song files no song lists: whether every one was
-/// fetched, and the proposals. Every magnet link's metainfo is asked for
-/// in one aria2c run, and every torrent's files fetched in one more.
+/// Fetch each torrent `inputs` names, taken up `from` a folder where
+/// given, its metainfo kept and recorded, and propose each of its song
+/// files no song lists, one that reads as no audio noted in `unread`:
+/// whether every one was fetched, and the proposals. Every magnet link's
+/// metainfo is asked for in one aria2c run, and every torrent's files
+/// fetched in one more.
 fn add_torrents<R: Runner, W: Write>(
     job: &Job,
     (runner, http): (&R, &(dyn HttpTransport + Sync)),
-    inputs: &[&String],
-    from: Option<&Path>,
-    run: &mut dyn Recorder,
+    (inputs, from): (&[&String], Option<&Path>),
+    (run, unread): (&mut dyn Recorder, &mut Vec<String>),
     out: &mut W,
 ) -> Result<(bool, Vec<Proposal>)> {
     let dirs = &job.dirs;
@@ -990,7 +992,7 @@ fn add_torrents<R: Runner, W: Write>(
         .iter()
         .filter(|m| !failed.contains(m.hash()))
         .collect();
-    let proposals = propose_torrents(out, places.store, &fetched, &known)?;
+    let proposals = propose_torrents((runner, out), places.store, &fetched, &known, unread)?;
     Ok((ok, proposals))
 }
 
@@ -1004,12 +1006,14 @@ fn stop_on_tool<T>(result: Result<T>) -> Result<Result<T>> {
 }
 
 /// Propose each song file of `metas` that is in the store, `root`, and
-/// no song lists or removed, `known`.
-fn propose_torrents<W: Write>(
-    out: &mut W,
+/// no song lists or removed, `known`, but one that reads as no audio,
+/// noted in `unread` as a file of one's own is.
+fn propose_torrents<R: Runner, W: Write>(
+    (runner, out): (&R, &mut W),
     root: &Path,
     metas: &[&crate::torrent::Metainfo],
     known: &BTreeSet<SourceKey>,
+    unread: &mut Vec<String>,
 ) -> Result<Vec<Proposal>> {
     let mut proposals = Vec::new();
     for meta in metas {
@@ -1037,16 +1041,24 @@ fn propose_torrents<W: Write>(
         if songs.is_empty() {
             ui::warning(out, &format!("{} holds no song file", meta.name))?;
         }
-        proposals.extend(
-            songs
-                .into_iter()
-                .filter(|(key, _)| !known.contains(key))
-                .map(|(key, label)| Proposal {
+        let new: Vec<(SourceKey, String)> = (songs.into_iter())
+            .filter(|(key, _)| !known.contains(key))
+            .collect();
+        let reads = crate::parallel::map(&new, crate::parallel::builds(), |(key, _)| match key {
+            SourceKey::Torrent(k) => reads_as_audio(runner, &store::torrent_path(root, k)),
+            _ => true,
+        });
+        for ((key, label), reads) in new.into_iter().zip(reads) {
+            if reads {
+                proposals.push(Proposal {
                     sources: vec![key],
                     album: None,
                     label,
-                }),
-        );
+                });
+            } else {
+                unread.push(format!("{}: {label}, which reads as no audio", meta.name));
+            }
+        }
     }
     Ok(proposals)
 }

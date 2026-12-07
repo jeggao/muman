@@ -85,6 +85,8 @@ impl Runner for Net {
             .flat_map(|u| match u.as_str() {
                 "https://own" | "https://album" => vec!["vid00000009", "vid00000010"],
                 "https://v" => vec!["vid00000009"],
+                // An address that brings another video now.
+                "https://www.youtube.com/watch?v=vid00000012" => vec!["vid00000013"],
                 u => u
                     .strip_prefix("https://www.youtube.com/watch?v=")
                     .into_iter()
@@ -325,6 +327,53 @@ fn missing_sources_are_fetched_again_without_the_archive() {
             .unwrap()
             .has(&SourceKey::youtube("vid00000009"))
     );
+}
+
+#[test]
+fn a_source_fetched_again_as_another_video_is_not_kept() {
+    let s = setup();
+    std::fs::create_dir_all(&s.dirs.home).unwrap();
+    std::fs::write(
+        s.dirs.manifest(),
+        "version = 1\n[[song]]\nsources = [\"youtube.com:vid00000012\"]\n",
+    )
+    .unwrap();
+    let manifest = Manifest::load(&s.dirs.home).unwrap();
+    let store = Store::scan(&s.dirs).unwrap();
+    let ytdlp = s.dirs.ytdlp();
+    let temp = s.dir.path().join("temp");
+    let fetcher = Fetcher {
+        store: &ytdlp,
+        temp: &temp,
+        partial: &temp,
+        plugins: None,
+        sites: &crate::sites::Sites::default(),
+        options: &crate::settings::Ytdlp::default(),
+        passed: &crate::download::Passed::default(),
+        live: false,
+        runs: Cell::new(0),
+    };
+    let mut out = Vec::new();
+    let (ok, failed) = Acquire {
+        runner: &Net::default(),
+        fetcher: &fetcher,
+        out: &mut out,
+        known: manifest.keys(),
+        removed: BTreeSet::new(),
+        store: &store,
+    }
+    .missing(&manifest, &BTreeMap::new(), false)
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!ok, "{text}");
+    assert_eq!(failed[0].0, SourceKey::youtube("vid00000012"));
+    assert!(
+        text.contains("yt-dlp brought youtube.com:vid00000013, which was not asked for"),
+        "{text}"
+    );
+    let store = Store::scan(&s.dirs).unwrap();
+    assert!(!store.has(&SourceKey::youtube("vid00000013")), "{text}");
+    assert!(store.leftovers().is_empty(), "{:?}", store.leftovers());
 }
 
 #[test]

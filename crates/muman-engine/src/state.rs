@@ -652,8 +652,9 @@ pub struct Failure {
     /// Seconds since the Unix epoch.
     pub last: u64,
     /// How the source was read when a measure failed
-    /// ([`crate::facts::reading`]); empty for any other step, and for a
-    /// measure that failed before muman kept it.
+    /// ([`crate::facts::reading`]), as a mend keeps it whose file does not
+    /// read either; empty for any other step, and for a measure that
+    /// failed before muman kept it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reader: String,
 }
@@ -669,8 +670,9 @@ pub enum Step {
     Refetch,
     /// Mending a torrent's damaged file, which cannot be done: it holds
     /// every byte its torrent names, so each peer's copy is damaged
-    /// alike. It is not fetched, `--retry` or not; the file changing, and
-    /// measured again, starts over.
+    /// alike. It is not fetched, `--retry` or not, nor when the file does
+    /// not read either; the file changing, and measured again, starts
+    /// over.
     Mend,
 }
 
@@ -731,12 +733,21 @@ impl Failure {
 
     /// Whether a source at revision `rev`, which muman reads as `reader`
     /// says ([`crate::facts::reading`]), is due to be read again: as
-    /// [`Self::due`] says, or, for a measure that failed, once muman reads
-    /// it otherwise than the way that failed, so a reading mended reads
-    /// what it failed on.
+    /// [`Self::due`] says, or, for a file that failed to read, once it
+    /// changes or muman reads it otherwise than the way that failed, so a
+    /// reading mended reads what it failed on.
     #[must_use]
     pub fn due_to_read(&self, rev: &str, reader: &str, now: u64) -> bool {
-        self.due(Some(rev), now) || self.step == Step::Measure && self.reader != reader
+        self.due(Some(rev), now)
+            || self.unread() && (self.rev.as_deref() != Some(rev) || self.reader != reader)
+    }
+
+    /// Whether the file failed to read: a measure failed, or failed where
+    /// a mend stands, as a torrent's file whose own bytes do not read
+    /// leaves it.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.step == Step::Measure || self.step == Step::Mend && !self.reader.is_empty()
     }
 }
 
@@ -1128,8 +1139,16 @@ impl State {
     }
 
     /// Record that measuring `key` at revision `rev`, read as `reader`
-    /// says ([`crate::facts::reading`]), failed as `error` says.
+    /// says ([`crate::facts::reading`]), failed as `error` says. A mend
+    /// noted at `rev` stands, keeping `reader`: a measure in its place
+    /// would have the file fetched again, which brings the same bytes.
     pub fn record_unread(&mut self, key: &SourceKey, rev: String, reader: String, error: String) {
+        let mended = (self.failures.get_mut(key))
+            .filter(|f| f.step == Step::Mend && f.rev.as_deref() == Some(rev.as_str()));
+        if let Some(f) = mended {
+            f.reader = reader;
+            return;
+        }
         self.record_failure(key, Step::Measure, Some(rev), error);
         if let Some(f) = self.failures.get_mut(key) {
             f.reader = reader;
@@ -1493,6 +1512,22 @@ mod tests {
             before.due_to_read("1", "read/1", 0),
             "kept before readers were"
         );
+    }
+
+    #[test]
+    fn a_mend_stands_where_its_file_does_not_read_until_the_file_changes() {
+        let mut state = State::default();
+        let key = SourceKey::Manual("a.flac".into());
+        state.record_failure(&key, Step::Mend, Some("1".into()), "its own bytes".into());
+        state.record_unread(&key, "1".into(), "read/1".into(), "no audio".into());
+        let mended = &state.failures[&key];
+        assert_eq!((mended.step, mended.count), (Step::Mend, 1));
+        assert!(mended.unread());
+        assert!(!mended.due_to_read("1", "read/1", 0), "not again as it was");
+        assert!(mended.due_to_read("2", "read/1", 0), "the file changed");
+
+        state.record_unread(&key, "2".into(), "read/1".into(), "no audio".into());
+        assert_eq!(state.failures[&key].step, Step::Measure);
     }
 
     #[test]
