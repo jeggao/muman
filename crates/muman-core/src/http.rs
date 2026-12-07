@@ -171,11 +171,12 @@ fn excerpt(body: &[u8]) -> String {
 }
 
 /// How long a `Retry-After` asks to wait from `now`: its seconds, or
-/// until its date.
+/// until its date; seconds past what 64 bits hold ask for the longest
+/// wait there is.
 fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let value = value.trim();
-    if let Ok(secs) = value.parse::<u64>() {
-        return Some(Duration::from_secs(secs));
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(value.parse().map_or(Duration::MAX, Duration::from_secs));
     }
     let date = httpdate::parse_http_date(value).ok()?;
     Some(date.duration_since(now).unwrap_or_default())
@@ -841,6 +842,10 @@ mod tests {
     fn retry_after_is_read_in_seconds_or_as_a_date() {
         let now = UNIX_EPOCH + Duration::from_secs(784_111_717);
         assert_eq!(retry_after(" 30 ", now), Some(Duration::from_secs(30)));
+        assert!(
+            retry_after("99999999999999999999", now).is_some_and(|d| d > MAX_ASKED),
+            "seconds past what 64 bits hold ask for longer than any"
+        );
         assert_eq!(
             retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now),
             Some(Duration::from_secs(60))

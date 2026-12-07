@@ -7450,6 +7450,101 @@ fn a_song_on_no_album_finds_its_album_on_musicbrainz_once() {
 }
 
 #[test]
+fn a_record_s_album_is_said_on_one_line() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = Fake::default().probe(".flac", &FLAC.replace(r#""ALBUM": "Record", "#, ""));
+    let search = format!(
+        r#"{{"recordings": [{}]}}"#,
+        recording("track").replace("Glass Orchards", "Glass\\nAdded: Orchards")
+    );
+    let server = Server::default().answer("/ws/2/recording?query=", &search);
+    let mut out = Vec::new();
+    let ok = run_with(
+        &s.job(&["sync"]),
+        &fake,
+        &server,
+        None,
+        &mut out,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(ok, "{text}");
+    assert!(text.contains("on Glass\u{FFFD}Added: Orchards"), "{text}");
+}
+
+#[test]
+fn a_record_answered_under_another_id_is_listed_under_that_id() {
+    const MERGED: &str = "00000000-0000-4000-8000-0000000000fe";
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = Fake::default().probe(".flac", &FLAC.replace(r#""ALBUM": "Record", "#, ""));
+    let run = |server: &Server, args: &[&str]| {
+        let mut out = Vec::new();
+        let ok = run_with(&s.job(args), &fake, server, None, &mut out, &mut Vec::new()).unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let listed = |id: &str| {
+        vec![vec![
+            SourceKey::Manual("a.flac".into()),
+            SourceKey::parse(&format!("musicbrainz:{id}")).unwrap(),
+        ]]
+    };
+    let written = || {
+        s.dir
+            .path()
+            .join("lib/Artist/Glass Orchards/04 Song.flac")
+            .exists()
+    };
+    let search = format!(r#"{{"recordings": [{}]}}"#, recording("track"));
+    let merged = Server::default().answer(
+        &format!("/ws/2/recording/{MBID}?"),
+        &recording("tracks").replace(MBID, MERGED),
+    );
+
+    let (ok, text) = run(
+        &Server::default().answer("/ws/2/recording?query=", &search),
+        &["sync"],
+    );
+    assert!(ok && written(), "{text}");
+    std::fs::remove_file(
+        s.dir
+            .path()
+            .join(format!("home/sources/musicbrainz/{MBID}.json")),
+    )
+    .unwrap();
+    let (ok, text) = run(&merged, &["sync"]);
+    assert!(ok, "{text}");
+    assert_eq!(s.songs(), listed(MERGED), "{text}");
+    assert!(written(), "{text}");
+    let again = Server::default();
+    let (ok, text) = run(&again, &["sync"]);
+    assert!(ok, "{text}");
+    assert!(again.asked.lock().unwrap().is_empty(), "{text}");
+
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let run = |server: &Server, args: &[&str]| {
+        let mut out = Vec::new();
+        let ok = run_with(&s.job(args), &fake, server, None, &mut out, &mut Vec::new()).unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let (ok, text) = run(
+        &Server::default().answer("/ws/2/recording?query=", &search),
+        &["sync"],
+    );
+    assert!(ok, "{text}");
+    let (ok, text) = run(&merged, &["sync", "--rematch"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(&format!("in place of musicbrainz:{MBID}")),
+        "{text}"
+    );
+    assert_eq!(s.songs(), listed(MERGED), "{text}");
+}
+
+#[test]
 fn an_acoustid_lookup_keeps_every_recording_it_named_with_its_releases() {
     let s = Setup::new();
     s.file("home/sources/manual/a.flac");
@@ -7611,6 +7706,57 @@ fn lookups_on_a_network_that_is_down_wait_for_the_next_run_unrecorded() {
         text.contains("lyrics from LRCLIB"),
         "asked again at once: {text}"
     );
+}
+
+#[test]
+fn a_song_whose_acoustid_lookup_waits_for_the_next_run_is_not_searched_for_by_name() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let fake = flacs().print("a.flac", words(1600, 1));
+    let sync = |server: &Server| {
+        let mut out = Vec::new();
+        let ok = run_with(
+            &s.job(&["sync"]),
+            &fake,
+            server,
+            None,
+            &mut out,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        (ok, String::from_utf8(out).unwrap())
+    };
+    let searched = |server: &Server| {
+        server
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains("/ws/2/recording?"))
+    };
+    let refusing = Server::default()
+        .refuse("/v2/lookup")
+        .answer("/api/get?", RECORD);
+    let (_, text) = sync(&refusing);
+    assert!(
+        text.contains("AcoustID refuses requests for going too fast: 1 lookup(s) on acoustid wait"),
+        "{text}"
+    );
+    assert!(text.contains("lyrics from LRCLIB"), "{text}");
+    assert!(!searched(&refusing), "{text}");
+
+    let answer = format!(
+        r#"{{"status": "ok", "results": [{{"id": "x", "score": 0.95, "recordings": [
+            {{"id": "{MBID}", "title": "Song", "duration": 200, "sources": 9,
+              "artists": [{{"name": "Artist"}}]}}]}}]}}"#
+    );
+    let back = Server::default()
+        .answer("/v2/lookup?", &answer)
+        .answer(&format!("/ws/2/recording/{MBID}?"), &recording("tracks"));
+    let (ok, text) = sync(&back);
+    assert!(ok, "{text}");
+    assert!(text.contains("by its fingerprint on AcoustID"), "{text}");
+    assert!(!searched(&back), "{text}");
 }
 
 #[test]
@@ -9275,7 +9421,7 @@ fn an_album_with_a_soft_cover_finds_one_on_the_cover_art_archive_once() {
         .answer("/ws/2/release-group?query=", &search)
         .answer_bytes(
             &format!("/release-group/{GROUP}/front-1200"),
-            b"\xFF\xD8\xFF\xE0",
+            b"\xFF\xD8\xFF\xDA\x00\x02\xFF\xD9",
         );
     let (ok, text) = s.run_against(&server, &["sync", "--new"]);
     assert!(ok, "{text}");

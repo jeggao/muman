@@ -251,14 +251,14 @@ skip = ["from:manual"]
 | Found a source the song lists that falls short | After `recheck`, doubling each time it comes back unchanged, up to 90 days |
 | Found a source, or declined | Never |
 
-A source falls short when it lacks a condition of `until` that the
-song lacks too, as an untimed LRCLIB record does while the song has no
-timed lyrics from elsewhere. A record that gives what it can is never
-asked about again, even when another source wins. LRCLIB is searched
-again, since a better record may have joined it. A MusicBrainz record
-or a Cover Art Archive cover is fetched again by its ID. A YouTube
-video is never looked for again. A record that comes back changed
-replaces the one kept, and its songs are built from it anew.
+A source falls short when it lacks a condition of `until` that the song
+lacks too, as an untimed LRCLIB record does while the song has no timed
+lyrics from elsewhere. A record that gives what it can is never asked
+about again, even when another source wins. LRCLIB is searched again,
+since a better record may have joined it. A MusicBrainz record or a
+Cover Art Archive cover is fetched again by its ID. A YouTube video is
+never looked for again. A record that comes back changed, or under
+another ID, replaces the one kept, and its songs are built from it anew.
 
 What one round of lookups finds can make another due, as an upload's
 release then finds the release's lyrics. A sync makes up to three
@@ -298,12 +298,12 @@ names the other mix, as `original stereo album mix` for a mono file.
 To send no fingerprints, set `enabled = false` under
 `[providers.acoustid]`.
 
-The search by name runs only when AcoustID finds nothing, and never
-for a song that lists a MusicBrainz record. A recording fits when it is
-no video, its length is within 3 s of the song's, and its names hold
-the song's. One titled exactly as the song wins over one whose title
-holds it, then one whose comment does not name the other mix than the
-song's audio. Then releases rank:
+The search by name runs only when AcoustID finds nothing or fails, not
+while it waits for the next run, nor for a song listing a MusicBrainz
+record. A recording fits when it is no video, its length is within 3 s
+of the song's, and its names hold the song's. One titled exactly as the
+song wins over one whose title holds it, then one whose comment does not
+name the other mix than the song's audio. Then releases rank:
 
 1. The song's own album, if it has one.
 1. A release that is no compilation, live album or soundtrack.

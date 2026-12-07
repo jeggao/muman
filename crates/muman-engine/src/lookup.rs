@@ -32,21 +32,27 @@
 //! listing and downloads that find the same upload. A record asked about
 //! again replaces the stored copy when it differs, and its songs follow
 //! it; one another song's lookup finds stays as kept, so no song's record
-//! changes behind it. A record's wait counts from its song's newest
-//! lookup of the provider, whatever that found.
+//! changes behind it. A MusicBrainz record fetched again that answers
+//! under another ID, its recording merged into that one, takes the old
+//! one's place in the song that asked. A record's wait counts from its
+//! song's newest lookup of the provider, whatever that found.
 //!
 //! A lookup a service refused for going too fast, after the retries
 //! [`crate::http::Service`] makes, or that reached no server, as when the
 //! network is down ([`crate::http::Unreachable`]), is recorded as nothing
 //! at all: it and the provider's other lookups that run, in its later
 //! rounds too, are put off to the next run, rather than each waiting out
-//! its timeout and then a failure's backoff. A service that answered with
-//! an error, or with what does not read, failed that lookup alone.
+//! its timeout and then a failure's backoff. A lookup put off is still
+//! due, so one that waits for it, as a search by name waits for AcoustID,
+//! waits to the next run too. A service that answered with an error, or
+//! with what does not read, failed that lookup alone.
 //!
 //! A listed record the store no longer holds is fetched again by its ID
 //! ([`refetch`]); one that fails, or that its service no longer has,
 //! waits as a source yt-dlp fetches does, an hour doubling, recorded in
-//! the state's `failures`.
+//! the state's `failures`. One answered under another ID is kept under
+//! that ID, which every song listing it takes in its place, so it is not
+//! fetched again on every run.
 //!
 //! A song makes at most one lookup per provider a run, so a release and
 //! its upload never look each other up in turn. A MusicBrainz record the
@@ -556,10 +562,20 @@ impl Asking<'_> {
                 .find(|(_, q)| wanted.contains(q))
                 .map(|(k, _)| (*k).clone())
         };
+        // What yt-dlp fetched from another site is of no provider, and asks
+        // as a file of the user's own does.
+        let fetched = || {
+            song.sources
+                .iter()
+                .find(|k| k.site().is_some_and(|s| s != crate::source::YOUTUBE))
+                .cloned()
+        };
         let from = match p {
             Provider::YouTubeMusic => of(&[Provider::YouTube]),
             Provider::YouTube => of(&[Provider::YouTubeMusic]),
-            _ => of(&[Provider::Manual, Provider::YouTube, Provider::YouTubeMusic]),
+            _ => {
+                of(&[Provider::Manual, Provider::YouTube, Provider::YouTubeMusic]).or_else(fetched)
+            }
         };
         let Some(from) = from else {
             return Verdict::CannotAsk(match p {
@@ -927,7 +943,9 @@ fn join(
 /// the lookups each source has made, and the providers whose service
 /// refused or could not be reached. A round asks [`ThisRun::admit`] alone,
 /// so a song makes at most one lookup per provider a run, such a provider
-/// is asked nothing more, and `per_run` counts the whole run.
+/// is asked nothing more, and `per_run` counts the whole run. A lookup
+/// such a provider put off counts as not made, so it is still due and
+/// what waits for it, as a search by name waits for AcoustID, waits on.
 #[derive(Debug, Default)]
 struct ThisRun {
     made: BTreeMap<Provider, usize>,
@@ -960,10 +978,12 @@ impl ThisRun {
         admitted
     }
 
-    /// `provider`'s service refused for going too fast, or could not be
-    /// reached: nothing more is asked of it.
-    fn refused(&mut self, provider: Provider) {
-        self.refusing.insert(provider);
+    /// `d`'s service refused for going too fast, or could not be reached:
+    /// nothing more is asked of it, and `d`, not made, stays due, so a
+    /// lookup that waits for it waits on to the next run.
+    fn put_off(&mut self, d: &Due) {
+        self.asked.remove(&(d.from.clone(), d.find));
+        self.refusing.insert(d.find);
     }
 }
 
@@ -1209,6 +1229,7 @@ pub fn run<R: Runner, W: Write>(
             if let Err(e) = &hit
                 && let Some(why) = http::put_off(e)
             {
+                this_run.put_off(&d);
                 put_off.entry(d.find).or_insert((0, why.to_string())).0 += 1;
                 continue;
             }
@@ -1299,10 +1320,9 @@ pub fn run<R: Runner, W: Write>(
                     if found.take(d.again.as_ref(), &mut renewed, &mut unchanged) {
                         musicbrainz::keep(&dirs.musicbrainz(), &record)?;
                     }
-                    let on = record
-                        .release
-                        .as_ref()
-                        .map_or_else(String::new, |r| format!(", on {}", r.title));
+                    let on = record.release.as_ref().map_or_else(String::new, |r| {
+                        format!(", on {}", crate::ui::inline(&r.title))
+                    });
                     let by = if d.find == Provider::AcoustId {
                         " by its fingerprint on AcoustID"
                     } else {
@@ -1312,7 +1332,7 @@ pub fn run<R: Runner, W: Write>(
                         .again
                         .as_ref()
                         .map(|(old, _)| old)
-                        .filter(|old| d.find == Provider::AcoustId && **old != key);
+                        .filter(|old| **old != key);
                     if let Some(old) = superseded {
                         crate::ui::info(
                             acquire.out,
@@ -1457,7 +1477,6 @@ pub fn run<R: Runner, W: Write>(
             )?;
         }
         for (p, (n, why)) in put_off {
-            this_run.refused(p);
             crate::ui::warning(
                 acquire.out,
                 &format!("{why}: {n} lookup(s) on {p} wait for the next run"),
@@ -1516,6 +1535,9 @@ impl Fetched<'_> {
 /// What [`refetch`] made of the records gone from the store.
 #[derive(Debug, Default)]
 pub struct Refetched {
+    /// Each record its service answered under another ID, with the key
+    /// kept in its place.
+    pub moved: Vec<(SourceKey, SourceKey)>,
     /// Each record that could not be fetched again, with why.
     pub failed: Vec<(SourceKey, String)>,
     /// How many records wait for the next run, their service refusing or
@@ -1531,6 +1553,8 @@ pub struct Refetched {
 /// record gone from the store, by its ID, asking each at the pace of
 /// `throttles`; one whose fetch `failures` records waits as a fetch
 /// does, unless `retry`, and one whose provider is off is not asked for.
+/// One answered under another ID is kept under that ID, which every song
+/// listing it takes in its place, the song list saved as `run` records.
 pub fn refetch(
     dirs: &Dirs,
     manifest: &Manifest,
@@ -1538,6 +1562,7 @@ pub fn refetch(
     throttles: &Throttles,
     failures: &BTreeMap<SourceKey, state::Failure>,
     retry: bool,
+    run: &mut dyn crate::manifest::Recorder,
 ) -> Result<Refetched> {
     let store = Store::scan(dirs)?;
     let bases = (
@@ -1600,24 +1625,34 @@ pub fn refetch(
                 .parse::<u64>()
                 .context("not a record ID")
                 .and_then(|id| lrclib.by_id(id))
-                .and_then(|r| r.map(|r| lrclib::keep(&dirs.lrclib(), &r)).transpose()),
+                .and_then(|r| {
+                    r.map(|r| lrclib::keep(&dirs.lrclib(), &r).map(|_| r.id.to_string()))
+                        .transpose()
+                }),
             MUSICBRAINZ => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| musicbrainz.by_id(&id, album_of_record(&key).as_deref()))
                 .and_then(|r| {
-                    r.map(|r| musicbrainz::keep(&dirs.musicbrainz(), &r))
+                    r.map(|r| musicbrainz::keep(&dirs.musicbrainz(), &r).map(|_| r.id.to_string()))
                         .transpose()
                 }),
             COVERART => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| covers.by_id(&id))
                 .and_then(|c| {
-                    c.map(|c| coverart::keep(&dirs.kept(COVERART), &c))
+                    c.map(|c| coverart::keep(&dirs.kept(COVERART), &c).map(|_| c.id().to_string()))
                         .transpose()
                 }),
             _ => continue,
         };
         match kept {
+            Ok(Some(other)) if other != *id => {
+                let other = SourceKey::Remote {
+                    site: site.clone(),
+                    id: other,
+                };
+                refetched.moved.push((key.clone(), other));
+            }
             Ok(Some(_)) => {}
             Ok(None) => refetched
                 .failed
@@ -1628,7 +1663,39 @@ pub fn refetch(
             },
         }
     }
+    list_in_place(&dirs.home, &refetched.moved, run)?;
     Ok(refetched)
+}
+
+/// Each record of `moved` listed under its new key in place of its old
+/// one, in every song listing it, the song list saved as `run` records.
+fn list_in_place(
+    home: &Path,
+    moved: &[(SourceKey, SourceKey)],
+    run: &mut dyn crate::manifest::Recorder,
+) -> Result<()> {
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let mut manifest = Manifest::load(home)?;
+    let edits: Vec<Edit> = moved
+        .iter()
+        .flat_map(|(old, new)| {
+            manifest
+                .songs
+                .iter()
+                .filter(|s| s.has(old))
+                .map(move |s| Edit::Supersede {
+                    song: s.sources.iter().find(|k| *k != old).unwrap_or(old).clone(),
+                    old: old.clone(),
+                    new: Some(new.clone()),
+                })
+        })
+        .collect();
+    for edit in edits {
+        manifest.edit(edit);
+    }
+    manifest.save(run)
 }
 
 #[cfg(test)]

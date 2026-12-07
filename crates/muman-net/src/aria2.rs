@@ -703,7 +703,12 @@ pub fn metainfos<R: Runner, W: Write>(
     places: &Places<'_>,
     magnets: &[&Magnet],
 ) -> Result<Vec<Result<Vec<u8>, String>>> {
-    let label = |m: &Magnet| m.name.clone().unwrap_or_else(|| m.hash().to_string());
+    let label = |m: &Magnet| {
+        m.name.as_deref().map_or_else(
+            || m.hash().to_string(),
+            |n| crate::ui::inline(n).into_owned(),
+        )
+    };
     let mut asked: Vec<&Magnet> = Vec::new();
     for magnet in magnets {
         if magnet.v1.is_some() && !asked.iter().any(|a| a.v1 == magnet.v1) {

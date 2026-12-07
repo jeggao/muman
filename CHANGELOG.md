@@ -145,6 +145,37 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **`add --verbose` names a JSON tag file's value that is no text**: an
   object, as `"artist": {"name": …}`, or a number in a list of names was
   dropped unsaid.
+- **A song AcoustID puts off is not searched for by name**: when
+  AcoustID refused for going too fast, or could not be reached, its
+  lookups waited for the next run, but the same run searched MusicBrainz
+  for those songs by name, and AcoustID was never asked again, so a file
+  with wrong tags kept the wrong record.
+- **A record MusicBrainz answers under another ID is listed under it**:
+  a record gone from the store whose recording MusicBrainz had merged
+  into another was fetched again on every `sync`, kept under the new ID
+  no song listed, and its song went without its tags, with no failure
+  said or recorded. `sync --rematch` listed the new ID beside the old
+  one rather than in its place.
+- **A song fetched from a site other than YouTube is looked up**: a
+  song whose only source yt-dlp fetched from Bandcamp, SoundCloud or
+  any other site but YouTube asked no provider, and `status` said it had
+  no source of its own to ask from. It now asks what a file of your own
+  asks.
+- **A `Retry-After` too large for 64 bits counts as refusing**: such a
+  wait was read as none, so muman asked again three times on its own
+  backoff, where a service asking for more than two minutes counts as
+  refusing.
+- **A name from the network is said on one line**: a line break in a
+  MusicBrainz release's title, a magnet link's name, or a playlist's or
+  video's title was printed as it was, so the rest of the name read as a
+  line of muman's own. It shows as `�`, as a carriage return does.
+- **An LRCLIB record's length below zero is not written**: the lyrics
+  kept from such a record stated it as `[length:00:00.-40]`.
+- **A cover cut short fails its lookup**: a body from the Cover Art
+  Archive that only began as a JPEG, PNG or WebP was kept and listed as
+  found, then said not to decode, and the lookup was not made again
+  before its recheck. A cover whose segments or chunks stop short of
+  the end they promise now fails the lookup as an error page does.
 
 ## [0.11.2] - 2026-11-27
 

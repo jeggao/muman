@@ -79,7 +79,7 @@ pub(crate) fn run<R: Runner, W: Write>(
         }
         let manifest = Manifest::load(&dirs.home)?;
         let retry = request.retry || request.until_done;
-        let mut ok = fetch_missing(job, runner, http, &manifest, retry, out)?;
+        let mut ok = fetch_missing(job, runner, http, &manifest, retry, &mut run, out)?;
         let how = Listing {
             mode: crate::mode(request.matching),
             verbose: job.verbose,
@@ -129,13 +129,16 @@ pub(crate) fn look_up<R: Runner, W: Write>(
 
 /// Fetch again every listed source gone from the store, those that
 /// failed lately left for later unless `retry`, and record each that
-/// fails. Returns whether every one fetched arrived.
+/// fails; a record answered under another ID is listed under it, the
+/// song list saved as `run` records. Returns whether every one fetched
+/// arrived.
 pub(crate) fn fetch_missing<R: Runner, W: Write>(
     job: &Job,
     runner: &R,
     http: &(dyn HttpTransport + Sync),
     manifest: &Manifest,
     retry: bool,
+    run: &mut dyn Recorder,
     out: &mut W,
 ) -> Result<bool> {
     if job.offline {
@@ -201,7 +204,11 @@ pub(crate) fn fetch_missing<R: Runner, W: Write>(
         &job.throttles,
         &state.failures,
         retry,
+        run,
     )?;
+    for (old, new) in &records.moved {
+        ui::info(out, &format!("{old} is {new} now, listed in its place"))?;
+    }
     if records.waiting > 0 {
         ui::warning(
             out,

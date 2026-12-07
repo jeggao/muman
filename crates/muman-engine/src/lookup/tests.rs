@@ -129,13 +129,21 @@ fn a_provider_turned_off_is_not_looked_up() {
     assert_eq!(finds(&m, &s, false), []);
 }
 
-const OWN: &str = "[[song]]\nsources = [\"manual:a.flac\"]\n";
-
 /// A song list of one file of the user's own, measured `printed` or not,
 /// and its plan, which writes `tags`.
 fn own(printed: bool, tags: &[(Field, &str)]) -> (tempfile::TempDir, Manifest, State, Planned) {
-    let (dir, manifest, mut state) = setup(OWN, &[("manual:a.flac", false)]);
-    let key = SourceKey::parse("manual:a.flac").unwrap();
+    own_at("manual:a.flac", printed, tags)
+}
+
+/// [`own`], its one source `key`.
+fn own_at(
+    key: &str,
+    printed: bool,
+    tags: &[(Field, &str)],
+) -> (tempfile::TempDir, Manifest, State, Planned) {
+    let body = format!("[[song]]\nsources = [\"{key}\"]\n");
+    let (dir, manifest, mut state) = setup(&body, &[(key, false)]);
+    let key = SourceKey::parse(key).unwrap();
     let facts = state.facts.get_mut(&key).unwrap();
     facts.duration = Some(240.0);
     facts.print = printed.then(|| crate::fingerprint::Print::new(vec![7; 100]).unwrap());
@@ -294,6 +302,21 @@ fn what_no_output_writes_is_looked_up_for_no_song() {
 }
 
 #[test]
+fn a_song_fetched_from_another_site_asks_what_a_file_of_your_own_asks() {
+    let (_d, m, s, p) = own_at("bandcamp.com:4100200300", true, &NAMED);
+    let due: Vec<(String, Provider)> = due(&m, &s, &p, NOW, Ask::default())
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.from.to_string(), d.find))
+        .collect();
+    let from = "bandcamp.com:4100200300".to_string();
+    assert_eq!(
+        due,
+        [(from.clone(), Provider::Lrclib), (from, Provider::AcoustId)]
+    );
+}
+
+#[test]
 fn a_song_with_a_musicbrainz_record_asks_neither() {
     let (_d, mut m, s, p) = own(true, &NAMED);
     m.songs[0]
@@ -324,10 +347,32 @@ fn a_run_makes_one_lookup_a_source_a_provider_and_asks_no_refusing_one() {
     assert_eq!(run.admit(all(), |_| 0).len(), 3);
     assert!(run.admit(all(), |_| 0).is_empty(), "each made already");
     let mut run = ThisRun::default();
-    run.refused(Provider::Lrclib);
+    run.put_off(&due_of(3, Provider::Lrclib));
     let left = run.admit(all(), |_| 0);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].find, Provider::MusicBrainz);
+}
+
+#[test]
+fn a_lookup_put_off_is_still_waited_for() {
+    let (_d, m, s, p) = own(true, &NAMED);
+    let mut run = ThisRun::default();
+    let first = run.admit(
+        due_in(&m, &s, &p, Ask::default(), &run.asked).unwrap(),
+        |_| 0,
+    );
+    let finds: Vec<Provider> = first.iter().map(|d| d.find).collect();
+    assert_eq!(finds, [Provider::Lrclib, Provider::AcoustId]);
+    run.put_off(&first[1]);
+    let next = run.admit(
+        due_in(&m, &s, &p, Ask::default(), &run.asked).unwrap(),
+        |_| 0,
+    );
+    assert_eq!(
+        next,
+        [],
+        "AcoustID waits for the next run, and its search by name with it"
+    );
 }
 
 #[test]
