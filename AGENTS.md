@@ -175,7 +175,7 @@ when it fails, one pull request raises the pin, in `ci.yml` and
 `release.yml`, and meets the new lints. Dependabot opens the week's
 minor and patch bumps as one pull request, those of the crates the
 measures and lyrics are made with as another, and each major alone;
-`flake-update.yml` moves `flake.lock` the same way.
+`flake-update.yml` moves `flake.lock` the same way and runs CI on it.
 
 ## Conventions
 
