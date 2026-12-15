@@ -45,14 +45,15 @@ pub fn due(
     retry: bool,
     now: u64,
 ) -> Due {
+    let by_key = manifest.by_key();
     let fetchable = |k: &SourceKey| match k {
         SourceKey::Torrent(_) => true,
         SourceKey::Manual(_) => false,
         SourceKey::Remote { .. } => {
             !crate::provider::is_kept(k)
                 && (manifest.settings.sites.fetch_url(k).is_some()
-                    || manifest
-                        .song_with(k)
+                    || by_key
+                        .song(k)
                         .and_then(|s| s.held.get(k)?.url.as_ref())
                         .is_some())
         }

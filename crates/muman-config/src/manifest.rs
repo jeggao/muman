@@ -382,6 +382,104 @@ fn rekeyed<T>(
         .collect()
 }
 
+/// The songs and removed songs naming each key, gathered in one pass
+/// over the list ([`Manifest::by_key`]). A step asking after many keys,
+/// as every key gone once a folder of the user's moves away, looks each
+/// up here in the time of a lookup, where [`Manifest::song_with`] goes
+/// over every song for each.
+#[derive(Debug)]
+pub struct ByKey<'m> {
+    songs: &'m [Song],
+    removed: &'m [Removed],
+    /// Each key by the places of the songs listing it, in the list's order.
+    listed: BTreeMap<&'m SourceKey, Vec<usize>>,
+    /// Each key by the places of the songs pinning it as their album,
+    /// audio, cover or lyrics.
+    pinned: BTreeMap<&'m SourceKey, Vec<usize>>,
+    /// Each key by the places of the removed songs listing it.
+    removed_listed: BTreeMap<&'m SourceKey, Vec<usize>>,
+}
+
+impl<'m> ByKey<'m> {
+    fn of(manifest: &'m Manifest) -> Self {
+        let mut by = Self {
+            songs: &manifest.songs,
+            removed: &manifest.removed,
+            listed: BTreeMap::new(),
+            pinned: BTreeMap::new(),
+            removed_listed: BTreeMap::new(),
+        };
+        for (n, song) in manifest.songs.iter().enumerate() {
+            for key in &song.sources {
+                placed(&mut by.listed, key, n);
+            }
+            let lyrics = match &song.lyrics {
+                Some(LyricsPin::From(key)) => Some(key),
+                _ => None,
+            };
+            let pins = [&song.album, &song.audio, &song.cover]
+                .into_iter()
+                .flatten();
+            for key in pins.chain(lyrics) {
+                placed(&mut by.pinned, key, n);
+            }
+        }
+        for (n, removed) in manifest.removed.iter().enumerate() {
+            for key in &removed.sources {
+                placed(&mut by.removed_listed, key, n);
+            }
+        }
+        by
+    }
+
+    /// The first song listing `key`, as [`Manifest::song_with`] finds it.
+    #[must_use]
+    pub fn song(&self, key: &SourceKey) -> Option<&'m Song> {
+        Some(&self.songs[*self.listed_by(key).first()?])
+    }
+
+    /// What the song listing `key` records it held, else the first
+    /// removed song recording it; a record names only keys its song
+    /// lists.
+    #[must_use]
+    pub fn held(&self, key: &SourceKey) -> Option<&'m crate::held::Held> {
+        (self.song(key).and_then(|s| s.held.get(key))).or_else(|| {
+            (self.removed_listed_by(key).iter()).find_map(|n| self.removed[*n].held.get(key))
+        })
+    }
+
+    /// The places of the songs listing `key`, in the list's order.
+    #[must_use]
+    pub fn listed_by(&self, key: &SourceKey) -> &[usize] {
+        places(&self.listed, key)
+    }
+
+    /// The places of the songs pinning `key` as their album, audio, cover
+    /// or lyrics, in the list's order.
+    #[must_use]
+    pub fn pinned_by(&self, key: &SourceKey) -> &[usize] {
+        places(&self.pinned, key)
+    }
+
+    /// The places of the removed songs listing `key`, in their order.
+    #[must_use]
+    pub fn removed_listed_by(&self, key: &SourceKey) -> &[usize] {
+        places(&self.removed_listed, key)
+    }
+}
+
+/// `n` added to the places naming `key` once, as they are added in order.
+fn placed<'m>(by: &mut BTreeMap<&'m SourceKey, Vec<usize>>, key: &'m SourceKey, n: usize) {
+    let places = by.entry(key).or_default();
+    if places.last() != Some(&n) {
+        places.push(n);
+    }
+}
+
+fn places<'a>(by: &'a BTreeMap<&SourceKey, Vec<usize>>, key: &SourceKey) -> &'a [usize] {
+    by.get(key).map_or(&[], Vec::as_slice)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Album {
     pub source: SourceKey,
@@ -873,6 +971,13 @@ impl Manifest {
     #[must_use]
     pub fn song_with(&self, key: &SourceKey) -> Option<&Song> {
         self.songs.iter().find(|s| s.has(key))
+    }
+
+    /// The songs and removed songs naming each key ([`ByKey`]), for a
+    /// step asking after many keys.
+    #[must_use]
+    pub fn by_key(&self) -> ByKey<'_> {
+        ByKey::of(self)
     }
 
     #[must_use]

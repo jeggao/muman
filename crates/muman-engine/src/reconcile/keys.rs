@@ -37,13 +37,18 @@
 //! song or removed song names, and the named files whose size or time
 //! changed, which may be another named file moved over them. The match
 //! goes by the strongest evidence first, for all of them at once: the
-//! size and time, then the bytes, then the audio. Of the files arrived
-//! too lately to be read yet ([`Unlisted`]) only those holding every
-//! byte of a gone one are taken: a rename places a file anew, so it
-//! looks as freshly arrived as a copy under way, but a copy under way
-//! does not yet hold every byte. The digests need nothing beyond what
-//! measuring keeps, on every system, where a file's ID would have to be
-//! recorded before it went.
+//! size and time, then the bytes, then the audio. Each gone file is held
+//! only to the files sharing what that evidence compares, found by it
+//! ([`Candidates`]), and its song's record of it is found by its key,
+//! the song list read once ([`ByKey`]): a folder of thousands of files
+//! moved away at once is looked for in time linear in their number, not
+//! in their number times the songs'. Of the files arrived too lately to
+//! be read yet ([`Unlisted`]) only those holding every byte of a gone one
+//! are taken: a rename places a file anew, so it looks as freshly
+//! arrived as a copy under way, but a copy under way does not yet hold
+//! every byte. The digests need nothing beyond what measuring keeps, on
+//! every system, where a file's ID would have to be recorded before it
+//! went.
 //!
 //! A file gone that more than one file could be, or a file more than one
 //! gone file could be, is not guessed at where the guess decides what a
@@ -118,7 +123,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 
 use crate::held::{Aspect, Held};
-use crate::manifest::{Edit, Manifest};
+use crate::manifest::{ByKey, Edit, Manifest};
 use crate::runner::Runner;
 use crate::source::SourceKey;
 use crate::state::State;
@@ -291,11 +296,19 @@ struct Was {
 }
 
 impl Was {
-    /// What `key` held; what measuring read at its name is left out when
-    /// that is `drifted` from what its record names.
-    fn of(manifest: &Manifest, state: &State, key: &SourceKey, kind: Kind, drifted: bool) -> Self {
+    /// What `key` held, its song's record found `by` its key; what
+    /// measuring read at its name is left out when that is `drifted` from
+    /// what its record names.
+    fn of(
+        manifest: &Manifest,
+        by: &ByKey,
+        state: &State,
+        key: &SourceKey,
+        kind: Kind,
+        drifted: bool,
+    ) -> Self {
         let facts = state.facts.get(key);
-        let part = (recorded(manifest, key).and_then(|h| h.digest(aspect(kind))))
+        let part = (by.held(key).and_then(|h| h.digest(aspect(kind))))
             .map(str::to_string)
             .or_else(|| now_held(manifest, key, facts?, kind));
         let facts = facts.filter(|_| !drifted);
@@ -306,12 +319,6 @@ impl Was {
             part,
         }
     }
-}
-
-/// What the song, or removed song, naming `key` records it held.
-fn recorded<'m>(manifest: &'m Manifest, key: &SourceKey) -> Option<&'m Held> {
-    (manifest.song_with(key).and_then(|s| s.held.get(key)))
-        .or_else(|| manifest.removed.iter().find_map(|r| r.held.get(key)))
 }
 
 /// The digest of the part of a file of `kind` that `facts` read.
@@ -326,16 +333,24 @@ fn now_held(
 }
 
 /// Whether what measuring read at `key`'s name, as it is now, is other
-/// than what its record names it held: another named file's, as an undo,
-/// which puts back the records but not the state's keys, leaves it.
-fn drifted(manifest: &Manifest, state: &State, store: &Store, key: &SourceKey, kind: Kind) -> bool {
+/// than what its record, found `by` its key, names it held: another named
+/// file's, as an undo, which puts back the records but not the state's
+/// keys, leaves it.
+fn drifted(
+    manifest: &Manifest,
+    by: &ByKey,
+    state: &State,
+    store: &Store,
+    key: &SourceKey,
+    kind: Kind,
+) -> bool {
     let Some(at) = store.locate(key) else {
         return false;
     };
     let Some(facts) = state.facts.get(key).filter(|f| f.holds_for(&at.rev())) else {
         return false;
     };
-    let was = recorded(manifest, key).and_then(|h| h.digest(aspect(kind)));
+    let was = by.held(key).and_then(|h| h.digest(aspect(kind)));
     was.zip(now_held(manifest, key, facts, kind))
         .is_some_and(|(was, now)| !same(was, &now))
 }
@@ -454,6 +469,113 @@ impl File {
     }
 }
 
+/// The files that may be the one a [`Was`] names by one evidence, by
+/// what [`File::is`] compares, so each record is held to those files
+/// alone rather than to every file. A file is read for them only where a
+/// record wanted of its kind could be matched by what is read, as `is`
+/// reads it.
+#[derive(Default)]
+struct Candidates {
+    /// By size and time, for [`By::Stamp`].
+    stamps: BTreeMap<(u64, u128), Vec<usize>>,
+    /// By the digest of every byte, for [`By::Bytes`].
+    bytes: BTreeMap<String, Vec<usize>>,
+    /// By the leading digits of the digest of the part that is the file:
+    /// read from its bytes for [`By::Bytes`], its audio for [`By::Audio`].
+    parts: BTreeMap<[u8; crate::held::DIGITS], Vec<usize>>,
+}
+
+impl Candidates {
+    /// Those of the `open` files that may be one of `wanted` by `by`.
+    fn of(
+        by: By,
+        open: impl IntoIterator<Item = usize>,
+        files: &[File],
+        wanted: &[&Was],
+        state: &State,
+        hear: &mut impl FnMut(&Located) -> Option<String>,
+    ) -> Self {
+        let once = |kinds: &mut Vec<Kind>, kind: Kind| {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        };
+        // The kinds whose bytes a record wanted is held to, by size where
+        // it names one, and those whose part it is held to.
+        let mut sized: BTreeMap<u64, Vec<Kind>> = BTreeMap::new();
+        let (mut any_size, mut parted) = (Vec::new(), Vec::new());
+        for was in wanted {
+            match (&was.bytes, was.stamp) {
+                (Some(_), Some((size, _))) => once(sized.entry(size).or_default(), was.kind),
+                (Some(_), None) => once(&mut any_size, was.kind),
+                (None, _) => {}
+            }
+            if was.part.is_some() {
+                once(&mut parted, was.kind);
+            }
+        }
+        let mut index = Self::default();
+        for f in open {
+            let file = &files[f];
+            if file.settling && by != By::Bytes {
+                continue;
+            }
+            let part = match by {
+                By::Stamp => {
+                    if let Some(stamp) = file.stamp {
+                        index.stamps.entry(stamp).or_default().push(f);
+                    }
+                    None
+                }
+                By::Bytes => {
+                    let size = file.stamp.map(|(size, _)| size);
+                    let whole = any_size.contains(&file.kind)
+                        || (size.and_then(|s| sized.get(&s)))
+                            .is_some_and(|k| k.contains(&file.kind));
+                    if whole && let Some(bytes) = file.bytes(state) {
+                        index.bytes.entry(bytes.to_string()).or_default().push(f);
+                    }
+                    (parted
+                        .contains(&file.kind)
+                        .then(|| file.bytes(state))
+                        .flatten())
+                    .and_then(|b| crate::held::of_file(aspect(file.kind), b))
+                }
+                By::Audio => (parted.contains(&file.kind).then(|| file.audio(state, hear)))
+                    .flatten()
+                    .map(str::to_string),
+            };
+            if let Some(lead) = part.as_deref().and_then(lead) {
+                index.parts.entry(lead).or_default().push(f);
+            }
+        }
+        index
+    }
+
+    /// The files that may be the one `was` names by `by`, in their order.
+    fn of_was(&self, by: By, was: &Was) -> Vec<usize> {
+        let part = || (was.part.as_deref().and_then(lead)).and_then(|l| self.parts.get(&l));
+        let at = match by {
+            By::Stamp => [was.stamp.and_then(|s| self.stamps.get(&s)), None],
+            By::Bytes => [was.bytes.as_ref().and_then(|b| self.bytes.get(b)), part()],
+            By::Audio => [part(), None],
+        };
+        let mut files: Vec<usize> = at.into_iter().flatten().flatten().copied().collect();
+        files.sort_unstable();
+        files.dedup();
+        files
+    }
+}
+
+/// The leading digits of a digest that [`same`] compares first.
+fn lead(digest: &str) -> Option<[u8; crate::held::DIGITS]> {
+    digest
+        .as_bytes()
+        .get(..crate::held::DIGITS)?
+        .try_into()
+        .ok()
+}
+
 /// Whether two digests, cut to the song list's length, agree.
 fn same(a: &str, b: &str) -> bool {
     let n = crate::held::DIGITS;
@@ -480,18 +602,23 @@ struct Role<'m> {
 }
 
 impl<'m> Role<'m> {
-    fn of(manifest: &'m Manifest, key: &SourceKey) -> Option<Self> {
-        let pinned = |s: &crate::manifest::Song| {
-            [&s.album, &s.audio, &s.cover].contains(&&Some(key.clone()))
-                || matches!(&s.lyrics, Some(crate::manifest::LyricsPin::From(k)) if k == key)
-        };
-        let songs = (manifest.songs.iter().enumerate()).filter(|(_, s)| s.has(key) || pinned(s));
-        let removed =
-            (manifest.removed.iter().enumerate()).filter(|(_, r)| r.sources.contains(key));
-        let mut roles = (songs.map(|(n, s)| (!pinned(s)).then(|| (n, s.held.get(key)))))
-            .chain(removed.map(|(n, r)| Some((manifest.songs.len() + n, r.held.get(key)))));
-        let (owner, held) = roles.next()??;
-        roles.next().is_none().then_some(Self { owner, held })
+    /// `key`'s role, the songs naming it found `by` it.
+    fn of(manifest: &'m Manifest, by: &ByKey<'m>, key: &SourceKey) -> Option<Self> {
+        match (
+            by.listed_by(key),
+            by.pinned_by(key),
+            by.removed_listed_by(key),
+        ) {
+            ([n], [], []) => Some(Self {
+                owner: *n,
+                held: manifest.songs[*n].held.get(key),
+            }),
+            ([], [], [n]) => Some(Self {
+                owner: manifest.songs.len() + n,
+                held: manifest.removed[*n].held.get(key),
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -507,6 +634,7 @@ pub fn moved(
     unlisted: &mut Unlisted,
     mut hear: impl FnMut(&Located) -> Option<String>,
 ) -> Moves {
+    let by = manifest.by_key();
     let mut named = manifest.keys();
     named.extend(manifest.removed_keys());
     let named: Vec<(SourceKey, Kind)> = (named.into_iter())
@@ -528,7 +656,7 @@ pub fn moved(
     // record, and whether drifted.
     let changed: Vec<(&SourceKey, Kind, bool)> = (named.iter())
         .filter(|(k, _)| store.has(k))
-        .map(|(k, kind)| (k, *kind, drifted(manifest, state, store, k, *kind)))
+        .map(|(k, kind)| (k, *kind, drifted(manifest, &by, state, store, k, *kind)))
         .filter(|(k, _, drifted)| *drifted || restamped(k))
         .collect();
     let drifted: BTreeSet<SourceKey> = (changed.iter())
@@ -539,7 +667,7 @@ pub fn moved(
     // named file can be the one moved over it.
     if gone.is_empty() && changed.len() < 2 && unlisted.tombed.is_empty() {
         return Moves {
-            copies: copies(manifest, state, store, unlisted, &mut hear),
+            copies: copies(manifest, &by, state, store, unlisted, &mut hear),
             ..Moves::default()
         };
     }
@@ -559,16 +687,16 @@ pub fn moved(
     let mut seekers: Vec<Seeker> = (gone.iter())
         .map(|(k, kind)| Seeker {
             key: k.clone(),
-            was: Was::of(manifest, state, k, *kind, false),
+            was: Was::of(manifest, &by, state, k, *kind, false),
             own: None,
-            role: Role::of(manifest, k),
+            role: Role::of(manifest, &by, k),
         })
         .collect();
     for (k, kind, drifted) in changed {
         files.push(File::new(store, k.clone(), kind, false));
         seekers.push(Seeker {
             key: k.clone(),
-            was: Was::of(manifest, state, k, kind, drifted),
+            was: Was::of(manifest, &by, state, k, kind, drifted),
             own: Some(files.len() - 1),
             role: None,
         });
@@ -593,8 +721,9 @@ pub fn moved(
             these.iter().map(|f| files[*f].key.clone()).collect(),
         ));
     }
+    let tombed: BTreeSet<&SourceKey> = unlisted.tombed.iter().collect();
     moves.anew = (seekers.iter())
-        .filter(|s| unlisted.tombed.contains(&s.key) && !out.contains(&s.key))
+        .filter(|s| tombed.contains(&s.key) && !out.contains(&s.key))
         .filter(|s| s.own.is_some_and(|f| !taken.contains_key(&f)))
         .filter(|s| {
             s.own
@@ -607,7 +736,7 @@ pub fn moved(
     unlisted
         .settling
         .retain(|rel| !out.contains(&SourceKey::Manual(rel.into())));
-    moves.copies = copies(manifest, state, store, unlisted, &mut hear);
+    moves.copies = copies(manifest, &by, state, store, unlisted, &mut hear);
     moves
 }
 
@@ -616,6 +745,7 @@ pub fn moved(
 /// by that file's key, taken out of `unlisted`, as the module says.
 fn copies(
     manifest: &Manifest,
+    by: &ByKey,
     state: &State,
     store: &Store,
     unlisted: &mut Unlisted,
@@ -624,29 +754,41 @@ fn copies(
     if manifest.removed.is_empty() || unlisted.ready.is_empty() {
         return BTreeMap::new();
     }
+    let ready: BTreeSet<&SourceKey> = unlisted.ready.iter().collect();
     let kept: Vec<(SourceKey, Was)> = (manifest.removed_keys().into_iter())
-        .filter(|k| !unlisted.ready.contains(k))
+        .filter(|k| !ready.contains(k))
         .filter(|k| store.locate(k).is_some_and(|l| l.kind == Kind::Media))
         .map(|k| {
-            let was = Was::of(manifest, state, &k, Kind::Media, false);
+            let was = Was::of(manifest, by, state, &k, Kind::Media, false);
             (k, was)
         })
         .collect();
     if kept.is_empty() {
         return BTreeMap::new();
     }
-    let mut copies = BTreeMap::new();
-    for key in &unlisted.ready {
-        let file = File::new(store, key.clone(), Kind::Media, false);
-        let of = [By::Bytes, By::Audio].into_iter().find_map(|by| {
-            (kept.iter())
-                .find(|(_, was)| file.is(was, by, state, hear))
-                .map(|(k, _)| k.clone())
-        });
-        if let Some(of) = of {
-            copies.insert(key.clone(), of);
+    let files: Vec<File> = (unlisted.ready.iter())
+        .map(|k| File::new(store, k.clone(), Kind::Media, false))
+        .collect();
+    let wanted: Vec<&Was> = kept.iter().map(|(_, was)| was).collect();
+    // Each file by the first kept file whose bytes, else whose audio, it
+    // holds.
+    let mut of: BTreeMap<usize, usize> = BTreeMap::new();
+    for evidence in [By::Bytes, By::Audio] {
+        let open = (0..files.len()).filter(|f| !of.contains_key(f));
+        let candidates = Candidates::of(evidence, open, &files, &wanted, state, hear);
+        let mut found = BTreeMap::new();
+        for (k, (_, was)) in kept.iter().enumerate() {
+            for f in candidates.of_was(evidence, was) {
+                if !found.contains_key(&f) && files[f].is(was, evidence, state, hear) {
+                    found.insert(f, k);
+                }
+            }
         }
+        of.extend(found);
     }
+    let copies: BTreeMap<SourceKey, SourceKey> = (of.into_iter())
+        .map(|(f, k)| (files[f].key.clone(), kept[k].0.clone()))
+        .collect();
     unlisted.ready.retain(|k| !copies.contains_key(k));
     copies
 }
@@ -716,9 +858,12 @@ fn pair(
                 open_files.remove(&f);
             }
         }
+        let wanted: Vec<&Was> = open_seekers.iter().map(|s| &seekers[*s].was).collect();
+        let candidates =
+            Candidates::of(by, open_files.iter().copied(), files, &wanted, state, hear);
         let mut found: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &s in &open_seekers {
-            let matches: Vec<usize> = (open_files.iter().copied())
+            let matches: Vec<usize> = (candidates.of_was(by, &seekers[s].was).into_iter())
                 .filter(|f| Some(*f) != seekers[s].own)
                 .filter(|f| files[*f].is(&seekers[s].was, by, state, hear))
                 .collect();
@@ -730,7 +875,7 @@ fn pair(
         for f in found.values().flatten() {
             *claims.entry(*f).or_default() += 1;
         }
-        let mut groups: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = Vec::new();
+        let mut shared = Vec::new();
         for (&s, matches) in &found {
             open_seekers.remove(&s);
             if let [f] = matches[..]
@@ -740,18 +885,9 @@ fn pair(
                 pairs.insert(s, f);
                 continue;
             }
-            let mut group = (BTreeSet::from([s]), BTreeSet::from_iter(matches.clone()));
-            groups.retain(|(their_seekers, their_files)| {
-                let shared = their_files.intersection(&group.1).next().is_some();
-                if shared {
-                    group.0.extend(their_seekers);
-                    group.1.extend(their_files);
-                }
-                !shared
-            });
-            groups.push(group);
+            shared.push(s);
         }
-        for group in groups {
+        for group in groups(&found, &shared) {
             for f in &group.1 {
                 open_files.remove(f);
             }
@@ -774,6 +910,49 @@ fn pair(
         }
     }
     (pairs, unsure)
+}
+
+/// The seekers `shared`, each `found` to be files it does not alone
+/// claim, in sets that share no file, each beside the files its seekers
+/// were found to be, in the order of the last seeker of each. Each file
+/// names its set, so a seeker joins the sets of its files rather than
+/// look through every set.
+fn groups(
+    found: &BTreeMap<usize, Vec<usize>>,
+    shared: &[usize],
+) -> Vec<(BTreeSet<usize>, BTreeSet<usize>)> {
+    let mut groups: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = Vec::new();
+    let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for &s in shared {
+        let matches = &found[&s];
+        let joined: BTreeSet<usize> = (matches.iter())
+            .filter_map(|f| group_of.get(f).copied())
+            .collect();
+        // The largest set takes the others in, so a file changes sets only
+        // as often as the set it is in at least doubles.
+        let into = (joined.iter().copied())
+            .max_by_key(|g| groups[*g].1.len())
+            .unwrap_or_else(|| {
+                groups.push((BTreeSet::new(), BTreeSet::new()));
+                groups.len() - 1
+            });
+        for g in joined.into_iter().filter(|g| *g != into) {
+            let (their_seekers, their_files) = std::mem::take(&mut groups[g]);
+            for f in &their_files {
+                group_of.insert(*f, into);
+            }
+            groups[into].0.extend(their_seekers);
+            groups[into].1.extend(their_files);
+        }
+        groups[into].0.insert(s);
+        for &f in matches {
+            groups[into].1.insert(f);
+            group_of.insert(f, into);
+        }
+    }
+    groups.retain(|(seekers, _)| !seekers.is_empty());
+    groups.sort_by_key(|(seekers, _)| seekers.last().copied());
+    groups
 }
 
 /// The seekers of `group` each matched to one of its files, in the order
@@ -908,12 +1087,12 @@ impl Following<'_> {
             crate::ui::info(out, &line)?;
         }
         if self.dry_run {
-            for (copy, of) in &moves.copies {
-                if let Some(removed) =
-                    (manifest.removed.iter_mut()).find(|r| r.sources.contains(of))
-                {
-                    removed.sources.push(copy.clone());
-                }
+            let by = manifest.by_key();
+            let with: Vec<(usize, SourceKey)> = (moves.copies.iter())
+                .filter_map(|(copy, of)| Some((*by.removed_listed_by(of).first()?, copy.clone())))
+                .collect();
+            for (n, copy) in with {
+                manifest.removed[n].sources.push(copy);
             }
         }
         let keep_out = self.listing && !self.dry_run && !moves.copies.is_empty();
@@ -1065,3 +1244,6 @@ pub(super) fn sites_found(manifest: &Manifest, state: &State) -> BTreeMap<Source
     }
     renames
 }
+
+#[cfg(test)]
+mod tests;

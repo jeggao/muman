@@ -70,6 +70,7 @@ pub(super) fn note_damage<W: Write>(
     out: &mut W,
 ) -> Result<()> {
     let sites = &manifest.settings.sites;
+    let by_key = manifest.by_key();
     for key in manifest.keys() {
         let fetched = matches!(key, SourceKey::Remote { .. } | SourceKey::Torrent(_));
         if !fetched || crate::provider::is_kept(&key) {
@@ -86,7 +87,7 @@ pub(super) fn note_damage<W: Write>(
         if failure.is_some_and(|f| f.step == Step::Mend && f.rev.as_deref() == Some(rev.as_str())) {
             continue;
         }
-        let held = manifest.song_with(&key).and_then(|s| s.held.get(&key));
+        let held = by_key.song(&key).and_then(|s| s.held.get(&key));
         let fetchable = matches!(key, SourceKey::Torrent(_))
             || sites.fetch_url(&key).is_some()
             || held.and_then(|h| h.url.as_ref()).is_some();

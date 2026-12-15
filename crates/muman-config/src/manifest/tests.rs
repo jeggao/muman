@@ -1902,3 +1902,61 @@ fn a_trashed_sidecar_follows_the_song_file_it_went_to_the_trash_beside() {
         "a song file still in the folder keeps its picture and its own .lrc there"
     );
 }
+
+#[test]
+fn each_key_finds_the_songs_naming_it_as_going_over_them_finds_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Manifest::load(dir.path()).unwrap();
+    let key = |path: &str| SourceKey::Manual(path.into());
+    let held = |audio: &str| crate::held::Held {
+        audio: Some(audio.into()),
+        ..crate::held::Held::default()
+    };
+    m.songs.push(Song {
+        sources: vec![key("a.flac"), key("cover.jpg"), key("a.flac")],
+        held: BTreeMap::from([(key("a.flac"), held("0000000000000001"))]),
+        ..Song::default()
+    });
+    m.songs.push(Song {
+        sources: vec![key("b.flac"), key("cover.jpg")],
+        cover: Some(key("cover.jpg")),
+        lyrics: Some(LyricsPin::From(key("b.lrc"))),
+        ..Song::default()
+    });
+    let removed = |sources: &[&str], held: BTreeMap<SourceKey, crate::held::Held>| Removed {
+        sources: sources.iter().map(|path| key(path)).collect(),
+        note: String::new(),
+        title: None,
+        artist: None,
+        album: None,
+        tags: Vec::new(),
+        held,
+        trashed: Vec::new(),
+    };
+    m.removed.push(removed(&["c.flac"], BTreeMap::new()));
+    m.removed.push(removed(
+        &["c.flac", "d.flac"],
+        BTreeMap::from([(key("c.flac"), held("0000000000000003"))]),
+    ));
+    let by = m.by_key();
+    for path in ["a.flac", "b.flac", "cover.jpg", "b.lrc", "c.flac", "e.flac"] {
+        assert_eq!(by.song(&key(path)), m.song_with(&key(path)), "{path}");
+    }
+    assert_eq!(
+        by.listed_by(&key("a.flac")),
+        [0],
+        "a song listing it twice, once"
+    );
+    assert_eq!(by.listed_by(&key("cover.jpg")), [0, 1]);
+    assert_eq!(by.pinned_by(&key("cover.jpg")), [1]);
+    assert_eq!(by.pinned_by(&key("b.lrc")), [1]);
+    assert!(by.listed_by(&key("b.lrc")).is_empty());
+    assert_eq!(by.removed_listed_by(&key("c.flac")), [0, 1]);
+    assert_eq!(by.held(&key("a.flac")), Some(&held("0000000000000001")));
+    assert_eq!(
+        by.held(&key("c.flac")),
+        Some(&held("0000000000000003")),
+        "the first removed song recording it"
+    );
+    assert_eq!(by.held(&key("b.flac")), None);
+}

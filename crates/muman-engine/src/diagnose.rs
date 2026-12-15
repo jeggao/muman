@@ -311,6 +311,7 @@ pub fn diagnose<R: Runner>(runner: &R, dirs: &Dirs, settling: Duration) -> Resul
     let arriving = crate::reconcile::arriving(&manifest, &state, &store, settling);
     let unsure: BTreeSet<&SourceKey> = moves.unsure.iter().flat_map(|(gone, _)| gone).collect();
     let deleted = crate::reconcile::deleted(&manifest, &store, &moves, &unlisted);
+    let by_key = manifest.by_key();
     for key in &listed {
         if let Some(line) = moves.line(key, true) {
             said.info(line)?;
@@ -325,16 +326,16 @@ pub fn diagnose<R: Runner>(runner: &R, dirs: &Dirs, settling: Duration) -> Resul
                  sync: {key}"
             ))?;
         } else if !store.has(key) && !unsure.contains(key) {
-            let page = manifest
-                .song_with(key)
+            let page = by_key
+                .song(key)
                 .and_then(|s| s.held.get(key))
                 .is_some_and(|h| h.url.is_some());
             let fetchable = manifest.settings.sites.fetch_url(key).is_some()
                 || page
                 || crate::provider::is_kept(key)
                 || matches!(key, SourceKey::Torrent(_));
-            let others = manifest
-                .song_with(key)
+            let others = by_key
+                .song(key)
                 .is_some_and(|s| s.sources.iter().any(|k| k != key && store.has(k)));
             let how = if fetchable {
                 "`sync` fetches it again"

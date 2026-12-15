@@ -705,7 +705,8 @@ impl<R: Runner, W: Write> Acquire<'_, R, W> {
         failures: &BTreeMap<SourceKey, Failure>,
         retry: bool,
     ) -> Result<(bool, Vec<(SourceKey, String)>)> {
-        let held = |k: &SourceKey| manifest.song_with(k).and_then(|s| s.held.get(k));
+        let by_key = manifest.by_key();
+        let held = |k: &SourceKey| by_key.song(k).and_then(|s| s.held.get(k));
         let due = crate::due::due(manifest, self.store, failures, retry, state::now_secs());
         let remote = |k: &SourceKey| matches!(k, SourceKey::Remote { .. });
         // A damaged download is fetched again as a missing one is, its
