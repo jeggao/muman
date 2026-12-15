@@ -388,11 +388,11 @@ and is not copied again. A lyrics file, picture or tag file given alone
 goes to the songs it belongs to: see [giving songs lyrics, pictures and
 tags](songs.md#giving-songs-lyrics-pictures-and-tags).
 
-Links in `sources/manual` are read as what they lead to, except a link
-back to a folder it is inside, which is passed over. In a folder given
-to `add`, or the folder `--from` names, a link is followed only to a
-place inside that folder. One leading out, as a `Song.lrc` linked to a
-key of yours, is left out and named.
+Links in `sources/manual` are read as what they lead to, but for a link
+back to a folder it is inside; a folder links reach by many paths is read
+through them at the first, in path order. So it is in a folder given to
+`add`, or the one `--from` names, where a link leading out, as a
+`Song.lrc` linked to a key of yours, is left out and named.
 
 ### A source that changes
 

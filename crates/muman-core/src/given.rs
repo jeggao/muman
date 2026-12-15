@@ -15,7 +15,11 @@
 //! ([`say_outside`]); one leading nowhere is passed over as a file
 //! deleted during the walk is, and one leading back to a folder it is
 //! inside is walked no further, since it would hold the same files again
-//! without end. A file given brings its sidecars from its own folder,
+//! without end. A folder reached through links inside is walked that way
+//! once, at the first path to it in path order (`store::follow`): a
+//! ladder of folders, each holding two links to the next, would be
+//! walked twice as often at each rung, and copied into the sources as
+//! often. A file given brings its sidecars from its own folder,
 //! which bounds them as a folder given bounds its files, and the folder
 //! `add --from` names bounds what a torrent is taken up from
 //! (`aria2::take_up`).
@@ -39,7 +43,8 @@
 //! [`Folder`], as `tests/architecture.rs` keeps it. muman's own folders,
 //! the sources and the library, are walked by `store::files_below`,
 //! which follows a link wherever it leads: one there was made by the
-//! user, as a folder linked into the manual folder is.
+//! user, as a folder linked into the manual folder is. Both walks follow
+//! a link through `store::follow`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -144,8 +149,6 @@ impl Folder {
     /// # Errors
     ///
     /// A folder below that cannot be read.
-    // Walks what the user gives `add`, a link followed only to a place inside it.
-    #[expect(clippy::disallowed_methods)]
     pub fn walk(&self, depth: usize) -> Result<Walked> {
         let root = if self.path.as_os_str().is_empty() {
             Path::new(".")
@@ -153,35 +156,23 @@ impl Folder {
             &self.path
         };
         let mut walked = Walked::default();
-        let entries = walkdir::WalkDir::new(root)
-            .follow_links(true)
-            .min_depth(1)
-            .max_depth(depth)
-            .into_iter()
-            .filter_entry(|e| {
-                if e.depth() == 0 {
-                    return true;
-                }
-                if !crate::store::visible(&e.file_name().to_string_lossy()) {
-                    return false;
-                }
-                let inside = !e.path_is_symlink() || self.leads_inside(e.path());
-                if !inside {
-                    walked.outside.push(e.path().to_path_buf());
-                }
-                inside
-            });
+        let entries = crate::store::follow(root, depth, |e| {
+            if !crate::store::visible(&e.file_name().to_string_lossy()) {
+                return false;
+            }
+            let inside = !e.path_is_symlink() || self.leads_inside(e.path());
+            if !inside {
+                walked.outside.push(e.path().to_path_buf());
+            }
+            inside
+        });
         let (mut files, mut special) = (Vec::new(), Vec::new());
         for entry in entries {
-            match entry {
-                Ok(e) if e.file_type().is_file() => files.push(e.into_path()),
-                Ok(e) if !e.file_type().is_dir() => special.push(e.into_path()),
-                Ok(_) => {}
-                Err(e) if e.loop_ancestor().is_some() || e.path().is_some_and(is_link) => {}
-                Err(e)
-                    if e.io_error()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
-                Err(e) => return Err(e.into()),
+            let entry = entry?;
+            if entry.file_type().is_file() {
+                files.push(entry.into_path());
+            } else if !entry.file_type().is_dir() {
+                special.push(entry.into_path());
             }
         }
         walked.files = files;
@@ -292,10 +283,6 @@ pub fn clear_parts_of(to: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Warn of the links in `dir`, a folder given, that lead out of it and
@@ -448,6 +435,84 @@ mod tests {
         let walked = Folder::new(&album).walk(usize::MAX).unwrap();
         assert_eq!(names(&album, &walked.files), ["Paper Comets.flac"]);
         assert!(walked.outside.is_empty(), "{:?}", walked.outside);
+    }
+
+    /// A folder of `rungs + 1` rungs, each holding a song file and two
+    /// links, `a` and `b`, to the next; `None` where the system refuses a
+    /// link.
+    fn ladder(root: &Path, rungs: usize) -> Option<PathBuf> {
+        let album = root.join("Album");
+        for i in 0..=rungs {
+            touch(&album, &format!("r{i}/Lantern Weather.flac"));
+        }
+        for i in 0..rungs {
+            let (rung, next) = (
+                album.join(format!("r{i}")),
+                album.join(format!("r{}", i + 1)),
+            );
+            if !(link(&next, &rung.join("a")) && link(&next, &rung.join("b"))) {
+                return None;
+            }
+        }
+        Some(album)
+    }
+
+    #[test]
+    fn a_folder_reached_through_links_is_walked_once_that_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(album) = ladder(dir.path(), 2) else {
+            return;
+        };
+        let walked = Folder::new(&album).walk(usize::MAX).unwrap();
+        assert_eq!(
+            names(&album, &walked.files),
+            [
+                "r0/Lantern Weather.flac",
+                "r0/a/Lantern Weather.flac",
+                "r0/a/a/Lantern Weather.flac",
+                "r1/Lantern Weather.flac",
+                "r2/Lantern Weather.flac",
+            ]
+        );
+        assert!(walked.outside.is_empty(), "{:?}", walked.outside);
+
+        // Every path through links walked, 24 rungs would hold 2^25 files.
+        let dir = tempfile::tempdir().unwrap();
+        let album = ladder(dir.path(), 24).unwrap();
+        let walked = Folder::new(&album).walk(usize::MAX).unwrap();
+        assert_eq!(walked.files.len(), 2 * 24 + 1);
+
+        // A folder inside one reached through a link was reached through links.
+        let dir = tempfile::tempdir().unwrap();
+        let album = dir.path().join("Album");
+        touch(&album, "art/scans/back.jpg");
+        assert!(
+            link(&album.join("art"), &album.join("all"))
+                && link(&album.join("art").join("scans"), &album.join("more"))
+        );
+        let walked = Folder::new(&album).walk(usize::MAX).unwrap();
+        assert_eq!(
+            names(&album, &walked.files),
+            ["all/scans/back.jpg", "art/scans/back.jpg"]
+        );
+    }
+
+    #[test]
+    fn a_link_at_the_depth_a_walk_stops_at_leaves_its_folder_to_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let album = dir.path().join("Album");
+        touch(&album, "art/front.jpg");
+        std::fs::create_dir_all(album.join("old")).unwrap();
+        let linked = link(&album.join("art"), &album.join("old").join("scans"))
+            && link(&album.join("art"), &album.join("scans"));
+        if !linked {
+            return;
+        }
+        let walked = Folder::new(&album).walk(2).unwrap();
+        assert_eq!(
+            names(&album, &walked.files),
+            ["art/front.jpg", "scans/front.jpg"]
+        );
     }
 
     #[cfg(unix)]

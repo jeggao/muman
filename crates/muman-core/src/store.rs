@@ -62,7 +62,7 @@
 //! it, without what it brings, and nothing in its torrent's folder is
 //! unused until the metainfo is back.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1361,36 +1361,95 @@ pub(crate) fn visible(name: &str) -> bool {
 /// named, as is every folder between, as `keep` allows; a folder not
 /// made yet holds nothing.
 ///
-/// A linked file or folder is taken as what it links to, except a link
-/// to a folder it is inside, which would hold the same files again
-/// without end; a link that leads nowhere, to nothing or round to
-/// itself, is passed over, as a file deleted during the walk is. It
-/// walks muman's own folders, whose links the user made; a folder given
-/// to `add` is walked by [`crate::given::Folder::walk`], which follows a
-/// link only to a place inside it.
-// Walks muman's own folders, whose links the user made.
-#[expect(clippy::disallowed_methods)]
+/// A link is followed as [`follow`] follows one. It walks muman's own
+/// folders, whose links the user made; a folder given to `add` is walked
+/// by [`crate::given::Folder::walk`], which follows a link only to a
+/// place inside it.
 pub fn files_below(dir: &Path, depth: usize, keep: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    let entries = walkdir::WalkDir::new(dir)
-        .follow_links(true)
-        .min_depth(1)
-        .max_depth(depth)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || keep(&e.file_name().to_string_lossy()));
-    for entry in entries {
-        match entry {
-            Ok(e) if e.file_type().is_file() => found.push(e.into_path()),
-            Ok(_) => {}
-            Err(e) if e.loop_ancestor().is_some() || e.path().is_some_and(is_link) => {}
-            Err(e)
-                if e.io_error()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
-            Err(e) => return Err(e.into()),
+    for entry in follow(dir, depth, |e| keep(&e.file_name().to_string_lossy())) {
+        let entry = entry?;
+        if entry.file_type().is_file() {
+            found.push(entry.into_path());
         }
     }
     found.sort();
     Ok(found)
+}
+
+/// The files and folders below `dir`, at most `depth` folders down, in
+/// path order, each allowed by `keep`, as is every folder between, and a
+/// linked file or folder taken as what it links to: every walk that
+/// follows links goes through here.
+///
+/// A folder reached through links is walked that way once, their real
+/// paths compared: at the first path in path order that reaches it
+/// through a link, and at no other. Links that reach one folder by many
+/// paths would walk it once a path, and a ladder of folders, each holding
+/// two links to the next, doubles the paths at each rung: 40 such links
+/// in a folder unpacked from elsewhere would walk its last rung a million
+/// times, and `add` would copy its files as often. A folder is walked at
+/// its own path as well, so `scans -> art` holds what `art` does. A link
+/// to a folder it is inside, which would hold the same files again
+/// without end, is passed over, as is one that leads nowhere, to nothing
+/// or round to itself, as a file deleted during the walk is.
+// Every walk that follows a link, each folder reached through links walked once.
+#[expect(clippy::disallowed_methods)]
+pub(crate) fn follow(
+    dir: &Path,
+    depth: usize,
+    mut keep: impl FnMut(&walkdir::DirEntry) -> bool,
+) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    let mut through = Through {
+        depth,
+        linked: Vec::new(),
+        walked: HashSet::new(),
+    };
+    walkdir::WalkDir::new(dir)
+        .follow_links(true)
+        .sort_by_file_name()
+        .min_depth(1)
+        .max_depth(depth)
+        .into_iter()
+        .filter_entry(move |e| keep(e) && through.enters(e))
+        .filter(|entry| {
+            entry.as_ref().err().is_none_or(|e| {
+                let passed_over = e.loop_ancestor().is_some()
+                    || e.path().is_some_and(is_link)
+                    || e.io_error()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+                !passed_over
+            })
+        })
+}
+
+/// What a walk in path order has reached through links: whether each
+/// entry on the way to the one at hand was, by depth, and the real path
+/// of every folder walked so.
+struct Through {
+    /// The walk's depth, at which a folder's own entries are not read.
+    depth: usize,
+    linked: Vec<bool>,
+    walked: HashSet<PathBuf>,
+}
+
+impl Through {
+    /// Whether to walk `entry`: one no link leads to, a file, a folder at
+    /// the walk's depth, whose entries it does not read, and a folder not
+    /// yet walked through links.
+    fn enters(&mut self, entry: &walkdir::DirEntry) -> bool {
+        self.linked.truncate(entry.depth().saturating_sub(1));
+        let linked = entry.path_is_symlink() || self.linked.last() == Some(&true);
+        self.linked.push(linked);
+        if !linked || !entry.file_type().is_dir() || entry.depth() >= self.depth {
+            return true;
+        }
+        match dunce::canonicalize(entry.path()) {
+            Ok(real) => self.walked.insert(real),
+            // A folder the system names no real path for is walked, not lost.
+            Err(_) => true,
+        }
+    }
 }
 
 fn is_link(path: &Path) -> bool {
@@ -1533,6 +1592,56 @@ mod tests {
                 "Marlo Venn/Lantern Weather.flac",
                 "more/Glass Orchards.flac"
             ]
+        );
+    }
+
+    #[test]
+    fn a_folder_linked_in_many_times_is_read_once_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let manual = d.manual();
+        touch(&manual, "Marlo Venn/Lantern Weather.flac");
+        let album = dir.path().join("elsewhere").join("Glass Orchards");
+        touch(&album, "CD1/Paper Comets.flac");
+        let linked = link_folder(&album, &manual.join("a"))
+            && link_folder(&album, &manual.join("b"))
+            && link_folder(&album.join("CD1"), &manual.join("c"))
+            && link_folder(&manual.join("Marlo Venn"), &manual.join("d"))
+            && link_folder(&manual.join("Marlo Venn"), &manual.join("e"));
+        if !linked {
+            return;
+        }
+        let store = Store::scan(&d).unwrap();
+        let found: Vec<String> = store
+            .manual
+            .keys()
+            .map(|k| crate::relpath::show(k))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Marlo Venn/Lantern Weather.flac",
+                "a/CD1/Paper Comets.flac",
+                "d/Lantern Weather.flac"
+            ]
+        );
+
+        // A ladder of two links a rung to the next, every path through
+        // links walked, would hold 2^25 files at 24 rungs.
+        let ladder = dir.path().join("ladder");
+        for i in 0..=24 {
+            touch(&ladder, &format!("r{i}/Lantern Weather.flac"));
+        }
+        for i in 0..24 {
+            let (rung, next) = (
+                ladder.join(format!("r{i}")),
+                ladder.join(format!("r{}", i + 1)),
+            );
+            assert!(link_folder(&next, &rung.join("a")) && link_folder(&next, &rung.join("b")));
+        }
+        assert_eq!(
+            files_below(&ladder, usize::MAX, visible).unwrap().len(),
+            2 * 24 + 1
         );
     }
 
