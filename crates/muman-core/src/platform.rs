@@ -22,8 +22,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use unicode_normalization::UnicodeNormalization;
-
 /// The folder name under each platform's data and music folders.
 const NAME: &str = "muman";
 
@@ -151,13 +149,9 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// `path`, root and drive kept, as a filesystem blind to case and
-/// composition tells it apart: in NFC and upper case, as
-/// [`crate::relpath::folded`] says why.
+/// composition tells it apart, folded as [`crate::relpath::fold`] says why.
 fn folded(path: &Path) -> String {
-    path.to_string_lossy()
-        .nfc()
-        .collect::<String>()
-        .to_uppercase()
+    crate::relpath::fold(&path.to_string_lossy())
 }
 
 /// Whether `inner` is `outer` or a folder within it, resolved and

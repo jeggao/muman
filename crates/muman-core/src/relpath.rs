@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use icu_casemap::CaseMapper;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 
@@ -121,11 +122,31 @@ pub fn normalized(path: &Path) -> PathBuf {
 
 /// How a case-insensitive, normalization-insensitive filesystem (NTFS,
 /// exFAT, APFS, HFS+) tells two names apart: if two paths fold alike, they
-/// may be one file. They fold to upper case, as NTFS's and exFAT's tables
-/// do: lower case would tell a final sigma, `ς`, from `σ`, both `Σ` there.
+/// may be one file on one of them, so muman holds them as one on every
+/// system and lays a library out alike on each, as [`fold`] folds them.
 #[must_use]
 pub fn folded(path: &Path) -> String {
-    to_portable(path).to_uppercase()
+    fold(&to_portable(path))
+}
+
+/// `text` folded so that two names any of those filesystems holds as one
+/// fold alike. Each folds by a table of its own. NTFS and exFAT upper-case
+/// a name, so `ı` is `I` there and a final sigma, `ς`, is `Σ` as `σ` is;
+/// APFS folds case fully, as Unicode's caseless match does (NFD, case
+/// folded, NFD), so `ß`, `ẞ` and `SS` are one there, as are `İ` and `i̇`.
+/// A name is folded by both: in NFC and upper case, then folded fully and
+/// upper-cased again, in NFC. So a name full folding takes no further
+/// than upper case, as every name of ASCII, folds to its upper case
+/// alone, as NTFS folds it, and sorts by it.
+#[must_use]
+pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_uppercase();
+    }
+    let upper = text.nfc().collect::<String>().to_uppercase();
+    let decomposed: String = upper.nfd().collect();
+    let caseless: String = (CaseMapper::new().fold_string(&decomposed).nfd()).collect();
+    caseless.to_uppercase().nfc().collect()
 }
 
 /// For a path.
@@ -297,5 +318,32 @@ mod tests {
         assert_eq!(fold("Song"), fold("SONG"));
         assert_eq!(fold("e\u{301}"), fold("é"));
         assert_ne!(fold("Song"), fold("Songs"));
+    }
+
+    #[test]
+    fn names_one_under_full_case_folding_fold_alike() {
+        let fold = |s: &str| folded(Path::new(s));
+        assert_eq!(fold("Stra\u{DF}e"), fold("STRA\u{1E9E}E"));
+        assert_eq!(fold("Stra\u{DF}e"), fold("STRASSE"));
+        assert_eq!(fold("\u{130}stanbul"), fold("i\u{307}stanbul"));
+        assert_eq!(fold("\u{3F4}"), fold("\u{3B8}"));
+        assert_eq!(fold("\u{131}"), fold("i"), "NTFS upper-cases both to `I`");
+    }
+
+    #[test]
+    fn a_name_full_folding_takes_no_further_keeps_its_upper_case_key() {
+        // Names sort by their key, as a folder's songs are ordered to find
+        // the one that holds its cover.
+        for name in [
+            "Zebra/_intro.flac",
+            "Caf\u{e9}/\u{39F}\u{3B4}\u{3CC}\u{3C2}",
+            "\u{96E8}/\u{1F468}\u{200D}\u{1F469}",
+        ] {
+            assert_eq!(
+                folded(Path::new(name)),
+                to_portable(Path::new(name)).to_uppercase(),
+                "{name}"
+            );
+        }
     }
 }

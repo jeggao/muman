@@ -1242,6 +1242,7 @@ dependencies = [
  "directories",
  "dunce",
  "httpdate",
+ "icu_casemap",
  "icu_locale",
  "icu_properties",
  "indicatif",

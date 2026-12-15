@@ -11023,6 +11023,85 @@ fn a_title_changing_only_its_case_moves_its_file() {
 }
 
 #[test]
+fn folders_one_to_a_filesystem_blind_to_case_are_spelled_as_the_first() {
+    let s = Setup::new();
+    let mut list = "version = 1\n[library]\ntemplate = \"{{ genre }}/{{ title }}\"\n".to_string();
+    for (file, genre, title) in [
+        ("a", "Dream Pop", "Lantern"),
+        ("b", "DREAM POP", "Tide"),
+        ("c", "dream pop", "Glass"),
+    ] {
+        s.file(&format!("home/sources/manual/{file}.flac"));
+        write!(
+            list,
+            "\n[[song]]\nsources = [\"manual:{file}.flac\"]\n\
+             tags.genre = \"{genre}\"\ntags.title = \"{title}\"\n"
+        )
+        .unwrap();
+    }
+    s.written("home/songs.toml", &list);
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    let folder = Path::new("Dream Pop");
+    let names: Vec<PathBuf> = library_of(&s).into_keys().collect();
+    assert_eq!(
+        names,
+        [
+            folder.join("Glass.flac"),
+            folder.join("Lantern.flac"),
+            folder.join("Tide.flac")
+        ],
+        "{text}"
+    );
+    let (_, text) = s.run(&flacs(), &["sync"]);
+    assert!(text.contains("Up to date: 3 song(s)"), "{text}");
+}
+
+#[test]
+fn a_name_one_to_a_case_folding_filesystem_moves_to_a_name_of_its_own() {
+    let s = Setup::new();
+    s.file("home/sources/manual/b.flac");
+    let song = |file: &str, title: &str| {
+        format!("\n[[song]]\nsources = [\"manual:{file}.flac\"]\ntags.title = \"{title}\"\n")
+    };
+    s.written(
+        "home/songs.toml",
+        &format!("version = 1\n{}", song("b", "STRA\u{1E9E}E")),
+    );
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    // Listed before it, a song of a name one under full case folding, as
+    // APFS folds names, takes the name, and the other's file moves.
+    s.file("home/sources/manual/a.flac");
+    s.written(
+        "home/songs.toml",
+        &format!(
+            "version = 1\n{}{}",
+            song("a", "Stra\u{DF}e"),
+            song("b", "STRA\u{1E9E}E")
+        ),
+    );
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(
+            "Moved: Artist/Record/02 STRA\u{1E9E}E.flac → Artist/Record/02 STRA\u{1E9E}E [b].flac"
+        ),
+        "{text}"
+    );
+    let folder = Path::new("Artist").join("Record");
+    let names: Vec<PathBuf> = library_of(&s).into_keys().collect();
+    assert_eq!(
+        names,
+        [
+            folder.join("02 STRA\u{1E9E}E [b].flac"),
+            folder.join("02 Stra\u{DF}e.flac")
+        ],
+        "{text}"
+    );
+}
+
+#[test]
 fn a_path_that_is_not_there_is_told_from_an_address() {
     for path in [
         "/music/Marlo Venn/Tide.flac",

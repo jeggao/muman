@@ -235,6 +235,27 @@ fn a_title_of_nothing_visible_is_untitled_and_no_name_reorders() {
 }
 
 #[test]
+fn a_name_keeps_no_character_that_shows_nothing_and_joins_none() {
+    let n = naming(&Library::default());
+    let stem = n
+        .stem(&tags(
+            "\u{FEFF}Tavi Ronde",
+            "Re\u{AD}cord",
+            "\u{FEFF}Lan\u{200B}tern\u{2060}",
+        ))
+        .unwrap();
+    assert_eq!(stem, path(&["Tavi Ronde", "Record", "Lantern"]));
+    for kept in [
+        "\u{1F468}\u{200D}\u{1F469}",
+        "\u{2764}\u{FE0F}",
+        "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{645}",
+    ] {
+        let stem = n.stem(&tags("A", "B", kept)).unwrap();
+        assert_eq!(stem.file_name().unwrap(), kept, "{kept:?}");
+    }
+}
+
+#[test]
 fn a_path_limit_cuts_the_title_to_fit() {
     let limited = Library {
         max_path: Some(80),

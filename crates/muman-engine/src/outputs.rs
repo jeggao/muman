@@ -14,7 +14,8 @@
 //! here: `tests/architecture.rs` holds every other module to deriving
 //! none. A suffix the song list gives is checked by its name
 //! ([`crate::naming::check_suffix`]): a dot and plain text, no folder and nothing a
-//! filesystem refuses, so a file beside a song stays beside it, and a name
+//! filesystem refuses or a name leaves out, in NFC as the name is recorded,
+//! so a file beside a song stays beside it and is the one recorded, and a name
 //! never reaches past the library folder, as into the home's sources,
 //! where a sync would read it as one. [`crate::state::Sidecar`] records one as it was written, with
 //! its size, time and digest, as an audio file is recorded, so one changed

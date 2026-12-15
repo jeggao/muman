@@ -90,7 +90,11 @@ pub fn path_of(r: &Resolved) -> PathBuf {
 /// file it is is told apart, whichever is listed first. `beside` names
 /// the files a song at a path writes beside it by its plan. A song of
 /// `as_made` keeps the name its file has, and its plan in `planned` takes
-/// none.
+/// none. Folders that fold alike are one folder, spelled as the first
+/// held of them is, the songs of `as_made` first, as their files are
+/// there ([`respelled`]): `Dream Pop` and `DREAM POP` would be two folders
+/// on Linux and one on Windows or macOS, so a library would be laid out
+/// apart on each.
 pub(super) fn separate(
     planned: &mut [(usize, Resolved)],
     as_made: &[(usize, Resolved)],
@@ -129,10 +133,13 @@ pub(super) fn separate(
         }
         free
     };
+    let mut spelled = BTreeMap::new();
     for (_, r) in as_made {
+        respelled(&r.stem, &mut spelled);
         hold(r, &mut stems, true);
     }
     for (_, r) in planned.iter_mut().filter(|(n, _)| takes_a_name(n)) {
+        r.stem = respelled(&r.stem, &mut spelled);
         if hold(r, &mut stems, false) {
             continue;
         }
@@ -146,6 +153,21 @@ pub(super) fn separate(
             }
         }
     }
+}
+
+/// `stem` with each of its folders spelled as the first that folds alike
+/// in `spelled`, by its folded path, which takes each folder it holds no
+/// spelling of yet.
+fn respelled(stem: &Path, spelled: &mut BTreeMap<String, PathBuf>) -> PathBuf {
+    let (Some(folder), Some(name)) = (stem.parent(), stem.file_name()) else {
+        return stem.to_path_buf();
+    };
+    let mut at = PathBuf::new();
+    for part in folder.components() {
+        let next = at.join(part);
+        at.clone_from(spelled.entry(crate::relpath::folded(&next)).or_insert(next));
+    }
+    at.join(name)
 }
 
 /// Each song's place in the song list, and what it resolved to.

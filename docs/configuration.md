@@ -357,10 +357,10 @@ name = "cover"
 format = "jpeg"
 ```
 
-A suffix is a dot and up to 24 bytes a name may hold on every system,
-and every song's name keeps room for the longest. Taking an output out
-removes its files. A change to the files beside a song alone writes
-them again and leaves the song's own file as it is.
+A suffix is a dot and up to 24 bytes in NFC a name may hold on every
+system, and every song's name keeps room for the longest. Taking an
+output out removes its files. A change to the files beside a song alone
+writes them again and leaves the song's own file as it is.
 
 ## How sources are ranked
 
@@ -448,7 +448,7 @@ restrict` sets how far that goes:
 
 | `restrict` | Replaces |
 |---|---|
-| `none` | Only `/`, `\` and control characters, which no filesystem allows or Windows reads as a folder |
+| `none` | Only `/`, `\` and control characters, which no filesystem allows or Windows reads as a folder, and drops what reorders text or shows nothing, as a zero-width space |
 | `windows` | Also what Windows, FAT and most phones refuse: `\ : * ? " < > \|`, trailing dots and spaces, and device names such as `CON` or `nul.txt` |
 | `ascii` | As `windows`, each refused character as `_` rather than its lookalike, and transliterates everything else to ASCII |
 
@@ -476,6 +476,6 @@ that share, for every song in them alike. It counts characters as
 Windows does, in UTF-16 units, so an emoji counts two.
 
 Two names a case-insensitive filesystem holds as one, as `Song` and
-`SONG`, or `ΟΔΟΣ` and `οδοσ`, are told apart by a suffix naming the
+`SONG` or `Straße` and `STRAẞE`, are told apart by a suffix naming the
 song's source, so a library copied to Windows or macOS loses neither; so
-is a file named as another song's folder.
+is a file named as another song's folder. Folders of such names are one.

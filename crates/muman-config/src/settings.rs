@@ -702,9 +702,9 @@ impl Cover {
 }
 
 /// Whether `a` and `b` name one file where case is not told apart, as on
-/// Windows and macOS.
+/// Windows and macOS, folded as [`crate::relpath::fold`] folds a name.
 fn one_name(a: &str, b: &str) -> bool {
-    a.to_uppercase() == b.to_uppercase()
+    crate::relpath::fold(a) == crate::relpath::fold(b)
 }
 
 /// The quality a cover is encoded at, where `[[cover.out]]` sets none.
@@ -1901,6 +1901,19 @@ mod tests {
                 "must begin with a dot",
             ),
             (
+                "[[lyrics.out]]\nto = \"file\"\nsuffix = \".x\u{202E}gpj\"\n",
+                "a name leaves out",
+            ),
+            (
+                "[[lyrics.out]]\nto = \"file\"\nsuffix = \".cafe\u{301}\"\n",
+                "NFC",
+            ),
+            (
+                "[[lyrics.out]]\nto = \"file\"\nsuffix = \".stra\u{DF}e\"\n\
+                 [[lyrics.out]]\nto = \"file\"\nsuffix = \".STRA\u{1E9E}E\"\n",
+                "twice",
+            ),
+            (
                 "[[lyrics.out]]\nto = \"file\"\n[[lyrics.out]]\nto = \"file\"\nwhen = \"timed\"\n",
                 "names the file `<song>.lrc` twice",
             ),
@@ -1974,6 +1987,10 @@ mod tests {
             (
                 "[[cover.out]]\nto = \"file\"\nscope = \"folder\"\nname = \"a/cover\"\n",
                 "a file name cannot",
+            ),
+            (
+                "[[cover.out]]\nto = \"file\"\nscope = \"folder\"\nname = \"\u{202E}cover\"\n",
+                "a name leaves out",
             ),
             (
                 "[[cover.out]]\nto = \"file\"\nscope = \"folder\"\nname = \"cover\"\nsuffix = \".x\"\n",

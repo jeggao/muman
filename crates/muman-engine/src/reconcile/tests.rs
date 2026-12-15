@@ -4529,6 +4529,71 @@ fn a_file_named_as_another_song_s_folder_is_told_apart_in_either_order() {
     }
 }
 
+#[test]
+fn folders_one_to_a_filesystem_blind_to_case_take_the_first_one_s_spelling() {
+    use crate::codec::Codec;
+    use crate::resolve::{AudioRef, Format, Plan, Resolved, TAGGING, Why, render_version};
+    let song = |stem: PathBuf, id: &str| {
+        (
+            0,
+            Resolved {
+                plan: Plan {
+                    folder: None,
+                    version: render_version(Codec::Flac),
+                    format: Format::Copy { codec: Codec::Flac },
+                    audio: AudioRef {
+                        key: SourceKey::youtube(id),
+                        rev: "r".into(),
+                        index: 0,
+                    },
+                    cover: None,
+                    lyrics: None,
+                    tags: Vec::new(),
+                    loudness: None,
+                    tagging: TAGGING,
+                    chapters: Vec::new(),
+                },
+                stem,
+                why: Why::default(),
+            },
+        )
+    };
+    let library = crate::settings::Library::default();
+    let naming = library.naming(Path::new("lib")).unwrap();
+    let beside = |_: &Path, _: &Plan| Vec::new();
+    let mut planned = vec![
+        song(Path::new("Dream Pop").join("Lantern"), "aaaaaaaaaaa"),
+        song(Path::new("DREAM POP").join("Tide"), "bbbbbbbbbbb"),
+        song(
+            Path::new("dream pop").join("Live").join("Glass"),
+            "ccccccccccc",
+        ),
+        song(Path::new("Stra\u{DF}e").join("Tide"), "ddddddddddd"),
+        song(Path::new("STRA\u{1E9E}E").join("Glass"), "eeeeeeeeeee"),
+    ];
+    plan::separate(&mut planned, &[], &naming, &beside);
+    let stems: Vec<PathBuf> = planned.iter().map(|(_, r)| r.stem.clone()).collect();
+    assert_eq!(
+        stems,
+        [
+            Path::new("Dream Pop").join("Lantern"),
+            Path::new("Dream Pop").join("Tide"),
+            Path::new("Dream Pop").join("Live").join("Glass"),
+            Path::new("Stra\u{DF}e").join("Tide"),
+            Path::new("Stra\u{DF}e").join("Glass"),
+        ]
+    );
+    // A song kept as its file was made keeps its folder, whose spelling is
+    // then the first.
+    let made = [(
+        1,
+        song(Path::new("DREAM POP").join("Tide"), "bbbbbbbbbbb").1,
+    )];
+    let mut planned = vec![song(Path::new("Dream Pop").join("Lantern"), "aaaaaaaaaaa")];
+    plan::separate(&mut planned, &made, &naming, &beside);
+    assert_eq!(planned[0].1.stem, Path::new("DREAM POP").join("Lantern"));
+}
+
 /// The samples the gate decodes of `x`: its frames as 32-bit floats.
 fn f32le(x: &[[f64; 2]]) -> Vec<u8> {
     x.iter()

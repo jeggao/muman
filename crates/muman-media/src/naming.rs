@@ -7,7 +7,10 @@
 //! replaced, `/` by `⧸` and the rest by their full-width lookalikes as
 //! yt-dlp does (`：？＊＂＜＞｜⧹`), or by `_` under `ascii`, which leaves
 //! nothing outside ASCII; control characters go, and those that
-//! reorder the text around them, which can make a name read as another;
+//! reorder the text around them or show nothing and join nothing, as a
+//! zero-width space or a byte order mark, which can make a name read as
+//! another ([`crate::portable::left_out`]), whatever spells them, a tag
+//! read from a file or set in the song list, the template or a setting;
 //! a value that would name nothing visible, as dots and spaces alone or
 //! a zero-width space before a dot Windows drops, counts as none;
 //! leading dots (hidden files) and trailing dots and spaces (which
@@ -18,8 +21,15 @@
 //! reader sees, so a cut keeps a flag or an accented letter whole or
 //! drops it; a grapheme longer than the room alone is cut between code
 //! points, and no joiner or variation selector is left dangling at its
-//! end. A cut that shifts, as a newer Unicode joins characters
-//! anew, moves the song's file to its new name.
+//! end. A name that shifts, as a newer Unicode joins characters
+//! anew or a character it held is left out, moves the song's file to
+//! its new name, as any change to a song's path does.
+//!
+//! What the song list spells into a name beside a song's, the suffix of
+//! a `[[lyrics.out]]` or `[[cover.out]]` and the name of a folder's file,
+//! goes into it whole, so it is refused unless it is spelled as a name
+//! already is ([`check_suffix`], [`check_name`]): in NFC, as a name is
+//! recorded, and with nothing left out.
 //!
 //! A file name keeps room for what follows a song's stem: the audio's
 //! extension, or a file beside it, as its `.lrc`, whichever is longest
@@ -30,10 +40,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::portable::{LOOKALIKES, ignorable, reorders, reserved};
+use crate::portable::{LOOKALIKES, ignorable, left_out, reserved, spelled};
 use crate::template::{Fields, Template};
 
 /// What Windows refuses in a name, besides control characters.
@@ -308,7 +317,7 @@ impl Naming {
 
     /// One tag value made safe for a path.
     pub fn value(&self, text: &str) -> String {
-        let mut out: String = text.nfc().collect();
+        let mut out = spelled(text);
         for (from, to) in &self.replace {
             if !from.is_empty() {
                 out = out.replace(from.as_str(), to);
@@ -318,7 +327,7 @@ impl Naming {
             out = deunicode::deunicode(&out);
         }
         out.chars()
-            .filter(|c| !c.is_control() && !reorders(*c))
+            .filter(|c| !left_out(*c))
             .map(|c| if self.forbidden(c) { '_' } else { c })
             .collect()
     }
@@ -331,9 +340,8 @@ impl Naming {
     /// and a trailing dot is dropped, so two songs would share a file.
     fn component(&self, name: &str, limit: usize) -> String {
         // What the template itself spells, values aside, is made safe too.
-        let safe: String = name
-            .nfc()
-            .filter(|c| !c.is_control() && !reorders(*c))
+        let safe: String = spelled(name)
+            .chars()
             .map(
                 |c| match LOOKALIKES.iter().find(|(f, _)| f.starts_with(c)) {
                     _ if self.forbidden(c) && self.restrict == Restrict::Ascii => '_',
@@ -364,7 +372,7 @@ pub fn shows(text: &str) -> bool {
     !trim_dots(text)
         .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
         .chars()
-        .all(|c| invisible(c) || c.is_control() || reorders(c))
+        .all(|c| invisible(c) || left_out(c))
 }
 
 /// `text` without the dots and spaces it starts with and the spaces it
@@ -495,7 +503,8 @@ pub const MOST_SUFFIX: usize = 24;
 /// Whether `suffix`, what follows a song's stem in a file beside it, as
 /// `.en` in `Song.en.lrc` or `.lrc` itself, names a file beside the song
 /// on every system: empty, or a dot and up to [`MOST_SUFFIX`] bytes in
-/// all of what any filesystem takes in a name. Why not, if not.
+/// all of what any filesystem takes in a name, spelled as every name is
+/// ([`spelled`]). Why not, if not.
 pub fn check_suffix(suffix: &str) -> Result<(), String> {
     if suffix.is_empty() {
         return Ok(());
@@ -521,7 +530,12 @@ pub fn check_name(name: &str) -> Result<(), String> {
     plain(name, MOST_SUFFIX)
 }
 
-/// `text` of nothing a name refuses on any system, within `most` bytes.
+/// `text` of nothing a name refuses on any system, within `most` bytes,
+/// and spelled as every name muman makes is ([`spelled`]): it goes into
+/// a name whole, which is recorded in NFC, and a file written under a
+/// name decomposed would be another than the one recorded where a
+/// filesystem keeps names as given, its song's own file taken for one
+/// of the user's.
 fn plain(text: &str, most: usize) -> Result<(), String> {
     if text.len() > most {
         return Err(format!(
@@ -533,6 +547,18 @@ fn plain(text: &str, most: usize) -> Result<(), String> {
         .find(|c| c.is_control() || "/\\:*?\"<>|".contains(*c))
     {
         return Err(format!("`{text}` holds {c:?}, which a file name cannot"));
+    }
+    if let Some(c) = text.chars().find(|c| left_out(*c)) {
+        return Err(format!(
+            "`{text}` holds {c:?}, which a name leaves out: it shows nothing or reorders \
+             the text around it"
+        ));
+    }
+    if spelled(text) != text {
+        return Err(format!(
+            "`{text}` is not in NFC, the composed form every name is written in: write \
+             each letter and its accents as one character"
+        ));
     }
     Ok(())
 }
@@ -633,6 +659,23 @@ mod tests {
         assert!(check_name(&format!("{}x", &most[1..])).is_err());
         for bad in ["", ".cover", "../cover", "a/b", "CON", "cover.", "cover "] {
             assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_suffix_or_a_folder_s_file_is_spelled_as_every_name_is() {
+        for bad in [".x\u{202E}gpj", ".x\u{200F}", ".cafe\u{301}", ".x\u{FEFF}"] {
+            assert!(check_suffix(bad).is_err(), "{bad:?}");
+        }
+        for bad in ["\u{202E}cover", "cove\u{301}r", "co\u{200B}ver"] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
+        }
+        for good in [
+            ".caf\u{e9}",
+            ".\u{1F468}\u{200D}\u{1F469}",
+            ".\u{2764}\u{FE0F}",
+        ] {
+            assert_eq!(check_suffix(good), Ok(()), "{good:?}");
         }
     }
 }
