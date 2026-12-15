@@ -50,10 +50,35 @@
 //! and retagged is kept at that path too. A file the user
 //! had changed since muman wrote it, which only a forced run writes over,
 //! is noted so as it is kept and put back with the stamp it no longer
-//! matches, still the user's to the sync after.
+//! matches, still the user's to the sync after. A run going on in a
+//! stopped one's record moves files after the stopped run kept its own,
+//! so the record notes where among the moves each file kept falls, and
+//! `undo` puts it back there, once the moves after it are moved back: the
+//! run's own file, written over the one kept and moved on since, comes
+//! back to its path for the file kept to be put back over it, and a file
+//! moved in since is moved out first. Put back before every move back, as
+//! another file kept is, it would stand beside the run's file, or be
+//! moved away in another's place. What `undo` asks of the moves is worked
+//! out once a record ([`Routes`]), so a run that moved a whole library is
+//! undone in time in line with its moves.
 //!
-//! A run's song list before is the one the last kept run left, so a hand
-//! edit is undone with the run that applied it. A command that changes
+//! A run's song list before is the one the last run left, so a hand edit
+//! is undone with the run that applied it: as the last kept run says, or,
+//! once every run is undone or let go of past the count, as the history
+//! keeps it apart for the next run (`left.toml`) until a run is kept to
+//! say it. Only a new home, or a history lost, leaves a run nothing to say
+//! what came before it, which then takes the song list as it found it. A
+//! run that changes nothing and lets go of no record leaves it as it was,
+//! so a new home's list, edited before its first `add`, stays as the
+//! first run found it. Runs are ordered by the place their folders' names lead
+//! with, one past every folder's in the history as each begins, under the
+//! runs lock, rather than by the time it began, which follows for a
+//! person reading the history: a clock set back, after running fast, by
+//! a restored snapshot or between two systems on one machine, would sort
+//! a run before those it followed, `undo` take back an earlier one, the
+//! next run begin from an earlier song list, and the count let go of the
+//! run that just ended. An earlier muman led a name with the time alone,
+//! whose seconds the places go on from. A command that changes
 //! the home holds a lock of its own from first to last, `edit` from the
 //! moment its editor closes, so a run waiting on another begins where that
 //! one ended rather than record the other's change as its own. The song
@@ -87,7 +112,9 @@
 //! compared with LF endings and no byte-order mark, and put back in the
 //! form the file has, as a save keeps it. `undo` marks the record
 //! `undoing` before it changes anything and skips each step already
-//! done, so an undo stopped partway finishes when run again. The record
+//! done, so an undo stopped partway finishes when run again: a file kept
+//! is put back once, gone from the history then, as a copy too, into a
+//! library on another filesystem than the home. The record
 //! goes only once the sync after it has brought the library in line:
 //! the song list and the state put back, it is marked `undone`, so an
 //! undo stopped in that sync is still the latest run, which the next
@@ -148,12 +175,14 @@
 //! earlier muman cannot read version 2's. Version 3 keeps the moves the
 //! run followed; an earlier muman reads it as version 2, and puts back the
 //! keys before, as an undo of a version 2 record does, for the sync after
-//! to follow the files again.
+//! to follow the files again. Where among the moves a stopped run's files
+//! kept fall is a key of its own, which an earlier muman leaves unread,
+//! putting every file kept back before the moves back, as it did.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -169,6 +198,9 @@ const RECORD: &str = "run.json";
 const VERSION: u32 = 3;
 /// The folder of a run's that keeps the files it freed paths of.
 const FREED: &str = "freed";
+/// The file of the history's that keeps the song list the last run left
+/// while no run is kept to say it.
+const LEFT: &str = "left.toml";
 
 fn version_one() -> u32 {
     1
@@ -229,6 +261,16 @@ struct Record {
     /// Those kept under the run's `files`.
     #[serde(with = "crate::relpath::portable_keys")]
     kept: BTreeSet<PathBuf>,
+    /// Those of them kept before some of the moves, by how many moves the
+    /// record listed then: kept by a stopped run whose record a run went
+    /// on in, which moved files after. Any other was kept after every
+    /// move, as a run moves files before it writes them.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "crate::relpath::portable_keys"
+    )]
+    kept_at: BTreeMap<PathBuf, usize>,
     /// Those of them that were muman's files changed since it wrote
     /// them, as a forced run writes over a file retagged by hand: put
     /// back, they are still changed since written.
@@ -402,7 +444,8 @@ pub(crate) fn kept_any(home: &Path) -> bool {
     runs(home).is_ok_and(|r| !r.is_empty())
 }
 
-/// The runs kept, oldest first.
+/// The runs kept, oldest first, by the place each folder's name leads
+/// with ([`next_name`]).
 fn runs(home: &Path) -> Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = match std::fs::read_dir(history(home)) {
         Ok(entries) => entries
@@ -412,8 +455,70 @@ fn runs(home: &Path) -> Result<Vec<PathBuf>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e).context("reading the run history"),
     };
-    found.sort();
+    found.sort_by_cached_key(|dir| (dir.file_name().and_then(place), dir.clone()));
     Ok(found)
+}
+
+/// The place in the order runs began that a folder `name` of the history
+/// leads with.
+fn place(name: &OsStr) -> Option<u64> {
+    name.to_str()?.split('-').next()?.parse().ok()
+}
+
+/// The name of the run about to begin in `home`'s history, the runs lock
+/// held: a place one past that of every folder there, then the time it
+/// began, for a person reading the history. A run sorts after every run
+/// before it however the clock was set as each began, as one set back
+/// after running fast would put it before them. An earlier muman led a
+/// name with the time alone, whose seconds the places go on from.
+fn next_name(home: &Path) -> String {
+    let last = std::fs::read_dir(history(home))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| place(&e.ok()?.file_name()))
+        .max();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{:012}-{:012}-{:09}",
+        last.map_or(1, |n| n.saturating_add(1)),
+        now.as_secs(),
+        now.subsec_nanos()
+    )
+}
+
+/// The song list the last run left, by the runs `kept`, oldest first, and
+/// the head of the latest, `last`: as that run says, or with none kept as
+/// the history keeps it apart ([`LEFT`]); `None` when nothing says.
+fn left_by(home: &Path, kept: &[PathBuf], last: Option<Head>) -> Option<String> {
+    if kept.is_empty() {
+        std::fs::read_to_string(history(home).join(LEFT)).ok()
+    } else {
+        last?.left()
+    }
+}
+
+/// Keep `left`, the song list the last run left, apart in the history
+/// while no run is kept to say it, so the next run begins from it rather
+/// than from a hand edit since; let go of it while a run is kept, which
+/// says it instead, or for a song list that says nothing.
+// Lets go of a file of the history's own.
+#[expect(clippy::disallowed_methods)]
+fn leave(home: &Path, left: Option<&str>) -> Result<()> {
+    let folder = history(home);
+    match left.filter(|_| runs(home).is_ok_and(|r| r.is_empty())) {
+        Some(text) => {
+            atomic::private_dir(&folder)?;
+            atomic::write_private(&folder, &atomic::Name::new(LEFT)?, text.as_bytes())
+        }
+        None => match std::fs::remove_file(folder.join(LEFT)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", folder.join(LEFT).display()))
+            }
+            _ => Ok(()),
+        },
+    }
 }
 
 /// Folders in the history with no record: runs stopped before writing
@@ -533,33 +638,19 @@ impl Run {
     }
 
     /// [`Self::begin`] for a command that read the song list as `found`
-    /// before it changed it: its song list before, where no run kept says.
+    /// before it changed it: its song list before, where nothing kept says.
     pub fn begin_from(home: &Path, found: Option<&str>) -> Result<Self> {
-        // A clock coarser than a nanosecond can repeat a reading; the
-        // count keeps two runs of one process apart regardless.
-        static STARTED: AtomicU32 = AtomicU32::new(0);
         // Before anything is read: a run waiting on another begins with
         // the song list that one leaves.
         let runs_lock = atomic::Lock::runs(home)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let id = format!(
-            "{:012}-{:09}-{}-{}",
-            now.as_secs(),
-            now.subsec_nanos(),
-            std::process::id(),
-            STARTED.fetch_add(1, Ordering::Relaxed)
-        );
-        // As the last run left it, when one is kept: a hand edit since is
-        // part of what this run applies, and undone with it.
+        let id = next_name(home);
+        // As the last run left it: a hand edit since is part of what this
+        // run applies, and undone with it.
         let kept = runs(home).unwrap_or_default();
         for dir in kept.iter().chain(&strays(home)) {
             atomic::clear_parts(dir);
         }
-        let last = Some(kept)
-            .and_then(|mut r| r.pop())
-            .and_then(|dir| Some((head(&dir)?, dir)));
+        let last = (kept.last()).and_then(|dir| Some((head(dir)?, dir.clone())));
         let finishes = last
             .as_ref()
             .filter(|(h, _)| h.undone)
@@ -584,7 +675,7 @@ impl Run {
         };
         let left = match &resumed {
             Some((_, record)) => Some(record.songs_before.clone()),
-            None => last.and_then(|(h, _)| h.left()).map(Some),
+            None => left_by(home, &kept, last.map(|(h, _)| h)).map(Some),
         };
         let (songs_before, now) = match (left, now) {
             (Some(left), now) => (left, now.ok().flatten()),
@@ -608,6 +699,12 @@ impl Run {
             Some((dir, mut record)) => {
                 record.version = VERSION;
                 record.songs_before = songs_before;
+                // The stopped run kept its files before any move this one
+                // makes, which `undo` moves back before it puts them back.
+                let moves = record.moves.len();
+                for rel in &record.kept {
+                    record.kept_at.entry(rel.clone()).or_insert(moves);
+                }
                 (dir, record)
             }
             None => (
@@ -856,6 +953,7 @@ impl Run {
             if std::fs::remove_file(&kept).is_ok() {
                 self.record.bytes = self.record.bytes.saturating_sub(bytes);
                 self.record.kept.remove(&rel);
+                self.record.kept_at.remove(&rel);
                 self.record.touched.remove(&rel);
                 self.record.changed.remove(&rel);
             }
@@ -871,10 +969,7 @@ impl Run {
             return;
         }
         let made = made_moves(library, &self.record.moves, Moves::Foresee);
-        let moves = std::mem::take(&mut self.record.moves);
-        self.record.moves = (moves.into_iter().zip(made))
-            .filter_map(|(m, made)| made.then_some(m))
-            .collect();
+        self.record.retain_moves(&made);
     }
 
     /// Record that the run is moving a library file, before it does.
@@ -923,9 +1018,10 @@ impl Run {
 
     /// Forget a move the run could not make.
     pub fn not_moved(&mut self, from: &Path, to: &Path) {
-        self.record
-            .moves
-            .retain(|m| !(m.from == from && m.to == to));
+        let made: Vec<bool> = (self.record.moves.iter())
+            .map(|m| !(m.from == from && m.to == to))
+            .collect();
+        self.record.retain_moves(&made);
     }
 
     /// Write the record as it stands, ahead of the library changes it
@@ -956,10 +1052,11 @@ impl Run {
 
     /// Write the record when the run changed the song list or the
     /// library, and let go of runs beyond the `[history]` count and of
-    /// folders without a record. The record keeps each output the state
-    /// now holds otherwise than the run began with, whatever noted it. A
-    /// run that only wrote new songs still changed the library; one that
-    /// left the same outputs, if newly vouched for, did not.
+    /// folders without a record; with none kept then, keep the song list
+    /// the run leaves apart ([`LEFT`]). The record keeps each output the
+    /// state now holds otherwise than the run began with, whatever noted
+    /// it. A run that only wrote new songs still changed the library; one
+    /// that left the same outputs, if newly vouched for, did not.
     // Lets go of a run's folder once nothing needs it.
     #[expect(clippy::disallowed_methods)]
     pub fn finish(mut self, home: &Path) -> Result<()> {
@@ -997,6 +1094,12 @@ impl Run {
             && same_outputs
         {
             let _ = std::fs::remove_dir_all(&self.dir);
+            // The record let go of, a stopped run's or an undo's, said what
+            // the next run begins from, a hand edit left as found the next
+            // run's: with none to say it, a new home's first run finds it.
+            if !self.fresh || (self.synced && self.finishes.is_some()) {
+                let _ = leave(home, self.record.songs_before.as_deref());
+            }
             return Ok(());
         }
         if let Err(e) = self.write() {
@@ -1021,6 +1124,7 @@ impl Run {
             })
             .collect();
         let _ = make_room(&mut others, self.record.bytes, self.limits.max_size.0);
+        let _ = leave(home, self.record.songs_after.as_deref());
         Ok(())
     }
 }
@@ -1121,6 +1225,7 @@ fn let_go(dir: &Path) -> Result<()> {
     let gone = match record {
         Some(mut record) => {
             record.kept.clear();
+            record.kept_at.clear();
             record.bytes = 0;
             let text = serde_json::to_vec(&record).context("writing the run record")?;
             atomic::write_private(dir, &atomic::Name::new(RECORD)?, &text)?;
@@ -1148,10 +1253,11 @@ fn then(
     let mut both: BTreeMap<SourceKey, SourceKey> = (first.iter())
         .map(|(from, to)| (from.clone(), second.get(to).unwrap_or(to).clone()))
         .collect();
+    let arrived: BTreeSet<&SourceKey> = first.values().collect();
     for (from, to) in second {
         // A file `first` took to `from` is followed above; one at a key it
         // took a file from, and none to, arrived since, named by no key.
-        if !first.contains_key(from) && !first.values().any(|t| t == from) {
+        if !first.contains_key(from) && !arrived.contains(from) {
             both.insert(from.clone(), to.clone());
         }
     }
@@ -1177,7 +1283,8 @@ impl Record {
     /// is none ([`crate::library::Relocation`]).
     fn read(text: &[u8], now: &BTreeMap<PathBuf, Written>) -> serde_json::Result<Self> {
         let mut record: Self = serde_json::from_slice(text)?;
-        record.moves.retain(|m| m.from != m.to);
+        let moves: Vec<bool> = record.moves.iter().map(|m| m.from != m.to).collect();
+        record.retain_moves(&moves);
         record.was = if record.version < 2 {
             record.outputs.clone()
         } else {
@@ -1192,13 +1299,128 @@ impl Record {
         };
         Ok(record)
     }
+
+    /// Keep the moves `kept` says, in order, a file kept before some of
+    /// them still kept before the same moves of those left.
+    fn retain_moves(&mut self, kept: &[bool]) {
+        let mut before = vec![0];
+        for k in kept {
+            before.push(before.last().copied().unwrap_or(0) + usize::from(*k));
+        }
+        for at in self.kept_at.values_mut() {
+            *at = before[(*at).min(kept.len())];
+        }
+        let moves = std::mem::take(&mut self.moves);
+        self.moves = (moves.into_iter().zip(kept))
+            .filter_map(|(m, kept)| kept.then_some(m))
+            .collect();
+    }
+}
+
+/// A record's moves as `undo` asks of them, worked out once, so a run
+/// that moved a whole library is planned and undone in time in line with
+/// its moves rather than with their square.
+///
+/// A file kept before some of the moves, by a stopped run whose record a
+/// run went on in ([`Record::kept_at`]), is put back once those are moved
+/// back: one moved away after it was kept is the run's file written over
+/// it, which the moves back bring back where it was kept, for the file
+/// kept to be put back over it; one moved in after it is moved back out
+/// first.
+struct Routes<'a> {
+    /// The path each move left.
+    from: BTreeSet<&'a Path>,
+    /// The path each move reached, by the first move that did.
+    to: BTreeMap<&'a Path, usize>,
+    /// For each move, whether a later one reached the path it left.
+    refilled: Vec<bool>,
+    /// The files kept, by how many of the moves came before each.
+    kept: BTreeMap<usize, Vec<&'a Path>>,
+    /// How many of the moves came before each file kept.
+    kept_at: BTreeMap<&'a Path, usize>,
+    /// For each move, whether it carried a file the run wrote over one it
+    /// kept before it, which the file kept is put back over.
+    carried: Vec<bool>,
+    /// Where each file so carried is now, which undoing writes over.
+    over: BTreeSet<&'a Path>,
+}
+
+impl<'a> Routes<'a> {
+    fn of(record: &'a Record) -> Self {
+        let moves = &record.moves;
+        let mut to: BTreeMap<&Path, usize> = BTreeMap::new();
+        let mut last_to: BTreeMap<&Path, usize> = BTreeMap::new();
+        let mut out_of: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+        for (n, m) in moves.iter().enumerate() {
+            to.entry(&m.to).or_insert(n);
+            last_to.insert(&m.to, n);
+            out_of.entry(&m.from).or_default().push(n);
+        }
+        let refilled = (moves.iter().enumerate())
+            .map(|(n, m)| last_to.get(m.from.as_path()).is_some_and(|&last| last > n))
+            .collect();
+        // The first move out of `path` from the move `n` on.
+        let next_out = |path: &Path, n: usize| {
+            let out = out_of.get(path)?;
+            out.get(out.partition_point(|&o| o < n)).copied()
+        };
+        let mut kept: BTreeMap<usize, Vec<&Path>> = BTreeMap::new();
+        let mut kept_at = BTreeMap::new();
+        let mut carried = vec![false; moves.len()];
+        let mut over = BTreeSet::new();
+        for rel in &record.kept {
+            let at = (record.kept_at.get(rel).copied())
+                .unwrap_or(moves.len())
+                .min(moves.len());
+            kept.entry(at).or_default().push(rel.as_path());
+            kept_at.insert(rel.as_path(), at);
+            let Some(mut n) = next_out(rel.as_path(), at) else {
+                continue;
+            };
+            loop {
+                carried[n] = true;
+                match next_out(&moves[n].to, n + 1) {
+                    Some(next) => n = next,
+                    None => break,
+                }
+            }
+            over.insert(moves[n].to.as_path());
+        }
+        Self {
+            from: out_of.into_keys().collect(),
+            to,
+            refilled,
+            kept,
+            kept_at,
+            carried,
+            over,
+        }
+    }
+
+    /// Whether a move left or reached `rel`.
+    fn moved(&self, rel: &Path) -> bool {
+        self.from.contains(rel) || self.to.contains_key(rel)
+    }
+
+    /// The files kept after `n` of the moves and before the rest.
+    fn kept_after(&self, n: usize) -> &[&'a Path] {
+        self.kept.get(&n).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a move reached `rel` before the run wrote over the file
+    /// there: what undoing puts back is said by its move back.
+    fn said_by_move(&self, rel: &Path) -> bool {
+        let at = (self.kept_at.get(rel).copied()).unwrap_or(self.refilled.len());
+        self.to.get(rel).is_some_and(|&n| n < at)
+    }
 }
 
 /// Whether the song list is as the last run that ended left it; `None`
-/// when no such run is kept to tell.
+/// when nothing kept tells.
 #[must_use]
 pub fn songs_as_last_left(home: &Path) -> Option<bool> {
-    let after = runs(home).ok()?.pop().and_then(|dir| head(&dir))?.left()?;
+    let kept = runs(home).ok()?;
+    let after = left_by(home, &kept, kept.last().and_then(|dir| head(dir)))?;
     Some(songs_text(home).ok()?.as_deref() == Some(after.as_str()))
 }
 
@@ -1287,7 +1509,8 @@ pub fn follow_moves(home: &Path, library: &Path, state: &mut State, moves: Moves
         return 0;
     }
     let went: BTreeMap<&PathBuf, &PathBuf> = made.iter().map(|m| (&m.from, &m.to)).collect();
-    let listed = |rel: &Path| record.moves.iter().any(|m| m.from == rel);
+    let routes = Routes::of(&record);
+    let listed = |rel: &Path| routes.from.contains(rel);
     let mut followed = BTreeMap::new();
     for (m, was) in &songs {
         let mut written = (*was).clone();
@@ -1485,10 +1708,10 @@ fn refuse_another_library(record: &Record, state: &State, dirs: &Dirs) -> Result
 /// as the run left it, or move a song back onto a file in its way, but
 /// one of those it `made`, which it takes out first.
 fn refuse_writing_over(
-    record: &Record,
+    (record, routes): (&Record, &Routes),
     state: &State,
     dirs: &Dirs,
-    made: &[PathBuf],
+    made: &BTreeSet<PathBuf>,
 ) -> Result<()> {
     // What undoing would write over must be muman's as the run left it,
     // as the state stamps it: a file a stopped run was writing it stamps
@@ -1496,13 +1719,16 @@ fn refuse_writing_over(
     if !record.undoing {
         let mut state = state.clone();
         crate::reconcile::vouch_for_copies(&dirs.library, &mut state);
-        let beside: BTreeMap<&PathBuf, &crate::state::Sidecar> = state
+        let beside: BTreeMap<&Path, &crate::state::Sidecar> = state
             .outputs
             .values()
             .flat_map(|w| &w.sidecars)
-            .map(|s| (&s.path, s))
+            .map(|s| (s.path.as_path(), s))
             .collect();
-        for rel in record.touched.iter().chain(&record.freed) {
+        let over = (record.touched.iter().chain(&record.freed))
+            .map(PathBuf::as_path)
+            .chain(routes.over.iter().copied());
+        for rel in over {
             if !dirs.library.join(rel).exists() {
                 continue;
             }
@@ -1529,8 +1755,7 @@ fn refuse_writing_over(
         // Each move goes back, last first, to where it came from, which a
         // move after it freed, a file the run kept puts back, or one it made
         // is taken out of; any other file there would be moved over.
-        for (n, m) in record.moves.iter().enumerate() {
-            let freed = record.moves[n + 1..].iter().any(|later| later.to == m.from);
+        for (m, freed) in record.moves.iter().zip(&routes.refilled) {
             if dirs.library.join(&m.from).exists()
                 && dirs.library.join(&m.to).exists()
                 && !freed
@@ -1581,9 +1806,10 @@ pub fn plan_hearing(
         .into());
     }
     refuse_another_library(&record, &state, dirs)?;
+    let routes = Routes::of(&record);
     // What `undo` removes, the files beside a song, as its lyrics, too.
-    let added = made_by_run(&record, &state.outputs, &dirs.library);
-    refuse_writing_over(&record, &state, dirs, &added)?;
+    let added = made_by_run((&record, &routes), &state.outputs, &dirs.library);
+    refuse_writing_over((&record, &routes), &state, dirs, &added)?;
     all_trashed_back(dirs, (&record, &state), settling, hear)?;
     let mut lines = Vec::new();
     if record.undoing {
@@ -1620,8 +1846,7 @@ pub fn plan_hearing(
     // What an undo stopped partway put back already is not said again.
     let back = |rel: &PathBuf| record.undoing && !dir.join("files").join(rel).exists();
     // A file the run moved and then wrote over is said by its move back.
-    let moved_to = |rel: &PathBuf| record.moves.iter().any(|m| m.to == *rel);
-    for rel in (record.touched.iter()).filter(|rel| !back(rel) && !moved_to(rel)) {
+    for rel in (record.touched.iter()).filter(|rel| !back(rel) && !routes.said_by_move(rel)) {
         let how = if record.kept.contains(rel) {
             "put back"
         } else {
@@ -1640,8 +1865,10 @@ pub fn plan_hearing(
         vec![true; record.moves.len()]
     };
     let mut said = BTreeSet::new();
-    for m in (record.moves.iter().zip(made))
-        .filter_map(|(m, made)| made.then_some(m))
+    // A file the run wrote over one it kept, and moved on, is said as
+    // the file kept is put back over it.
+    for m in (record.moves.iter().zip(made).zip(&routes.carried))
+        .filter_map(|((m, made), carried)| (made && !carried).then_some(m))
         .filter(|m| !moved_back(m) && said.insert((&m.from, &m.to)))
     {
         let then = if record.touched.contains(&m.to) && !record.kept.contains(&m.to) {
@@ -1715,7 +1942,9 @@ impl Undone {
     /// sync may write into the song list what it reads anew, as a
     /// source's changed tags, and the run before, now the last, is moved
     /// on to the list it left: the runs lock held from the undo to here,
-    /// no hand changed it meanwhile, so the next `undo` goes on.
+    /// no hand changed it meanwhile, so the next `undo` goes on. With no
+    /// run before it kept, the list is kept apart ([`LEFT`]) instead, for
+    /// the next run to begin from.
     // Lets go of a run's folder once nothing needs it.
     #[expect(clippy::disallowed_methods)]
     pub fn finish(self) -> Result<()> {
@@ -1725,10 +1954,11 @@ impl Undone {
         let Some(home) = self.dir.parent().and_then(Path::parent) else {
             return Ok(());
         };
+        let now = songs_text(home)?.unwrap_or_else(|| crate::manifest::NEW.to_string());
         let Some(last) = runs(home)?.pop() else {
+            let _ = leave(home, Some(&now));
             return Ok(());
         };
-        let now = songs_text(home)?.unwrap_or_else(|| crate::manifest::NEW.to_string());
         let left = head(&last).filter(|h| h.complete && !h.undoing && !h.undone);
         if (now == before && followed.is_empty())
             || left.and_then(|h| h.songs_after) != Some(before)
@@ -1841,49 +2071,58 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         let text = serde_json::to_vec(&record).context("writing the run record")?;
         atomic::write_private(&dir, &atomic::Name::new(RECORD)?, &text)?;
     }
+    let routes = Routes::of(&record);
     // In the reverse of the order the run went: it moved a file before it
     // wrote over it where it moved to, as a song retagged and moved.
-    for rel in &record.kept {
-        let from = dir.join("files").join(rel);
-        if !from.exists() {
-            continue;
+    let mut put_back = |at: usize, out: &mut W| -> Result<()> {
+        for rel in routes.kept_after(at) {
+            let from = dir.join("files").join(rel);
+            if !from.exists() {
+                continue;
+            }
+            put_file_back(&from, &dirs.library, rel)?;
+            changed.written += 1;
+            // A file the run moved and then wrote over is said as it moves back.
+            if !routes.said_by_move(rel) {
+                crate::ui::info(out, &format!("Put back: {}", crate::relpath::show(rel)))?;
+            }
         }
-        put_file_back(&from, &dirs.library, rel)?;
-        changed.written += 1;
-        // A file the run moved and then wrote over is said as it moves back.
-        if !record.moves.iter().any(|m| m.to == *rel) {
-            crate::ui::info(out, &format!("Put back: {}", crate::relpath::show(rel)))?;
-        }
-    }
+        Ok(())
+    };
+    put_back(record.moves.len(), out)?;
     if !record.complete {
         for m in &record.moves {
             let _ = crate::library::finish_move(&dirs.library, &m.from, &m.to);
         }
     }
     // Before the moves back: the run wrote some where a move left.
-    let made = made_by_run(&record, &state.outputs, &dirs.library);
+    let made = made_by_run((&record, &routes), &state.outputs, &dirs.library);
     for rel in &made {
         atomic::remove(&dirs.library.join(rel))
             .with_context(|| format!("removing {}", crate::relpath::show(rel)))?;
         changed.removed += 1;
         crate::ui::info(out, &format!("Removed: {}", crate::relpath::show(rel)))?;
     }
-    for m in record.moves.iter().rev() {
+    for (n, m) in record.moves.iter().enumerate().rev() {
         let (from, to) = (dirs.library.join(&m.from), dirs.library.join(&m.to));
-        if from.exists() || !to.exists() {
-            continue;
+        if !from.exists() && to.exists() {
+            if let Some(parent) = m.from.parent() {
+                std::fs::create_dir_all(dirs.library.join(parent))
+                    .with_context(|| format!("creating {}", crate::relpath::show(parent)))?;
+            }
+            atomic::rename(&to, &from)
+                .with_context(|| format!("moving back {}", crate::relpath::show(&m.to)))?;
+            changed.moved += 1;
+            if !routes.carried[n] {
+                crate::ui::info(
+                    out,
+                    &format!("Moved back: {}", crate::relpath::show(&m.from)),
+                )?;
+            }
         }
-        if let Some(parent) = m.from.parent() {
-            std::fs::create_dir_all(dirs.library.join(parent))
-                .with_context(|| format!("creating {}", crate::relpath::show(parent)))?;
-        }
-        atomic::rename(&to, &from)
-            .with_context(|| format!("moving back {}", crate::relpath::show(&m.to)))?;
-        changed.moved += 1;
-        crate::ui::info(
-            out,
-            &format!("Moved back: {}", crate::relpath::show(&m.from)),
-        )?;
+        // A file a stopped run kept before the moves from here on, which
+        // are back now: over the run's own file where it was kept.
+        put_back(n, out)?;
     }
     // Where a move landed, so after the moves back; over a song written
     // there for a move that failed, as a file kept is put back.
@@ -1907,7 +2146,7 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         .chain(made)
         .collect();
     crate::library::remove_empty_folders(&dirs.library, &left);
-    state.outputs = outputs_put_back(&record, &state.outputs, &dirs.library)?;
+    state.outputs = outputs_put_back((&record, &routes), &state.outputs, &dirs.library)?;
     take_out_copies(dirs, &record, out)?;
     // A home that had no song list before gets one that lists nothing, so
     // the sync after removes what the run added.
@@ -1924,7 +2163,9 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
 }
 
 /// Put the file kept at `kept` back at `rel` in the `library`, moved, or
-/// copied where it cannot be.
+/// copied where it cannot be, as into a library on another filesystem
+/// than the home, and then let go of, so an undo run again puts it back
+/// no more.
 // Puts a kept file back in the library, as undo.
 #[expect(clippy::disallowed_methods)]
 fn put_file_back(kept: &Path, library: &Path, rel: &Path) -> Result<()> {
@@ -1934,7 +2175,7 @@ fn put_file_back(kept: &Path, library: &Path, rel: &Path) -> Result<()> {
             .with_context(|| format!("creating {}", crate::relpath::show(parent)))?;
     }
     atomic::rename(kept, &to)
-        .or_else(|_| std::fs::copy(kept, &to).map(drop))
+        .or_else(|_| std::fs::copy(kept, &to).and_then(|_| std::fs::remove_file(kept)))
         .with_context(|| format!("putting back {}", crate::relpath::show(rel)))
 }
 
@@ -1985,13 +2226,18 @@ impl Copies {
             .songs_before
             .as_deref()
             .unwrap_or(crate::manifest::NEW);
+        let copied: BTreeSet<PathBuf> = record
+            .copied
+            .keys()
+            .map(|rel| dirs.home.join(rel))
+            .collect();
         let loose = (crate::manifest::keys_in(before))
             .zip(crate::store::Store::scan(dirs).ok())
             .map(|(named, store)| {
                 (store.manual_files())
                     .filter(|(k, _)| !named.contains(k))
                     .filter_map(|(k, _)| Some(store.locate(&k)?.path))
-                    .filter(|p| !record.copied.keys().any(|rel| dirs.home.join(rel) == *p))
+                    .filter(|p| !copied.contains(p))
                     .collect()
             })
             .unwrap_or_default();
@@ -2135,38 +2381,36 @@ fn as_copied(file: &Path, digest: &str) -> bool {
 /// one that moved aside for it, or a folder's cover written again where
 /// the old one went with a song: no later move filled the path, and a
 /// file kept there is put back instead.
-fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path) -> Vec<PathBuf> {
+fn made_by_run(
+    (record, routes): (&Record, &Routes),
+    now: &BTreeMap<PathBuf, Written>,
+    library: &Path,
+) -> BTreeSet<PathBuf> {
     let then: BTreeSet<&Path> = (record.was.iter())
         .flat_map(|(rel, w)| w.files(rel))
         .collect();
     // A file a move left where it went, not moved back, is no file the
     // run made: it holds what was there before the run.
-    let moved: BTreeSet<&Path> = (record.moves.iter())
-        .flat_map(|m| [m.from.as_path(), m.to.as_path()])
-        .collect();
-    let left: BTreeSet<&Path> = (record.moves.iter().enumerate())
-        .filter(|(n, m)| !record.moves[n + 1..].iter().any(|later| later.to == m.from))
-        .filter(|(_, m)| library.join(&m.to).exists())
-        .map(|(_, m)| m.from.as_path())
+    let left: BTreeSet<&Path> = (record.moves.iter().zip(&routes.refilled))
+        .filter(|(m, refilled)| !**refilled && library.join(&m.to).exists())
+        .map(|(m, _)| m.from.as_path())
         .collect();
     let mine = |rel: &Path| {
-        (left.contains(rel) || (!then.contains(rel) && !moved.contains(rel)))
+        (left.contains(rel) || (!then.contains(rel) && !routes.moved(rel)))
             && !record.kept.contains(rel)
             && library.join(rel).is_file()
     };
-    let mut made = Vec::new();
+    let mut made = BTreeSet::new();
     for (rel, w) in now {
         if mine(rel) && !crate::reconcile::edited_since_written(library, now, rel) {
-            made.push(rel.clone());
+            made.insert(rel.clone());
         }
         for sidecar in &w.sidecars {
             if mine(&sidecar.path) && crate::reconcile::sidecar_unchanged(library, sidecar) {
-                made.push(sidecar.path.clone());
+                made.insert(sidecar.path.clone());
             }
         }
     }
-    made.sort();
-    made.dedup();
     made
 }
 
@@ -2187,7 +2431,7 @@ fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path
 /// a file the run wrote where a move left, as a folder's cover written
 /// again, is not, as [`made_by_run`] took that file out.
 fn outputs_put_back(
-    record: &Record,
+    (record, routes): (&Record, &Routes),
     now: &BTreeMap<PathBuf, Written>,
     library: &Path,
 ) -> Result<BTreeMap<PathBuf, Written>> {
@@ -2201,9 +2445,7 @@ fn outputs_put_back(
         .map(|m| &m.from)
         .collect();
     let changed_by_run = |rel: &Path| {
-        record.touched.contains(rel)
-            || record.freed.contains(rel)
-            || (record.moves.iter()).any(|m| m.from == rel || m.to == rel)
+        record.touched.contains(rel) || record.freed.contains(rel) || routes.moved(rel)
     };
     let beside_now: BTreeMap<&PathBuf, &crate::state::Sidecar> = (now.values())
         .flat_map(|w| &w.sidecars)
@@ -3498,5 +3740,279 @@ mod tests {
             runs(&d.home).unwrap().len(),
             crate::settings::History::default().runs
         );
+    }
+
+    /// A song list that reads, `said` told apart in a comment.
+    fn songs(said: &str) -> String {
+        format!("version = 1\n# {said}\n")
+    }
+
+    /// A run that saves `text` as the song list, `state` as it found it.
+    fn saving(d: &Dirs, state: &State, text: &str) {
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        std::fs::write(d.home.join(MANIFEST), text).unwrap();
+        run.saw(&crate::manifest::Manifest::load(&d.home).unwrap());
+        run.finish(&d.home).unwrap();
+    }
+
+    #[test]
+    fn a_hand_edit_is_undone_with_its_run_when_no_run_before_it_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, state) = library(dir.path());
+        std::fs::write(d.home.join(MANIFEST), songs("before")).unwrap();
+        saving(&d, &state, &songs("one"));
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(runs(&d.home).unwrap().is_empty());
+        std::fs::write(d.home.join(MANIFEST), songs("by hand")).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        run.saw(&crate::manifest::Manifest::load(&d.home).unwrap());
+        run.finish(&d.home).unwrap();
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.home.join(MANIFEST)).unwrap(),
+            songs("before")
+        );
+    }
+
+    #[test]
+    fn the_song_list_a_run_let_go_of_left_is_still_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, state) = library(dir.path());
+        let none_kept = "version = 1\n[history]\nruns = 0\n";
+        std::fs::write(d.home.join(MANIFEST), format!("{none_kept}# before\n")).unwrap();
+        saving(&d, &state, &format!("{none_kept}# one\n"));
+        assert!(runs(&d.home).unwrap().is_empty());
+        assert_eq!(songs_as_last_left(&d.home), Some(true));
+        let by_hand = format!("{none_kept}# by hand\n");
+        std::fs::write(d.home.join(MANIFEST), &by_hand).unwrap();
+        assert_eq!(songs_as_last_left(&d.home), Some(false));
+        let run = Run::begin(&d.home).unwrap();
+        assert_eq!(
+            run.record.songs_before.as_deref(),
+            Some(format!("{none_kept}# one\n").as_str())
+        );
+    }
+
+    #[test]
+    fn a_new_home_s_list_edited_before_its_first_change_is_the_one_that_change_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        std::fs::create_dir_all(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), songs("new")).unwrap();
+        Run::begin(&d.home).unwrap().finish(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), songs("lookups off")).unwrap();
+        let run = Run::begin(&d.home).unwrap();
+        assert_eq!(
+            run.record.songs_before.as_deref(),
+            Some(songs("lookups off").as_str())
+        );
+    }
+
+    #[test]
+    fn runs_keep_their_order_whatever_the_clock_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, state) = library(dir.path());
+        let one_kept = "version = 1\n[history]\nruns = 1\n";
+        std::fs::write(d.home.join(MANIFEST), format!("{one_kept}# before\n")).unwrap();
+        saving(&d, &state, &format!("{one_kept}# one\n"));
+        // Named as an earlier muman named it, the clock reading far ahead.
+        let ahead = history(&d.home).join("009999999999-000000000-1-0");
+        std::fs::rename(&runs(&d.home).unwrap()[0], &ahead).unwrap();
+        saving(&d, &state, &format!("{one_kept}# two\n"));
+        let kept = runs(&d.home).unwrap();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_ne!(kept[0], ahead, "the run that ended is the one kept");
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.home.join(MANIFEST)).unwrap(),
+            format!("{one_kept}# one\n")
+        );
+    }
+
+    /// A run stopped once it wrote `A/x.opus` over, and runs going on in
+    /// its record that move the song from one folder to the next of
+    /// `folders`, its lyrics with it, each stopped but the last.
+    fn retagged_then_moved_on(root: &Path, folders: &[&str]) -> Dirs {
+        let (d, mut state) = library(root);
+        std::fs::write(d.library.join("A/x.lrc"), "words").unwrap();
+        let song = state.outputs.get_mut(Path::new("A/x.opus")).unwrap();
+        song.stamp = store::stamp_text(&d.library.join("A/x.opus"));
+        song.sidecars = vec![crate::state::Sidecar::vouched(&d.library, "A/x.lrc".into())];
+        state.save(&d.home).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.keep(&d.library, Path::new("A/x.opus")).unwrap();
+        std::fs::remove_file(d.library.join("A/x.opus")).unwrap();
+        std::fs::write(d.library.join("A/x.opus"), "retagged").unwrap();
+        let song = state.outputs.get_mut(Path::new("A/x.opus")).unwrap();
+        song.stamp = store::stamp_text(&d.library.join("A/x.opus"));
+        state.save(&d.home).unwrap();
+        run.checkpoint(&d.home).unwrap();
+        drop(run);
+        let mut at = PathBuf::from("A");
+        for folder in folders {
+            let mut run = Run::begin(&d.home).unwrap();
+            run.outputs_before(&state.outputs);
+            std::fs::create_dir_all(d.library.join(folder)).unwrap();
+            for name in ["x.opus", "x.lrc"] {
+                let (from, to) = (at.join(name), Path::new(folder).join(name));
+                run.moving(&from, &to);
+                run.checkpoint(&d.home).unwrap();
+                std::fs::rename(d.library.join(&from), d.library.join(&to)).unwrap();
+            }
+            let mut song = state.outputs.remove(&at.join("x.opus")).unwrap();
+            at = PathBuf::from(folder);
+            song.sidecars[0].path = at.join("x.lrc");
+            state.outputs.insert(at.join("x.opus"), song);
+            state.save(&d.home).unwrap();
+            run.checkpoint(&d.home).unwrap();
+            drop(run);
+        }
+        Run::begin(&d.home).unwrap().finish(&d.home).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_kept_by_a_stopped_run_and_moved_on_by_the_next_is_put_back_once() {
+        for folders in [&["B"][..], &["B", "C"]] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = retagged_then_moved_on(dir.path(), folders);
+            let said = plan(&d).unwrap().lines().join("\n");
+            assert!(said.contains("A/x.opus: put back"), "{said}");
+            undo(&d, plan(&d).unwrap(), &mut Vec::new())
+                .unwrap()
+                .finish()
+                .unwrap();
+            let files: Vec<PathBuf> = crate::store::walk(&d.library, usize::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.strip_prefix(&d.library).unwrap().to_path_buf())
+                .collect();
+            assert_eq!(
+                files,
+                [Path::new("A/x.lrc"), Path::new("A/x.opus")],
+                "{folders:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(d.library.join("A/x.opus")).unwrap(),
+                "old"
+            );
+            let back = State::load(&d.home).unwrap();
+            assert_eq!(
+                back.outputs.keys().collect::<Vec<_>>(),
+                [Path::new("A/x.opus")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_kept_by_a_stopped_run_where_the_next_moved_another_in_is_put_back_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut state) = library(dir.path());
+        std::fs::write(d.library.join("A/y.opus"), "other").unwrap();
+        state.outputs.insert("A/y.opus".into(), written());
+        let stamped = |state: &mut State, rel: &str| {
+            let stamp = store::stamp_text(&d.library.join(rel));
+            state.outputs.get_mut(Path::new(rel)).unwrap().stamp = stamp;
+        };
+        stamped(&mut state, "A/x.opus");
+        stamped(&mut state, "A/y.opus");
+        state.save(&d.home).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.keep(&d.library, Path::new("A/x.opus")).unwrap();
+        std::fs::remove_file(d.library.join("A/x.opus")).unwrap();
+        std::fs::write(d.library.join("A/x.opus"), "retagged").unwrap();
+        stamped(&mut state, "A/x.opus");
+        state.save(&d.home).unwrap();
+        run.checkpoint(&d.home).unwrap();
+        drop(run);
+        // Going on in its record: x out of the way, y into its place.
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        std::fs::create_dir_all(d.library.join("B")).unwrap();
+        for (from, to) in [("A/x.opus", "B/x.opus"), ("A/y.opus", "A/x.opus")] {
+            run.moving(Path::new(from), Path::new(to));
+            run.checkpoint(&d.home).unwrap();
+            std::fs::rename(d.library.join(from), d.library.join(to)).unwrap();
+        }
+        let x = state.outputs.remove(Path::new("A/x.opus")).unwrap();
+        let y = state.outputs.remove(Path::new("A/y.opus")).unwrap();
+        state.outputs.insert("B/x.opus".into(), x);
+        state.outputs.insert("A/x.opus".into(), y);
+        state.save(&d.home).unwrap();
+        run.finish(&d.home).unwrap();
+
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.library.join("A/x.opus")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.library.join("A/y.opus")).unwrap(),
+            "other"
+        );
+        assert!(!d.library.join("B").exists());
+    }
+
+    #[test]
+    fn undoing_a_run_that_moved_a_large_library_takes_time_in_line_with_its_moves() {
+        // Songs and their lyrics moved, a few of them recorded: the time
+        // goes to the moves, not to the state.
+        const MOVED: usize = 10_000;
+        const RECORDED: usize = 500;
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut state) = library(dir.path());
+        state.outputs.clear();
+        let song = |folder: &str, n: usize| PathBuf::from(format!("{folder}/{n:05}.opus"));
+        for n in 0..RECORDED {
+            let lyrics = crate::state::Sidecar {
+                path: song("A", n).with_extension("lrc"),
+                stamp: None,
+                digest: None,
+            };
+            let written = Written {
+                sidecars: vec![lyrics],
+                ..written()
+            };
+            state.outputs.insert(song("A", n), written);
+        }
+        state.save(&d.home).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        for n in 0..MOVED {
+            let (from, to) = (song("A", n), song("B", n));
+            run.moving(&from, &to);
+            run.moving(&from.with_extension("lrc"), &to.with_extension("lrc"));
+            if let Some(mut written) = state.outputs.remove(&from) {
+                written.sidecars[0].path = to.with_extension("lrc");
+                state.outputs.insert(to, written);
+            }
+        }
+        state.save(&d.home).unwrap();
+        std::fs::write(d.home.join(MANIFEST), "after").unwrap();
+        run.finish(&d.home).unwrap();
+
+        let began = std::time::Instant::now();
+        let planned = plan(&d).unwrap();
+        drop(undo(&d, planned, &mut Vec::new()).unwrap());
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 }
