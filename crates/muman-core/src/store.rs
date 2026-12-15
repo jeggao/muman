@@ -1614,6 +1614,7 @@ mod tests {
         let store = Store::scan(&d).unwrap();
         let found: Vec<String> = store
             .manual
+            .kinds
             .keys()
             .map(|k| crate::relpath::show(k))
             .collect();
