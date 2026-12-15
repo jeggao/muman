@@ -57,8 +57,17 @@ field from whichever found it, the tag reader's values where both did.
 In MP3, MP4 and WavPack it writes each field where Picard writes it, so
 muman and Picard agree on a library. A value its field cannot hold, as
 a date that is none, or a value over 4 KiB, counts as offered by no
-source. Control characters, and characters that reorder text, are
-dropped from every value.
+source, and so does a field's every value past the first 64 one source
+offers: a song credits a few dozen artists at the most. Control
+characters, and characters that reorder text, are dropped from every
+value.
+
+A tag you set under a name muman does not know is written under that
+name in every format, so a name some format loses is refused: one of a
+character or past 255, `ID3`, `TAG`, `OggS` or `MP+`, which a WavPack
+file's APEv2 tag keeps for itself, and one players read as a picture,
+`metadata_block_picture`, `coverart` or APEv2's `cover art (front)` and
+its like.
 
 ## Which source is believed
 

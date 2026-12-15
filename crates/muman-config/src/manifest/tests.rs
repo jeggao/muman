@@ -1815,6 +1815,30 @@ fn a_language_no_iso_639_table_names_is_left_out_of_a_list_and_refused_anew() {
 }
 
 #[test]
+fn a_tag_name_some_format_cannot_hold_is_left_out_of_a_list_and_refused_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\ntags.x = \"Lantern\"\n\
+         tags.tag = \"Weather\"\ntags.mood = \"Calm\"\n\n[[song]]\n\
+         sources = [\"youtube.com:bbbbbbbbbbb\"]\n",
+    );
+    let m = Manifest::load(dir.path()).unwrap();
+    let tag = |name: &str, value: &str| vec![(name.to_string(), vec![value.to_string()])];
+    assert_eq!(m.songs[0].tags, tag("mood", "Calm"));
+    assert_eq!(m.left_out.len(), 2, "{:?}", m.left_out);
+    assert!(m.left_out[0].contains("tags.x"), "{:?}", m.left_out);
+    assert!(m.left_out[1].contains("tags.tag"), "{:?}", m.left_out);
+
+    let again = Edit::Tag {
+        key: yt("bbbbbbbbbbb"),
+        tags: tag("oggs", "Night"),
+    };
+    let e = m.trial(&[again]).unwrap_err();
+    assert!(format!("{e:#}").contains("oggs"), "{e:#}");
+}
+
+#[test]
 fn a_file_moved_is_followed_alike_in_the_file_and_in_memory_wherever_a_key_names_it() {
     let manual = |rel: &str| SourceKey::Manual(rel.into());
     let body = "[[album]]\nsource = \"manual:in/a.flac\"\n\n\

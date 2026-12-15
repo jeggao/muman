@@ -106,7 +106,9 @@
 //! holds them: `lofty`'s generic tag reads no WavPack cover, so APEv2's
 //! `Cover Art (Front)` is read itself. Every file written is read back as
 //! a source's tags are, and a field or a cover it does not hold as
-//! written is told as a problem of the song, never lost unseen.
+//! written is told as a problem of the song, never lost unseen; so is a
+//! tag the container's writer refuses, as an APEv2 key of one character,
+//! though a song list holds none such ([`crate::tags::by_hand`]).
 //!
 //! Starting ffmpeg can cost 100 ms or more against a few milliseconds of
 //! work, so a song is one ffmpeg run writing every output; only when that
@@ -460,15 +462,16 @@ pub fn render<R: Runner>(runner: &R, job: &Job<'_>) -> Result<Rendered> {
                 made.tags.chapters,
             )
         };
-        if let Err(e) = write(picture.clone()) {
-            if picture.is_none() {
-                return Err(e);
+        let refused = match write(picture.clone()) {
+            Ok(refused) => refused,
+            Err(e) if picture.is_some() => {
+                problems.push(format!("no cover: {e:#}"));
+                write(None)?
             }
-            problems.push(format!("no cover: {e:#}"));
-            write(None)?;
-        }
+            Err(e) => return Err(e),
+        };
         set_opus_header(job.library, &audio_part, made.tags.opus_header)?;
-        problems.extend(verify(&audio_part, &tags, picture.is_some()));
+        problems.extend(verify(&audio_part, &tags, &refused, picture.is_some()));
         let mut held = match text {
             Some(text) => lyrics::contents(made, &text),
             None => vec![None; lyrics_rels.len()],
@@ -708,7 +711,7 @@ pub(crate) fn retag<R: Runner>(
             tags.push(("LYRICS".to_string(), vec![text]));
         }
         let covered = picture.is_some();
-        write_tags(
+        let refused = write_tags(
             (library, &staged),
             made.audio.format,
             &tags,
@@ -717,7 +720,7 @@ pub(crate) fn retag<R: Runner>(
             made.tags.chapters,
         )?;
         set_opus_header(library, &staged, made.tags.opus_header)?;
-        Ok(verify(&staged, &tags, covered))
+        Ok(verify(&staged, &tags, &refused, covered))
     })();
     let verified = result?;
     staging.placed();
@@ -783,8 +786,14 @@ fn ape_cover(path: &Path) -> Option<Picture> {
 
 /// What of `tags` and the cover the file at `path` does not hold as they
 /// were written, read back as a source's tags are read: each field but
-/// the gains, which Opus holds rounded to its own steps.
-fn verify(path: &Path, tags: &[(String, Vec<String>)], covered: bool) -> Vec<String> {
+/// the gains, which Opus holds rounded to its own steps, and each tag of
+/// `refused`, which the container's writer did not take ([`write_tags`]).
+fn verify(
+    path: &Path,
+    tags: &[(String, Vec<String>)],
+    refused: &[String],
+    covered: bool,
+) -> Vec<String> {
     use lofty::file::TaggedFileExt;
 
     let as_read = |t: BTreeMap<String, Vec<String>>| crate::tags::from_container(&t);
@@ -800,7 +809,7 @@ fn verify(path: &Path, tags: &[(String, Vec<String>)], covered: bool) -> Vec<Str
     let alike = |f: &Field, a: &[String], b: &[String]| {
         a == b || (f.spec().kind == crate::tags::Kind::Decimal && wholes(a) == wholes(b))
     };
-    let differ: Vec<&str> = wanted
+    let mut differ: Vec<&str> = wanted
         .iter()
         .filter(|(f, offer)| {
             !f.is_loudness()
@@ -810,6 +819,11 @@ fn verify(path: &Path, tags: &[(String, Vec<String>)], covered: bool) -> Vec<Str
         })
         .map(|(f, _)| f.vorbis())
         .collect();
+    for key in refused {
+        if !differ.contains(&key.as_str()) {
+            differ.push(key);
+        }
+    }
     let mut problems = Vec::new();
     if !differ.is_empty() {
         problems.push(format!("tags not held as written: {}", differ.join(", ")));
@@ -1040,7 +1054,9 @@ const FFMPEG_VENDOR: &str = "ffmpeg";
 /// cover and the chapters, keeping the encoder's vendor string and a
 /// FLAC's [`CHANNEL_MASK`]. An MP4's chapters are ffmpeg's, and kept.
 /// `lyrics` is the ISO 639-2 code of the language the `LYRICS` tag is in.
-/// The file is at `path` in the library `root`.
+/// The file is at `path` in the library `root`. The names of the tags the
+/// container's writer refused are returned, for [`verify`] to tell: an
+/// APEv2 key `lofty` takes not, or a date `ID3v2`'s timestamp cannot hold.
 // Writes a staged file's tags in place.
 #[expect(clippy::disallowed_methods)]
 fn write_tags(
@@ -1050,7 +1066,7 @@ fn write_tags(
     lyrics: Option<&str>,
     picture: Option<Picture>,
     chapters: &[Chapter],
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let shown = crate::library::shown(root, path);
     let mut file = OpenOptions::new()
         .read(true)
@@ -1063,17 +1079,19 @@ fn write_tags(
             .and_then(|()| file.rewind())
             .with_context(|| format!("writing tags to {shown}"))?;
     }
-    crate::errors::caught(|| save_tags(&mut file, &shown, codec, tags, lyrics, picture, chapters))
-        .with_context(|| format!("writing tags to {shown}"))?;
+    let refused = crate::errors::caught(|| {
+        save_tags(&mut file, &shown, codec, tags, lyrics, picture, chapters)
+    })
+    .with_context(|| format!("writing tags to {shown}"))?;
     if codec.container() == Container::Mp4 {
         drop_meta_atoms(&mut file, &[*b"free"])
             .with_context(|| format!("writing tags to {shown}"))?;
     }
-    Ok(())
+    Ok(refused)
 }
 
 /// [`write_tags`]'s tags written into `file`, named `shown`, by the
-/// container's own writer.
+/// container's own writer, and the names of those it refused.
 fn save_tags(
     file: &mut fs::File,
     shown: &str,
@@ -1082,14 +1100,15 @@ fn save_tags(
     lyrics: Option<&str>,
     picture: Option<Picture>,
     chapters: &[Chapter],
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut refused = Vec::new();
     let written = match codec.container() {
         Container::Flac => {
             let comments = vorbis_comments(file, shown, codec, tags, picture, chapters)?;
             if write_flac_blocks(file, &comments)
                 .with_context(|| format!("writing tags to {shown}"))?
             {
-                return Ok(());
+                return Ok(refused);
             }
             file.seek(SeekFrom::Start(0))?;
             comments.save_to(file, WriteOptions::default())
@@ -1099,13 +1118,15 @@ fn save_tags(
             file.seek(SeekFrom::Start(0))?;
             comments.save_to(file, WriteOptions::default().preferred_padding(0))
         }
-        Container::Mp3 => {
-            id3_tag(tags, lyrics, picture, chapters).save_to(file, WriteOptions::default())
-        }
+        Container::Mp3 => id3_tag(tags, lyrics, picture, chapters, &mut refused)
+            .save_to(file, WriteOptions::default()),
         Container::Mp4 => ilst_of(tags, picture).save_to(file, WriteOptions::default()),
-        Container::WavPack => ape_tag(tags, picture).save_to(file, WriteOptions::default()),
+        Container::WavPack => {
+            ape_tag(tags, picture, &mut refused).save_to(file, WriteOptions::default())
+        }
     };
-    written.with_context(|| format!("writing tags to {shown}"))
+    written.with_context(|| format!("writing tags to {shown}"))?;
+    Ok(refused)
 }
 
 /// Remove the atoms of each of `kinds` in an MP4's `moov.udta.meta`.
@@ -1520,12 +1541,14 @@ fn text_frame(key: &str) -> Option<&'static str> {
 /// `ID3v2` frames written as Picard writes them: each field into the
 /// frame [`crate::tags::TABLE`] names, several values null-separated as
 /// version 2.4 separates them; a tag of no field into a text frame of its
-/// own where it has one, else a user text frame of its name.
+/// own where it has one, else a user text frame of its name. A date its
+/// timestamp frame cannot hold is put in `refused`.
 fn id3_tag(
     tags: &[(String, Vec<String>)],
     lyrics: Option<&str>,
     picture: Option<Picture>,
     chapters: &[Chapter],
+    refused: &mut Vec<String>,
 ) -> Id3v2Tag {
     let text = |id: &'static str, value: String| {
         FrameId::new(id)
@@ -1546,13 +1569,16 @@ fn id3_tag(
         let frame = match Field::named(key).map(Field::spec) {
             Some(spec) => match spec.id3 {
                 Id3::Text(id) => text(id, joined),
-                Id3::Time(id) => values
-                    .first()
-                    .and_then(|v| v.parse::<Timestamp>().ok())
-                    .zip(FrameId::new(id).ok())
-                    .map(|(at, id)| {
+                Id3::Time(id) => match values.first().map(|v| v.parse::<Timestamp>()) {
+                    Some(Ok(at)) => FrameId::new(id).ok().map(|id| {
                         Frame::Timestamp(TimestampFrame::new(id, TextEncoding::UTF8, at))
                     }),
+                    Some(Err(_)) => {
+                        refused.push(key.clone());
+                        None
+                    }
+                    None => None,
+                },
                 Id3::User(name) => Some(user(name, joined)),
                 Id3::Ufid => values.first().map(|id| {
                     Frame::UniqueFileIdentifier(UniqueFileIdentifierFrame::new(
@@ -1700,8 +1726,13 @@ fn ilst_of(tags: &[(String, Vec<String>)], picture: Option<Picture>) -> Ilst {
 
 /// APEv2 items written as Picard writes them, several values
 /// null-separated; the cover as `Cover Art (Front)`, named by a file name
-/// whose extension tells readers its format.
-fn ape_tag(tags: &[(String, Vec<String>)], picture: Option<Picture>) -> ApeTag {
+/// whose extension tells readers its format. A tag whose key APEv2 holds
+/// not, as one of a character, is put in `refused`.
+fn ape_tag(
+    tags: &[(String, Vec<String>)],
+    picture: Option<Picture>,
+    refused: &mut Vec<String>,
+) -> ApeTag {
     let mut ape = ApeTag::new();
     for (key, values) in tags {
         let (name, value) = if let Some(spec) = Field::named(key).map(Field::spec) {
@@ -1724,8 +1755,9 @@ fn ape_tag(tags: &[(String, Vec<String>)], picture: Option<Picture>) -> ApeTag {
             };
             (name, values.join("\0"))
         };
-        if let Ok(item) = ApeItem::new(name, ItemValue::Text(value)) {
-            ape.insert(item);
+        match ApeItem::new(name, ItemValue::Text(value)) {
+            Ok(item) => ape.insert(item),
+            Err(_) => refused.push(key.clone()),
         }
     }
     if let Some(mut picture) = picture {

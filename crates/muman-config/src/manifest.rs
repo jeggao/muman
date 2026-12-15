@@ -3233,11 +3233,12 @@ fn switches_template(
 /// nothing. A value its field cannot hold, as a date that is none, or of
 /// any other type, as a table, refuses the song list, naming the song as
 /// `what`, and so does a `tags` that is no table; but a language no ISO
-/// 639 table names, which an earlier muman set, is left out and said in
-/// `left_out`, so the list still reads. Two spellings of one tag's name
-/// both setting it, as `tags.title` and `tags.Title`, refuse it too, as
-/// neither is the one meant; an empty one beside another, which an
-/// earlier `set` wrote, sets nothing.
+/// 639 table names, or a tag's name some format muman writes loses
+/// ([`tags::unheld_name`]), which an earlier muman set, is left out and
+/// said in `left_out`, so the list still reads. Two spellings of one
+/// tag's name both setting it, as `tags.title` and `tags.Title`, refuse
+/// it too, as neither is the one meant; an empty one beside another,
+/// which an earlier `set` wrote, sets nothing.
 fn tags_of(item: Option<&Item>, what: &str, left_out: &mut Vec<String>) -> Result<Tags> {
     let Some(item) = item else {
         return Ok(Vec::new());
@@ -3278,6 +3279,10 @@ fn tags_of(item: Option<&Item>, what: &str, left_out: &mut Vec<String>) -> Resul
                     "{what}: tags.{key} = {v:?} names no language ISO 639 has a code for, so \
                      it is left out; set the language by its code, as jpn or ja"
                 )),
+                Err(why) if tags::unheld_name(key) => {
+                    left_out.push(format!("{what}: tags.{key} is left out, as {why}"));
+                    break;
+                }
                 Err(why) => bail!("{what}: tags.{why}"),
             }
         }

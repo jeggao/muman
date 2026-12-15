@@ -3,8 +3,15 @@
 //! MusicBrainz record holds, beats a value read off a video's title or
 //! channel, and a value decorated with `(Official Video)` or `【MV】`
 //! is worth less than a plain one.
+//!
+//! What a source offers is bounded, as it may be a server's garbage: a
+//! value past `MAX_VALUE` bytes, and a field's values past its first
+//! `MAX_VALUES`, are offered by no source, and each value is offered
+//! once, found among those before it in a set (`distinct`). A tag set
+//! by hand is held to what every format muman writes holds, its name as
+//! much as its value ([`by_hand`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use icu_casemap::CaseMapper;
 use serde::{Deserialize, Serialize};
@@ -17,7 +24,7 @@ use crate::info::VideoInfo;
 /// Tags read by another are read again, without measuring the source
 /// again, so changing what a file or an info JSON offers means changing
 /// this.
-pub const METHOD: &str = "tags/18";
+pub const METHOD: &str = "tags/19";
 
 /// What a field describes, which decides where a song's value comes
 /// from.
@@ -1138,10 +1145,11 @@ pub fn song_list_name(name: &str) -> String {
 /// `value` of the tag `name` as a song list holds it when set by hand,
 /// read as its field's [`Kind`] says, or what is wrong with it: a name a
 /// Vorbis comment cannot carry (printable ASCII but `=`, as APEv2 keys
-/// are ASCII too), a number that is none, a date that is none, or a gain
-/// muman measures and writes over. An empty value sets nothing, so it is
-/// never wrong. A field [`single_line`] names reads each line break or
-/// tab, with the spaces around it, as one space, wherever it was set;
+/// are ASCII too) or another format cannot ([`unheld_name`]), a number
+/// that is none, a date that is none, or a gain muman measures and
+/// writes over. An empty value sets nothing, so it is never wrong, but
+/// its name may be. A field [`single_line`] names reads each line break
+/// or tab, with the spaces around it, as one space, wherever it was set;
 /// any other keeps its lines.
 pub fn by_hand(name: &str, value: &str) -> Result<String, String> {
     if name.is_empty()
@@ -1152,6 +1160,9 @@ pub fn by_hand(name: &str, value: &str) -> Result<String, String> {
         return Err(format!(
             "{name:?} is no tag name: give one of ASCII letters, digits and marks but ="
         ));
+    }
+    if let Some(why) = unheld(name) {
+        return Err(format!("{name:?} is no tag name: {why}; give it another"));
     }
     // A mark that turns text around shows as nothing, as from a source.
     let value: String = value
@@ -1255,6 +1266,51 @@ pub fn unnamed_language(name: &str, value: &str) -> bool {
         && crate::lang::Lang::parse(value).is_some_and(|l| l.iso639().is_none())
 }
 
+/// Whether `name` is a tag's name a Vorbis comment carries but some other
+/// format muman writes, or its readers, lose: one [`by_hand`] refuses
+/// that an earlier muman took, so a song list may hold it.
+#[must_use]
+pub fn unheld_name(name: &str) -> bool {
+    unheld(name).is_some()
+}
+
+/// The keys APEv2 keeps for its own, case ignored: a reader looking for
+/// a tag's start or end takes an item of these for one.
+const APE_RESERVED: [&str; 4] = ["ID3", "TAG", "OggS", "MP+"];
+
+/// Why a tag named `name`, no field muman knows and so written by its own
+/// name, is lost in some format, or `None` where every format holds it:
+/// an APEv2 tag, as WavPack holds, takes a key of 2 to 255 bytes but
+/// [`APE_RESERVED`], `lofty` refusing any other; and readers take Vorbis
+/// comments' `METADATA_BLOCK_PICTURE` and `COVERART`, and an APEv2
+/// `Cover Art` item, for pictures, which a text is not, a WavPack's cover
+/// taking the place of a text of its key. A field muman knows is written
+/// by the names [`TABLE`] gives it, which every format holds.
+fn unheld(name: &str) -> Option<&'static str> {
+    if Field::named(name).is_some() {
+        return None;
+    }
+    let picture = || {
+        ["METADATA_BLOCK_PICTURE", "COVERART"]
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(name))
+            || (0..=u8::MAX).any(|n| {
+                lofty::picture::PictureType::from_u8(n)
+                    .as_ape_key()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(name))
+            })
+    };
+    if !(2..=255).contains(&name.len()) {
+        Some("a WavPack file's APEv2 tag holds names of 2 to 255 characters")
+    } else if APE_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+        Some("a WavPack file's APEv2 tag keeps it for its own")
+    } else if picture() {
+        Some("players read a tag of this name as a picture")
+    } else {
+        None
+    }
+}
+
 /// What is wrong with `value` as `name`'s, set by hand, as [`by_hand`]
 /// reads it.
 #[must_use]
@@ -1278,6 +1334,21 @@ pub struct Offer {
     pub also: Vec<Offer>,
 }
 
+impl Offer {
+    /// `next` kept after what this offers, unless it offers the values
+    /// this does or one kept before it does, or [`MAX_VALUES`] are kept
+    /// already, so the looking costs that many comparisons at the most,
+    /// however many offers come, as a file's every track brings a total.
+    fn then(&mut self, next: Self) {
+        if self.also.len() < MAX_VALUES
+            && self.values != next.values
+            && !self.also.iter().any(|o| o.values == next.values)
+        {
+            self.also.push(next);
+        }
+    }
+}
+
 pub type Offers = BTreeMap<Field, Offer>;
 
 /// The longest value a source may offer, in bytes: a name runs to a few
@@ -1285,47 +1356,54 @@ pub type Offers = BTreeMap<Field, Offer>;
 /// which would fail every write of the song.
 const MAX_VALUE: usize = 4096;
 
+/// The most values a source may offer for one field: a song credits a
+/// few dozen artists at the most, and a field past this is no list but a
+/// server's garbage, each value past it offered by no source, as one too
+/// long is. A FLAC's comments hold half a million names in 16 MiB, which
+/// would otherwise all be written into the song, joined.
+const MAX_VALUES: usize = 64;
+
+/// `values` each once, in the order first given, the first [`MAX_VALUES`]
+/// alone: each looked for in a set of those kept, so the values of a
+/// file holding half a million cost time in their number, not its
+/// square, and those past the last kept are not looked at.
+fn distinct<T: Eq + std::hash::Hash + Clone>(values: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .filter(|v| !seen.contains(v) && seen.insert(v.clone()))
+        .take(MAX_VALUES)
+        .collect()
+}
+
 /// Offer `values` for `field`. Every source's values pass here, so a
 /// value reads alike whatever offers it, as its field's [`Kind`] reads
 /// it: a count with no leading zeros, a date as `YYYY-MM-DD`, and one
 /// that reads as none, as a count of 0, dropped. A control character, which cuts a C string
 /// short or moves a terminal's cursor, and one reordering the text are
-/// dropped, a line break or tab spaced.
+/// dropped, a line break or tab spaced. Each value is offered once, and
+/// [`MAX_VALUES`] at the most ([`distinct`]).
 fn offer(offers: &mut Offers, field: Field, values: Vec<String>, structured: bool) {
     let kind = field.spec().kind;
-    let values: Vec<String> = values
-        .into_iter()
-        .filter(|v| v.len() <= MAX_VALUE)
-        .map(|v| {
-            let v: String = v
-                .chars()
-                .filter(|c| !crate::portable::reorders(*c))
-                .filter_map(|c| match c {
-                    c if c.is_whitespace() && c.is_control() => Some(' '),
-                    c if c.is_control() => None,
-                    c => Some(c),
-                })
-                .collect();
-            kind.read(&v).unwrap_or_default()
-        })
-        .filter(|v| !v.is_empty())
-        .fold(Vec::new(), |mut seen, v| {
-            if !seen.contains(&v) {
-                seen.push(v);
-            }
-            seen
-        });
+    let values = distinct(
+        values
+            .into_iter()
+            .filter(|v| v.len() <= MAX_VALUE)
+            .map(|v| {
+                let v: String = v
+                    .chars()
+                    .filter(|c| !crate::portable::reorders(*c))
+                    .filter_map(|c| match c {
+                        c if c.is_whitespace() && c.is_control() => Some(' '),
+                        c if c.is_control() => None,
+                        c => Some(c),
+                    })
+                    .collect();
+                kind.read(&v).unwrap_or_default()
+            })
+            .filter(|v| !v.is_empty()),
+    );
     if values.is_empty() {
-        return;
-    }
-    if let Some(first) = offers.get_mut(&field) {
-        if first.values != values && !first.also.iter().any(|o| o.values == values) {
-            first.also.push(Offer {
-                values,
-                structured,
-                also: Vec::new(),
-            });
-        }
         return;
     }
     let offer = Offer {
@@ -1333,7 +1411,12 @@ fn offer(offers: &mut Offers, field: Field, values: Vec<String>, structured: boo
         structured,
         also: Vec::new(),
     };
-    offers.insert(field, offer);
+    match offers.get_mut(&field) {
+        Some(first) => first.then(offer),
+        None => {
+            offers.insert(field, offer);
+        }
+    }
 }
 
 fn one(value: Option<&String>) -> Vec<String> {
@@ -1474,9 +1557,7 @@ pub fn of_fetched(own: &BTreeMap<String, Vec<String>>, info: &VideoInfo) -> Offe
             also: Vec::new(),
         });
         for next in then.chain(also) {
-            if first.values != next.values && !first.also.iter().any(|o| o.values == next.values) {
-                first.also.push(next);
-            }
+            first.then(next);
         }
     }
     o
@@ -1818,7 +1899,8 @@ fn tcon(tag: &lofty::id3::v2::Id3v2Tag) -> Option<&str> {
 /// and `RX` and `CR` are `Remix` and `Cover`; 255, which `ID3v1` writes
 /// for none, or a number its list names nothing at, gives no genre. A
 /// bracket holding anything else is text, as `(Rock/Pop)`, and a name
-/// given after its number is given once.
+/// given after its number is given once, as every genre is, the first
+/// [`MAX_VALUES`] alone ([`distinct`]).
 fn genres(text: &str) -> Vec<String> {
     /// The genres a reference names, one or none; `None` for no reference.
     fn reference(r: &str) -> Option<&'static [&'static str]> {
@@ -1853,13 +1935,8 @@ fn genres(text: &str) -> Vec<String> {
             ),
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    for genre in named.into_iter().map(str::trim) {
-        if !genre.is_empty() && !out.iter().any(|g| g == genre) {
-            out.push(genre.to_string());
-        }
-    }
-    out
+    let named = named.into_iter().map(str::trim).filter(|g| !g.is_empty());
+    distinct(named).into_iter().map(str::to_string).collect()
 }
 
 fn id3_fields(tag: &lofty::id3::v2::Id3v2Tag) -> Read {
@@ -2656,6 +2733,36 @@ mod tests {
     }
 
     #[test]
+    fn a_field_of_many_values_offers_each_once_and_the_first_64_alone() {
+        let names: Vec<String> = (0..20_000)
+            .map(|n| format!("Marlo Venn {n:05}"))
+            .chain(std::iter::repeat_n("Marlo Venn 00000".to_string(), 20_000))
+            .collect();
+        let tags = BTreeMap::from([
+            ("artist".to_string(), names.clone()),
+            (
+                "tracknumber".to_string(),
+                (1..=20_000).map(|n| format!("1/{n}")).collect(),
+            ),
+        ]);
+        let o = from_container(&tags);
+        assert_eq!(o[&Field::Artist].values, names[..MAX_VALUES]);
+        assert_eq!(o[&Field::Track].values, ["1"]);
+        let totals = &o[&Field::TrackTotal];
+        assert_eq!(totals.values, ["1"]);
+        assert_eq!(totals.also.len(), MAX_VALUES, "each total after the first");
+
+        let site = info(r#"{"title": "Lantern Weather", "creator": "Ada Quill"}"#);
+        let fetched = of_fetched(&tags, &site);
+        assert_eq!(fetched[&Field::Artist].values, names[..MAX_VALUES]);
+        assert_eq!(fetched[&Field::Artist].also.len(), 1, "the creator");
+        assert_eq!(fetched[&Field::TrackTotal].also.len(), MAX_VALUES);
+
+        let tcon: Vec<String> = (0..20_000).map(|n| format!("Harbor Pop {n:05}")).collect();
+        assert_eq!(genres(&tcon.join("\0")), tcon[..MAX_VALUES]);
+    }
+
+    #[test]
     fn a_musicbrainz_record_offers_its_release_whole() {
         let record = crate::record::Record {
             id: crate::record::Mbid::parse("00000000-0000-0000-0000-000000000001").unwrap(),
@@ -3136,6 +3243,31 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_tag_s_name_is_one_every_format_holds() {
+        let long = "n".repeat(256);
+        for name in [
+            "x",
+            "tag",
+            "Id3",
+            "OggS",
+            "mp+",
+            long.as_str(),
+            "metadata_block_picture",
+            "COVERART",
+            "cover art (front)",
+        ] {
+            let why = by_hand(name, "Lantern").unwrap_err();
+            assert!(why.contains("no tag name"), "{name}: {why}");
+            assert!(unheld_name(name), "{name}");
+        }
+        for name in ["mood", "liner_notes", "tags", "MP", &long[1..]] {
+            assert_eq!(by_hand(name, "Lantern").as_deref(), Ok("Lantern"), "{name}");
+            assert!(!unheld_name(name), "{name}");
+        }
+        assert!(by_hand("a=b", "Lantern").is_err() && !unheld_name("a=b"));
+    }
+
+    #[test]
     fn a_file_named_as_another_format_is_read_as_it_is() {
         use lofty::config::WriteOptions;
         use lofty::tag::{Accessor, Tag, TagExt, TagType};
@@ -3208,7 +3340,7 @@ mod tests {
     /// an MP3's `ID3v1` beside its `ID3v2` too, and what an upload's and a
     /// release's info offer, with [`METHOD`].
     const WRITTEN: (&str, &str) = (
-        "tags/18",
+        "tags/19",
         "5867e0cfc67f5bc7fe9430cc4f2437e695a13e6010b58d2fc11c02142afceb90",
     );
 

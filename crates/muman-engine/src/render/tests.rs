@@ -1406,7 +1406,11 @@ fn an_m4a_s_tags_shrinking_by_any_length_are_written() {
             &[],
         )
         .unwrap_or_else(|e| panic!("{shrink} bytes shorter: {e:#}"));
-        assert_eq!(verify(&path, &short, false), [] as [String; 0], "{shrink}");
+        assert_eq!(
+            verify(&path, &short, &[], false),
+            [] as [String; 0],
+            "{shrink}"
+        );
     }
 }
 
@@ -1581,7 +1585,7 @@ fn a_cover_or_a_tag_the_file_does_not_hold_as_written_is_told() {
         &[],
     )
     .unwrap();
-    assert_eq!(verify(&path, &tags, true), Vec::<String>::new());
+    assert_eq!(verify(&path, &tags, &[], true), Vec::<String>::new());
     write_tags(
         (path.parent().unwrap(), &path),
         format,
@@ -1591,15 +1595,47 @@ fn a_cover_or_a_tag_the_file_does_not_hold_as_written_is_told() {
         &[],
     )
     .unwrap();
-    assert_eq!(verify(&path, &tags, true), ["cover not held as written"]);
+    assert_eq!(
+        verify(&path, &tags, &[], true),
+        ["cover not held as written"]
+    );
     let more = vec![
         ("TITLE".to_string(), vec!["Lantern Weather".to_string()]),
         ("ALBUM".to_string(), vec!["Glass Orchards".to_string()]),
     ];
     assert_eq!(
-        verify(&path, &more, false),
+        verify(&path, &more, &[], false),
         ["tags not held as written: ALBUM"]
     );
+}
+
+#[test]
+fn a_tag_a_writer_refuses_is_told_by_a_build_and_a_retag() {
+    let f = fixture();
+    let fake = Fake::default();
+    let mut p = plan(Format::Copy {
+        codec: Codec::WavPack,
+    });
+    p.tags.push(("X".into(), vec!["Lantern".into()]));
+    p.tags.push(("TAG".into(), vec!["Weather".into()]));
+    p.tags.push(("MOOD".into(), vec!["Calm".into()]));
+    let refused = ["tags not held as written: X, TAG"];
+    let built = go(&fake, &f, &p).unwrap();
+    assert_eq!(built.problems, refused);
+    p.tags[0] = ("TITLE".into(), vec!["Paper Comets".into()]);
+    let again = retag_over(&fake, &f, &p, &built, false).unwrap();
+    assert_eq!(again.problems, refused);
+
+    let f = fixture();
+    let mut p = plan(Format::Encode {
+        codec: Codec::Mp3,
+        kbps: Some(320),
+        adapt: None,
+        mix: None,
+    });
+    p.tags.push(("DATE".into(), vec!["Midsummer".into()]));
+    let built = go(&fake, &f, &p).unwrap();
+    assert_eq!(built.problems, ["tags not held as written: DATE"]);
 }
 
 #[test]
@@ -1675,7 +1711,11 @@ fn every_field_is_read_back_from_every_container_as_written() {
             &[],
         )
         .unwrap();
-        assert_eq!(verify(&path, &tags, false), [] as [String; 0], "{name}");
+        assert_eq!(
+            verify(&path, &tags, &[], false),
+            [] as [String; 0],
+            "{name}"
+        );
     }
 }
 
@@ -1706,7 +1746,7 @@ fn a_total_alone_is_read_back_from_every_container_as_written() {
             )
             .unwrap();
             assert_eq!(
-                verify(&path, &tags, false),
+                verify(&path, &tags, &[], false),
                 [] as [String; 0],
                 "{total} in {name}"
             );
@@ -1778,7 +1818,7 @@ fn chapters_are_written_in_each_container_s_own_form() {
         })
         .collect();
     assert_eq!(times, [0..400, 400..900]);
-    assert_eq!(verify(&mp3, &title, false), [] as [String; 0]);
+    assert_eq!(verify(&mp3, &title, &[], false), [] as [String; 0]);
 }
 
 #[test]
@@ -1882,7 +1922,7 @@ fn extended_tags_are_written_as_each_container_types_them_and_read_back() {
     assert!((&id3).into_iter().any(|f| matches!(f, Frame::Comment(c)
         if &c.language == b"eng" && c.content == "take two")));
     assert_eq!(id3.get_user_text("BARCODE"), Some("0012345678905"));
-    assert_eq!(verify(&mp3, &extended(), false), [] as [String; 0]);
+    assert_eq!(verify(&mp3, &extended(), &[], false), [] as [String; 0]);
 
     let (_d2, m4a) = written(crate::testing::SILENCE_M4A, "song.m4a");
     write_tags(
@@ -1908,7 +1948,7 @@ fn extended_tags_are_written_as_each_container_types_them_and_read_back() {
     let cpil = ilst.get(&AtomIdent::Fourcc(*b"cpil")).unwrap();
     assert!(cpil.data().any(|d| matches!(d, AtomData::Bool(true))
         || matches!(d, AtomData::Unknown { data, .. } if data == &[1])));
-    assert_eq!(verify(&m4a, &extended(), false), [] as [String; 0]);
+    assert_eq!(verify(&m4a, &extended(), &[], false), [] as [String; 0]);
 
     let (_d3, opus) = written(crate::testing::SILENCE_OPUS, "song.opus");
     write_tags(
@@ -1970,7 +2010,7 @@ fn a_key_tkey_cannot_hold_is_kept_as_its_vorbis_name() {
         .clone();
     assert!(id3.get_text(&FrameId::new("TKEY").unwrap()).is_none());
     assert_eq!(id3.get_user_text("INITIALKEY"), Some("8A"));
-    assert_eq!(verify(&mp3, &tags, false), [] as [String; 0]);
+    assert_eq!(verify(&mp3, &tags, &[], false), [] as [String; 0]);
 }
 
 /// What each codec's audio output is given to ffmpeg as, copied or

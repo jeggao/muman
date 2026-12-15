@@ -226,9 +226,9 @@ it came from.
 muman refuses a song list with a tag its field cannot hold, naming the song by
 its number and first source: a date of `July 2019` or `2019-02-30`, a tempo
 outside 1 to 9999, a table, or a ReplayGain gain or peak, which muman measures
-itself. It also refuses a tag name a Vorbis comment cannot carry: one with `=`,
-or anything but printable ASCII. A `language` no ISO 639 code names, which an
-earlier muman took, is left out instead, and `sync` and `check` warn of it.
+itself. It also refuses a tag name with `=`, past printable ASCII or [lost in
+some format](metadata.md#tags). Such a name or a `language` no ISO 639 code
+names, which an earlier muman took, is left out; `sync` and `check` warn of it.
 
 ### Chapters
 
