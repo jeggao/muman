@@ -413,8 +413,9 @@ fn unread<W: Write>(
     Ok(())
 }
 
-/// What a source's measures hold that its song is worse for, said once
-/// when it is measured.
+/// What a source's measures hold that its song is worse for, and a
+/// measure of its whole audio that could not be made, said once when it
+/// is measured.
 pub(super) fn warn_of<W: Write>(
     out: &mut W,
     key: &SourceKey,
@@ -422,6 +423,9 @@ pub(super) fn warn_of<W: Write>(
 ) -> Result<()> {
     if let Some(damage) = f.damage() {
         crate::ui::warning(out, &damage.describe(key))?;
+    }
+    if f.unread_whole() {
+        crate::ui::warning(out, &unread_warning(key))?;
     }
     if f.audio.as_ref().is_some_and(|a| a.quality.is_none()) {
         crate::ui::warning(
@@ -437,6 +441,15 @@ pub(super) fn warn_of<W: Write>(
         crate::ui::warning(out, &unkept_warning(key, *unkept))?;
     }
     Ok(())
+}
+
+/// What is said of a source whose audio decoded to no stream that reads
+/// when it was measured whole.
+fn unread_warning(key: &SourceKey) -> String {
+    format!(
+        "{key}: its audio did not decode to be measured whole, so whether any of it \
+         is missing is not known; `check --decode` decodes it again and says why"
+    )
 }
 
 pub(super) fn unkept_warning(key: &SourceKey, unkept: crate::facts::Unkept) -> String {
@@ -680,7 +693,12 @@ pub(super) fn analyze<R: Runner, W: Write>(
             continue;
         };
         let analysis = match result {
-            Some(Ok(a)) => a,
+            Some(Ok(a)) => {
+                if kinds.contains(&crate::analysis::Kind::Integrity) && a.integrity().is_none() {
+                    crate::ui::warning(out, &unread_warning(&located.key))?;
+                }
+                a
+            }
             // No fault of the source's: recorded, it would not be tried again.
             Some(Err(e)) if crate::runner::by_chance(&e) => {
                 crate::ui::warning(

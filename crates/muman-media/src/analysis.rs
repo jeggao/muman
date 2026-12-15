@@ -10,12 +10,26 @@
 //! analyzer weighs channels by. The pass shares the decode that the
 //! fingerprint already takes in [`crate::facts`]' one ffmpeg run.
 //!
+//! The stream is written with no tags. ffmpeg writes a pipe 32 KiB at a
+//! time, and a header longer than that reaches the pipe before ffmpeg can
+//! go back to state its chunks' sizes: a LIST chunk of a source's tags
+//! past it, as a FLAC whose comment held a rip log of 42 KB, said it held
+//! 0xFFFFFFFF bytes, and the pass, waiting for its end, kept the whole
+//! decode as header and measured nothing. A header is read no further
+//! than [`HEADER_MOST`] all the same: a chunk reaching past it, a header
+//! that is no WAV, and a stream ending before its samples begin are each
+//! a stream not read, and [`Pass::unread`] says why. Its kinds record no
+//! value, and `check --decode` says the source does not decode.
+//!
 //! Each kind of analysis is versioned by its own method, so a kind added
 //! or changed is caught up alone, by one decode, without measuring prints
 //! or quality again: [`Analysis::stale`] names the kinds a source lacks,
 //! and a pass runs only those. A kind that measured nothing, as loudness
 //! on silence, records its method all the same, so it is not tried again
-//! until the file changes. A decode stopped by chance, as by a signal,
+//! until the file changes; but a stream of which the integrity method
+//! before tags were left out ([`integrity::BEFORE_UNTAGGED`]) read
+//! nothing may be one its tags hid, and is read again for every kind that
+//! found nothing in it. A decode stopped by chance, as by a signal,
 //! says nothing of the file and records nothing: [`crate::facts`] fails
 //! the measure, and the next run takes it again.
 //!
@@ -103,19 +117,29 @@ pub struct Analysis {
 
 impl Analysis {
     /// The kinds of `wanted` this analysis lacks, or holds by another
-    /// method.
+    /// method, or found nothing of in a stream that
+    /// [`integrity::BEFORE_UNTAGGED`] read nothing of. An integrity
+    /// measure by that method that found a value stands.
     #[must_use]
     pub fn stale(&self, wanted: &[Kind]) -> Vec<Kind> {
+        let unread_before = self
+            .integrity
+            .as_ref()
+            .is_some_and(|m| m.method == integrity::BEFORE_UNTAGGED && m.value.is_none());
         wanted
             .iter()
             .copied()
             .filter(|&kind| {
-                let method = match kind {
-                    Kind::Loudness => self.loudness.as_ref().map(|m| m.method.as_str()),
-                    Kind::Integrity => self.integrity.as_ref().map(|m| m.method.as_str()),
-                    Kind::Dynamics => self.dynamics.as_ref().map(|m| m.method.as_str()),
+                let (method, found) = match kind {
+                    Kind::Loudness => method_found(self.loudness.as_ref()),
+                    Kind::Integrity => method_found(self.integrity.as_ref()),
+                    Kind::Dynamics => method_found(self.dynamics.as_ref()),
                 };
-                method != Some(kind.method())
+                let stands = method == Some(kind.method())
+                    || (kind == Kind::Integrity
+                        && method == Some(integrity::BEFORE_UNTAGGED)
+                        && found);
+                !stands || (unread_before && !found)
             })
             .collect()
     }
@@ -129,12 +153,13 @@ impl Analysis {
             .and_then(|m| m.value.as_ref())
     }
 
-    /// What the integrity measure found, if it was by today's method.
+    /// What the integrity measure found, if it was by today's method, or
+    /// by [`integrity::BEFORE_UNTAGGED`], whose values stand.
     #[must_use]
     pub fn integrity(&self) -> Option<&integrity::Measure> {
         self.integrity
             .as_ref()
-            .filter(|m| m.method == integrity::METHOD)
+            .filter(|m| m.method == integrity::METHOD || m.method == integrity::BEFORE_UNTAGGED)
             .and_then(|m| m.value.as_ref())
     }
 
@@ -159,6 +184,14 @@ impl Analysis {
             self.dynamics = newer.dynamics;
         }
     }
+}
+
+/// The method a measure was taken by, and whether it found a value.
+fn method_found<T>(measured: Option<&Measured<T>>) -> (Option<&str>, bool) {
+    (
+        measured.map(|m| m.method.as_str()),
+        measured.is_some_and(|m| m.value.is_some()),
+    )
 }
 
 /// The kinds the settings want measured: integrity always, loudness as
@@ -209,8 +242,15 @@ struct Header {
     stream: Option<Stream>,
 }
 
+/// Bytes the chunks of a WAV header before its samples may reach: twice
+/// what ffmpeg writes a pipe at a time, past which it can state no
+/// chunk's size, and many times the header of a stream holding no tags.
+const HEADER_MOST: usize = 64 * 1024;
+
 /// What a WAV header up to its `data` chunk says, `Ok(None)` while more
-/// bytes are needed: the stream and where the samples begin.
+/// bytes are needed: the stream and where the samples begin. A chunk
+/// reaching past [`HEADER_MOST`] fails it, so no more than that is ever
+/// needed.
 pub(crate) fn parse_header(bytes: &[u8]) -> Result<Option<(Stream, usize)>, String> {
     if bytes.len() < 12 {
         return Ok(None);
@@ -224,13 +264,20 @@ pub(crate) fn parse_header(bytes: &[u8]) -> Result<Option<(Stream, usize)>, Stri
         let Some(chunk) = bytes.get(at..at + 8) else {
             return Ok(None);
         };
-        let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+        let size = u64::from(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
         let body = at + 8;
         if &chunk[..4] == b"data" {
             let stream = stream.ok_or("WAV samples before their format")?;
             return Ok(Some((stream, body)));
         }
-        let end = body + size + size % 2;
+        let end = body as u64 + size + size % 2;
+        if end > HEADER_MOST as u64 {
+            return Err(format!(
+                "a WAV chunk before the samples stating {size} bytes, more than \
+                 the {HEADER_MOST} its header may hold"
+            ));
+        }
+        let end = end as usize;
         let Some(content) = bytes.get(body..end) else {
             return Ok(None);
         };
@@ -284,7 +331,8 @@ pub struct Pass {
     /// Bytes of a frame not yet whole.
     carry: Vec<u8>,
     frames: Vec<f32>,
-    broken: bool,
+    /// Why the header did not read, once it did not.
+    broken: Option<String>,
     /// Frames read, and samples among them that were no number.
     counted: u64,
     unfinite: u64,
@@ -311,7 +359,7 @@ impl Pass {
             analyzers: Vec::new(),
             carry: Vec::new(),
             frames: Vec::new(),
-            broken: false,
+            broken: None,
             counted: 0,
             unfinite: 0,
             sound: Vec::new(),
@@ -327,7 +375,7 @@ impl Pass {
 
     /// Bytes of the stream, in pieces of any size.
     pub fn take(&mut self, bytes: &[u8]) {
-        if self.broken {
+        if self.broken.is_some() {
             return;
         }
         let Some(stream) = self.header.stream else {
@@ -344,7 +392,10 @@ impl Pass {
                     let rest = self.header.bytes.split_off(body);
                     self.take(&rest);
                 }
-                Err(_) => self.broken = true,
+                Err(why) => {
+                    self.header.bytes = Vec::new();
+                    self.broken = Some(why);
+                }
             }
             return;
         };
@@ -389,6 +440,19 @@ impl Pass {
             sound.push(sounds(self.second));
         }
         sound
+    }
+
+    /// Why no sample of the stream was read, where none was: its header
+    /// was broken, or the stream ended before it did.
+    #[must_use]
+    pub fn unread(&self) -> Option<String> {
+        if self.header.stream.is_some() {
+            return None;
+        }
+        Some(
+            (self.broken.clone())
+                .unwrap_or_else(|| "the stream ended before its WAV header did".into()),
+        )
     }
 
     /// The stream begins again, as when its run is retried alone.
@@ -463,6 +527,83 @@ mod tests {
         assert_eq!(bytes.len() - body, samples.len() * 4);
         assert_eq!(parse_header(&bytes[..30]), Ok(None));
         assert!(parse_header(b"RIFF\0\0\0\0AVI LIST").is_err());
+    }
+
+    /// `samples` at 8 kHz after a LIST chunk of `tags` bytes stating
+    /// `size`, as ffmpeg writes a header of tags to a pipe.
+    fn tagged(size: u32, tags: usize, samples: &[f32]) -> Vec<u8> {
+        let mut bytes = wav(8000, 1, None, samples);
+        let mut list = b"LIST".to_vec();
+        list.extend(size.to_le_bytes());
+        list.extend(std::iter::repeat_n(b'x', tags));
+        bytes.splice(36..36, list);
+        bytes
+    }
+
+    #[test]
+    fn a_header_is_read_no_further_than_its_bound() {
+        let samples = sine(8000, 1, 1000.0, 0.5, 10.0);
+        let sized = tagged(40_000, 40_000, &samples);
+        let unstated = tagged(u32::MAX, 40_000, &samples);
+        assert!(parse_header(&sized).unwrap().is_some());
+        assert!(parse_header(&unstated).is_err(), "tags of no stated size");
+        let mut past = tagged(200_000, 200_000, &samples);
+        past.truncate(100_000);
+        assert!(parse_header(&past).is_err(), "a chunk past the bound");
+        let read = |bytes: &[u8]| {
+            let mut p = Pass::new(vec![Kind::Integrity, Kind::Loudness]);
+            for piece in bytes.chunks(65_536) {
+                p.take(piece);
+            }
+            let held = p.header.bytes.len();
+            (held, p.unread(), p.finish(&none()))
+        };
+        let (_, why, whole) = read(&sized);
+        assert_eq!(why, None);
+        assert!((whole.integrity().unwrap().decoded - 10.0).abs() < 1e-9);
+        assert!(whole.loudness().is_some());
+        let (held, why, unread) = read(&unstated);
+        assert!(held < 2 * 65_536, "{held} bytes held as header");
+        assert!(why.unwrap().contains("4294967295 bytes"));
+        assert!(unread.integrity().is_none() && unread.loudness().is_none());
+        let (_, why, _) = read(&sized[..30]);
+        assert!(why.unwrap().contains("ended before its WAV header"));
+    }
+
+    #[test]
+    fn a_stream_the_method_before_untagged_read_nothing_of_is_read_again() {
+        let all = [Kind::Integrity, Kind::Loudness, Kind::Dynamics];
+        let before = |value| Measured {
+            method: integrity::BEFORE_UNTAGGED.into(),
+            value,
+        };
+        let unread = Analysis {
+            loudness: Some(Measured {
+                method: loudness::METHOD.into(),
+                value: None,
+            }),
+            integrity: Some(before(None)),
+            dynamics: Some(Measured {
+                method: dynamics::METHOD.into(),
+                value: None,
+            }),
+        };
+        assert_eq!(unread.stale(&all), all);
+        let measure = integrity::Measure {
+            said: Some(3.0),
+            guessed: false,
+            exact: false,
+            decoded: 3.0,
+            span: Some((0.0, 3.0)),
+            holes: 0.0,
+            unfinite: 0,
+        };
+        let silent = Analysis {
+            integrity: Some(before(Some(measure))),
+            ..unread
+        };
+        assert_eq!(silent.stale(&all), [] as [Kind; 0], "what it read stands");
+        assert_eq!(silent.integrity(), Some(&measure));
     }
 
     #[test]

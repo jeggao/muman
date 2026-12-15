@@ -3944,6 +3944,56 @@ fn facts_measured_before_integrity_are_caught_up_by_one_decode() {
     assert!(measure.is_some_and(|m| m.span.is_some()), "{measure:?}");
 }
 
+#[test]
+fn a_stream_the_integrity_method_before_untagged_read_nothing_of_is_read_again() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let fake = infos(&["aaaaaaaaaaa"]);
+    h.run_plain(&fake, Options::default());
+    let key = SourceKey::youtube("aaaaaaaaaaa");
+    let unread_before = || {
+        let mut state = State::load(&h.dirs.home).unwrap();
+        let audio = state.facts.get_mut(&key).unwrap().audio.as_mut().unwrap();
+        audio.analysis.integrity = Some(crate::analysis::Measured {
+            method: crate::integrity::BEFORE_UNTAGGED.into(),
+            value: None,
+        });
+        audio.analysis.loudness.as_mut().unwrap().value = None;
+        state.save(&h.dirs.home).unwrap();
+    };
+    let analysis = || {
+        let state = State::load(&h.dirs.home).unwrap();
+        state.facts[&key].audio.as_ref().unwrap().analysis.clone()
+    };
+    unread_before();
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Analyzing 1 source(s)"), "{text}");
+    assert!(!text.contains("did not decode"), "{text}");
+    let read = analysis();
+    assert!(
+        read.integrity().is_some() && read.loudness().is_some(),
+        "{read:?}"
+    );
+    let (_, again) = h.run_plain(&fake, Options::default());
+    assert!(!again.contains("Analyzing"), "{again}");
+
+    unread_before();
+    let mut tagged = crate::testing::quiet_wav();
+    tagged.splice(36..36, *b"LIST\xff\xff\xff\xff");
+    let mut unreadable = infos(&["aaaaaaaaaaa"]);
+    unreadable.wavs.insert(0, ("aaaaaaaaaaa".into(), tagged));
+    let (_, text) = h.run_plain(&unreadable, Options::default());
+    assert!(
+        text.contains("its audio did not decode to be measured whole"),
+        "{text}"
+    );
+    let still = analysis();
+    assert!(still.integrity().is_none() && still.integrity.is_some());
+    let (_, again) = h.run_plain(&unreadable, Options::default());
+    assert!(!again.contains("Analyzing"), "read nothing again: {again}");
+}
+
 /// A runner whose whole-audio decodes a signal stops, where `.1` says so
 /// of the command's arguments; and runs every other command as `Fake` does.
 struct Stopped<'a>(&'a Fake, fn(&[String]) -> bool);

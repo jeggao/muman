@@ -38,6 +38,13 @@
 //! the program that stopped, and agrees. It is fetched again as a cut
 //! file is, but copies cleanly.
 //!
+//! Where no packet is listed, the audio ends where its decode does: a
+//! FLAC whose header said 12 s and whose frames were zeroed listed no
+//! packet and decoded none, and was copied as whole. It is cut off at
+//! 0 s. A file that states no length and decodes nothing is short only
+//! of a length its site states; else its quality, finding no sound in
+//! it, is what tells of it.
+//!
 //! Measured over a library of 2,213 sources, span and decoded length
 //! agree within 26 ms for 99% of them, Opus's pre-skip the most of it;
 //! the two rules flagged exactly the three damaged files and nothing else,
@@ -72,8 +79,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::source::SourceKey;
 
-/// Names the measure; a measure by another is taken again.
-pub const METHOD: &str = "integrity/8";
+/// Names the measure; a measure by another is taken again, but for one
+/// by [`BEFORE_UNTAGGED`] that found a value.
+pub const METHOD: &str = "integrity/9";
+
+/// [`METHOD`] before the stream analyzed was written with no tags, whose
+/// header a source's tags could leave unread ([`crate::analysis`]): what
+/// it found stands, and a stream it read nothing of is read again.
+pub const BEFORE_UNTAGGED: &str = "integrity/8";
 
 /// Seconds the lengths may differ by before a source counts as damaged:
 /// containers round lengths, and Opus skips its first few milliseconds.
@@ -163,11 +176,12 @@ impl Measure {
     /// lacked 41 s, its packets 52 s apart.
     #[must_use]
     pub fn damage(&self) -> Option<Damage> {
-        let (start, end) = self.span?;
         let slack = if self.exact { EXACT_SLACK_S } else { SLACK_S };
-        if let Some(said) = self.said.filter(|said| said - end > slack) {
-            return Some(Damage::Cut { said, ends: end });
+        let ends = self.ends();
+        if let Some(said) = self.said.filter(|said| said - ends > slack) {
+            return Some(Damage::Cut { said, ends });
         }
+        let (start, end) = self.span?;
         let seconds = end - start - self.decoded;
         (seconds > slack).then_some(Damage::Missing {
             seconds,
@@ -180,11 +194,17 @@ impl Measure {
     #[must_use]
     pub fn damage_against(&self, stated: Option<f64>) -> Option<Damage> {
         self.damage().or_else(|| {
-            let (_, ends) = self.span?;
+            let ends = self.ends();
             let stated = stated.filter(|s| s.is_finite())?;
             let slack = STATED_SLACK.0.max(stated * STATED_SLACK.1);
             (stated - ends > slack).then_some(Damage::Short { stated, ends })
         })
+    }
+
+    /// Where its audio ends: where its packets do, or, where none is
+    /// listed, where its decode does.
+    fn ends(&self) -> f64 {
+        self.span.map_or(self.decoded, |(_, end)| end)
     }
 }
 
@@ -496,6 +516,47 @@ mod tests {
     }
 
     #[test]
+    fn audio_that_lists_no_packet_ends_where_its_decode_does() {
+        // A FLAC whose header says 12 s and whose frames were zeroed:
+        // ffmpeg lists no packet of it and decodes nothing.
+        let zeroed = Measure {
+            said: Some(12.0),
+            guessed: false,
+            exact: true,
+            decoded: 0.0,
+            span: None,
+            holes: 0.0,
+            unfinite: 0,
+        };
+        assert_eq!(
+            zeroed.damage(),
+            Some(Damage::Cut {
+                said: 12.0,
+                ends: 0.0
+            })
+        );
+        let lossy = Measure {
+            exact: false,
+            decoded: 11.5,
+            ..zeroed
+        };
+        assert_eq!(lossy.damage(), None, "within a second of its stream");
+        let unsaid = Measure {
+            said: None,
+            guessed: true,
+            ..zeroed
+        };
+        assert_eq!(unsaid.damage(), None, "no length to be cut short of");
+        assert_eq!(
+            unsaid.damage_against(Some(12.0)),
+            Some(Damage::Short {
+                stated: 12.0,
+                ends: 0.0
+            })
+        );
+    }
+
+    #[test]
     fn a_format_exact_to_the_sample_is_held_to_the_sample() {
         let key = SourceKey::youtube("vid00000001");
         let cut = Measure {
@@ -629,10 +690,11 @@ mod tests {
     /// 6 did, from probes that take the length of an MP3 running more than
     /// a 16th past the bytes its Xing or Info tag states for guessed, as
     /// ffmpeg's is. Version 8 records whether a format is held to the
-    /// sample.
+    /// sample. Version 9 measures as 8 did, from a stream written with no
+    /// tags.
     const WRITTEN: (&str, &str) = (
-        "integrity/8",
-        "d16bb227af9555cfd3044b10aef4cf82eb290789ffd41ca4a7d897c38552c1b6",
+        "integrity/9",
+        "889b9baced99efca16dfca2003baf58a7bfedb8e76da0791ec2c2eef69c0ffc7",
     );
 
     #[test]

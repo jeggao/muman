@@ -6266,6 +6266,48 @@ fn check_decode_measures_each_source_afresh_and_names_its_damage() {
     );
 }
 
+/// A decoded stream whose WAV header holds tags of no stated size, as
+/// ffmpeg writes a header of tags past its buffer to a pipe.
+fn unsized_header() -> Vec<u8> {
+    let mut bytes = crate::testing::quiet_wav();
+    let mut list = b"LIST\xff\xff\xff\xff".to_vec();
+    list.extend([b'x'; 64]);
+    bytes.splice(36..36, list);
+    bytes
+}
+
+#[test]
+fn audio_that_reads_as_no_stream_is_said_when_measured_and_by_check_decode() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let unread = Fake {
+        wavs: vec![("a.flac".into(), unsized_header())],
+        ..flacs()
+    };
+    let (ok, text) = s.run(&unread, &["sync"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("manual:a.flac: its audio did not decode to be measured whole"),
+        "{text}"
+    );
+    let mut report = Vec::new();
+    let clean = run_with(
+        &s.job(&["check", "--decode"]),
+        &unread,
+        &Server::default(),
+        None,
+        &mut Vec::new(),
+        &mut report,
+    )
+    .unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(!clean, "{report}");
+    assert!(
+        report.contains("Does not decode: manual:a.flac"),
+        "{report}"
+    );
+}
+
 #[test]
 fn restore_onto_an_album_no_longer_listed_is_refused_before_it_says_anything() {
     let s = Setup::new();

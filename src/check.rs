@@ -4,7 +4,8 @@
 //! not measured yet counted apart from one that decoded to nothing when
 //! it was, which no sync measures again, and
 //! `--decode` measures it afresh for every listed source, as files can
-//! change on disk unseen, and
+//! change on disk unseen, a source whose audio decodes to no stream it
+//! can measure being one that does not decode, and
 //! `--upstream` asks each site whether it still serves each fetched
 //! source as its song records, downloading nothing: of a source a site
 //! re-encoded or took down, the copy in the store is the one to keep.
@@ -106,12 +107,11 @@ pub fn check<R: Runner, W: Write, D: Write>(
         }
     } else {
         // A source measured that decoded to nothing is not measured again.
-        let integrity = [crate::analysis::Kind::Integrity];
         let unmeasured: Vec<bool> = media
             .iter()
             .filter_map(|l| state.facts.get(&l.key).filter(|f| f.holds_for(&l.rev())))
             .filter(|f| f.audio.is_some() && f.integrity().is_none())
-            .map(|f| f.unanalyzed(&integrity).is_empty())
+            .map(crate::facts::Facts::unread_whole)
             .collect();
         let undecoded = unmeasured.iter().filter(|measured| **measured).count();
         let unchecked = unmeasured.len() - undecoded;

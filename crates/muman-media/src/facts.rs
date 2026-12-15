@@ -506,6 +506,15 @@ impl Facts {
         measure.and_then(|m| m.said).or(file).or(span)
     }
 
+    /// Whether its audio was decoded to be measured whole and read as no
+    /// stream, so that whether it is all there is not known.
+    #[must_use]
+    pub fn unread_whole(&self) -> bool {
+        self.audio.is_some()
+            && self.integrity().is_none()
+            && self.unanalyzed(&[analysis::Kind::Integrity]).is_empty()
+    }
+
     /// The analyses of `wanted` the audio lacks; none for no audio.
     #[must_use]
     pub fn unanalyzed(&self, wanted: &[analysis::Kind]) -> Vec<analysis::Kind> {
@@ -1799,13 +1808,28 @@ fn unless_stopped(decoded: Result<()>) -> Result<()> {
 
 /// The ffmpeg output options that decode the audio stream `input:index`
 /// whole for [`crate::analysis`]: 32-bit float WAV at its own rate and
-/// channels, or mixed through `filter` as a song is mixed.
+/// channels, or mixed through `filter` as a song is mixed. It holds no
+/// tags, nor ffmpeg's own name (`bitexact`), so its header is only its
+/// format: tags past 32 KiB, written to a pipe, leave a header the pass
+/// cannot read.
 fn analysis_output(input: usize, index: u32, filter: Option<String>) -> Vec<std::ffi::OsString> {
     let mut args = vec!["-map".to_string(), format!("{input}:{index}")];
     if let Some(f) = filter {
         args.extend(["-af".to_string(), f]);
     }
-    args.extend(["-c:a", "pcm_f32le", "-f", "wav"].map(String::from));
+    args.extend(
+        [
+            "-map_metadata",
+            "-1",
+            "-fflags",
+            "+bitexact",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "wav",
+        ]
+        .map(String::from),
+    );
     args.into_iter().map(Into::into).collect()
 }
 
@@ -1903,6 +1927,8 @@ pub fn analyze<R: Runner>(
 
 /// The integrity of `located`'s audio measured afresh, by one ffprobe and
 /// one ffmpeg run, whatever its facts say; `None` for a file of no audio.
+/// Fails where its audio decodes to no stream the pass reads, which says
+/// nothing of whether it is whole.
 pub fn integrity<R: Runner>(
     runner: &R,
     located: &Located,
@@ -1924,6 +1950,9 @@ pub fn integrity<R: Runner>(
     let (listed, decoded) =
         ffmpeg::run_piped(runner, &inputs, &outputs, &piped, &mut |p| pass.piped(&p));
     decoded?;
+    if let Some(why) = pass.unread() {
+        anyhow::bail!("its audio decoded to no stream that reads: {why}");
+    }
     let timeline = listed
         .first()
         .is_some_and(Result::is_ok)

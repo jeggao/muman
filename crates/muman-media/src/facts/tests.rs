@@ -849,6 +849,37 @@ fn an_analysis_caught_up_takes_one_run_and_reads_the_opus_header() {
 }
 
 #[test]
+fn every_stream_analyzed_is_written_with_no_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    let fake = Fake::default();
+    let wanted = [analysis::Kind::Loudness, analysis::Kind::Integrity];
+    let audio = gather(&fake, &source, &dir.path().join("a"), &wanted)
+        .unwrap()
+        .audio
+        .unwrap();
+    analyze(&fake, &source, &audio, &wanted, &dir.path().join("b")).unwrap();
+    integrity(&fake, &source, &dir.path().join("c")).unwrap();
+    let mix = crate::codec::mix_filter(crate::codec::Layout::STEREO);
+    analyze_mix(&fake, &source, &audio, mix, &wanted).unwrap();
+    let piped: Vec<Vec<String>> = (fake.calls().into_iter())
+        .filter_map(|c| {
+            let at = c.iter().position(|a| a == ffmpeg::PIPE)?;
+            let from = c[..at].iter().rposition(|a| a == "-map")?;
+            Some(c[from..at].to_vec())
+        })
+        .collect();
+    assert_eq!(piped.len(), 4, "{:#?}", fake.calls());
+    for args in piped {
+        let has = |pair: [&str; 2]| args.windows(2).any(|w| w == pair);
+        assert!(
+            has(["-map_metadata", "-1"]) && has(["-fflags", "+bitexact"]),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn a_picture_is_looked_at_when_measured_and_an_old_one_caught_up_alone() {
     let dir = tempfile::tempdir().unwrap();
     let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");

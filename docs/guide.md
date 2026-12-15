@@ -434,12 +434,12 @@ fetch would bring other audio or tags, before any copy is lost
 
 Decoding every source whole once, muman finds two kinds of damage:
 
-- **Cut off:** the audio's packets end before its own stream says, as a
-  copy or download stopped short leaves them, or a long hole in an MP3
-  or Ogg file; a subtitle running past the audio is no cut. Only a
-  format known to state its length is held to it, as FLAC, MP4, Matroska
-  or WavPack, an MP3 only with a Xing or VBRI header it runs no more
-  than a 16th past, and a WAVE only of PCM or with a `fact` chunk:
+- **Cut off:** the audio ends before its own stream says, as a copy or
+  download stopped short leaves it, a long hole in an MP3 or Ogg file,
+  or frames none of which decode; a subtitle running past it is no cut.
+  Only a format known to state its length is held to it, as FLAC, MP4,
+  Matroska or WavPack, an MP3 only with a Xing or VBRI header it runs no
+  more than a 16th past, and a WAVE only of PCM or with a `fact` chunk:
   lossless audio counted in samples, as FLAC or PCM, to the sample, any
   other to a second. A raw AAC or AC-3 stream plays to its last packet.
 - **Missing:** less audio decodes than the packets span, as from holes a
