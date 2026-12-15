@@ -871,8 +871,8 @@ pub fn reconcile_into<R: Runner, W: Write>(
         .filter(|k| matches!(k, SourceKey::Manual(_)))
         .cloned()
         .collect();
-    // Comparisons and mixes are of audio: one goes once no source kept
-    // holds its audio.
+    // Comparisons, mixes and what the gate found are of audio: one goes
+    // once no source kept holds its audio.
     let audio: BTreeSet<String> = state
         .facts
         .values()
@@ -882,6 +882,9 @@ pub fn reconcile_into<R: Runner, W: Write>(
         .alignments
         .retain(|a| audio.contains(&a.revs.0) && audio.contains(&a.revs.1));
     state.mixes.retain(|m| audio.contains(&m.audio));
+    state
+        .gates
+        .retain(|g| g.revs.iter().all(|r| audio.contains(r)));
     crate::levels::keep_built(&mut state);
     if let Some(run) = rec.run() {
         run.outputs_after(home, &state.outputs)?;

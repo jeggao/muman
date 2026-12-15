@@ -434,8 +434,6 @@ mod tests {
     /// `a` aligning with `b`, `a` playing `stretch_ppm` longer.
     fn pair(a: &SourceKey, b: &SourceKey, stretch_ppm: i64) -> [Aligned; 2] {
         let one = |a: &SourceKey, b: &SourceKey, stretch_ppm| Aligned {
-            a: a.clone(),
-            b: b.clone(),
             method: crate::align::METHOD.into(),
             revs: (a.to_string(), b.to_string()),
             offset_ms: 0,
@@ -467,7 +465,8 @@ mod tests {
         alignments: &[Aligned],
     ) -> Recordings {
         Recordings::of(audible, records, |a, b| {
-            alignments.iter().find(|x| &x.a == a && &x.b == b)
+            let revs = (a.to_string(), b.to_string());
+            alignments.iter().find(|x| x.revs == revs)
         })
     }
 
@@ -545,7 +544,7 @@ mod tests {
         let mut alignments = pair(&a, &b, 0).to_vec();
         let short = |mut x: Aligned| {
             (x.score, x.coverage) = (0.0, 0.0);
-            if x.a == c {
+            if x.revs.0 == c.to_string() {
                 x.a_ms = 3_000;
             } else {
                 x.b_ms = 3_000;

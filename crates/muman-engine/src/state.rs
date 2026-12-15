@@ -268,15 +268,16 @@ pub struct State {
     pub replaced: BTreeMap<SourceKey, SourceKey>,
     /// Comparisons of two sources' audio, found by the audio they
     /// compared, whichever sources hold it now: one of each pair of audio,
-    /// and one of each pair of sources, at their newest audio.
+    /// kept while a source holds each, as a copy may hold what another
+    /// source held when it was compared.
     #[serde(default, deserialize_with = "json::lenient_list")]
     pub alignments: Vec<Aligned>,
     #[serde(default, deserialize_with = "json::lenient_map")]
     pub facts: BTreeMap<SourceKey, Facts>,
     /// What a source's audio holds once mixed into another layout, as a
     /// song is written mixed, found by the audio, whichever source holds
-    /// it now: one of each audio in a layout, and one of each source's,
-    /// at its newest audio.
+    /// it now: one of each audio in a layout, kept while a source holds
+    /// that audio.
     #[serde(
         default,
         deserialize_with = "json::lenient_list",
@@ -284,7 +285,8 @@ pub struct State {
     )]
     pub mixes: Vec<Mix>,
     /// What the gate found of each song's audio sources together, found
-    /// by their audio, whichever sources hold it now ([`Gated`]).
+    /// by their audio, whichever sources hold it now ([`Gated`]): one of
+    /// each audio together, kept while sources hold all of it.
     #[serde(
         default,
         deserialize_with = "json::lenient_list",
@@ -757,11 +759,11 @@ pub fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// What `source`'s audio, by its revision `audio`, holds mixed into
-/// `layout`.
+/// What the audio of revision `audio` holds mixed into `layout`. It names
+/// no source: mixed once, it is the mix of every source holding that
+/// audio, whichever was mixed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mix {
-    pub source: SourceKey,
     pub audio: String,
     pub layout: Layout,
     /// The [`crate::codec::MIXING`] it was mixed by.
@@ -785,11 +787,12 @@ fn first_mixing() -> u32 {
     1
 }
 
-/// One comparison of two sources' audio, `a` against `b`.
+/// One comparison of two sources' audio, `a` against `b`. It names no
+/// source: made once of each pair of audio, it is the comparison of every
+/// two sources holding them, found by their audio ([`State::alignment`]),
+/// whichever two were compared.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Aligned {
-    pub a: SourceKey,
-    pub b: SourceKey,
     pub method: String,
     /// The revisions of `a` and `b` it was made on.
     pub revs: (String, String),
@@ -845,12 +848,13 @@ impl Aligned {
 }
 
 /// What the gate found of a song's audio sources together: which hold
-/// one master and which are broken ([`crate::gate`]).
+/// one master and which are broken ([`crate::gate`]). It names no source:
+/// found by the audio compared, it is of every song whose sources, sorted
+/// as the gate takes them, hold that audio, whichever song it was found of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gated {
-    /// The sources compared, in the order the gate's findings follow.
-    pub keys: Vec<SourceKey>,
-    /// Their audio's revisions, in that order.
+    /// The revisions of the audio compared, in the order the gate's
+    /// findings follow.
     pub revs: Vec<String>,
     /// The [`crate::gate::VERSION`] that found it.
     pub version: u32,
@@ -874,17 +878,14 @@ pub struct Caches {
 }
 
 impl Caches {
-    /// These but what they hold of the sources `gone`.
+    /// These but what they hold of the sources `gone`. Comparisons, mixes
+    /// and what the gate found are of audio, whichever source holds it, so
+    /// they stay.
     #[must_use]
     pub fn without(mut self, gone: &BTreeSet<SourceKey>) -> Self {
         self.facts.retain(|k, _| !gone.contains(k));
         self.failures.retain(|k, _| !gone.contains(k));
         self.cleared.retain(|k| !gone.contains(k));
-        self.alignments
-            .retain(|a| !gone.contains(&a.a) && !gone.contains(&a.b));
-        self.mixes.retain(|m| !gone.contains(&m.source));
-        self.gates
-            .retain(|g| !g.keys.iter().any(|k| gone.contains(k)));
         self
     }
 
@@ -1104,9 +1105,10 @@ impl State {
             .map(|m| &m.analysis)
     }
 
+    /// Keep `mix`, in place of one of the same audio in its layout.
     pub fn record_mix(&mut self, mix: Mix) {
         self.mixes
-            .retain(|m| m.layout != mix.layout || (m.audio != mix.audio && m.source != mix.source));
+            .retain(|m| m.layout != mix.layout || m.audio != mix.audio);
         self.mixes.push(mix);
     }
 
@@ -1435,17 +1437,15 @@ impl State {
             .find(|g| g.version == crate::gate::VERSION && g.revs == revs)
     }
 
-    /// Keep `gated`, in place of what was found of the same audio, or of
-    /// the same sources, before.
+    /// Keep `gated`, in place of what was found of the same audio before.
     pub fn record_gate(&mut self, gated: Gated) {
-        self.gates
-            .retain(|g| g.revs != gated.revs && g.keys != gated.keys);
+        self.gates.retain(|g| g.revs != gated.revs);
         self.gates.push(gated);
     }
 
+    /// Keep `aligned`, in place of a comparison of the same audio.
     pub fn record_alignment(&mut self, aligned: Aligned) {
-        self.alignments
-            .retain(|x| x.revs != aligned.revs && !(x.a == aligned.a && x.b == aligned.b));
+        self.alignments.retain(|x| x.revs != aligned.revs);
         self.alignments.push(aligned);
     }
 }
@@ -1907,11 +1907,10 @@ mod tests {
 
     #[test]
     fn a_mix_is_found_only_as_the_filter_it_was_mixed_by_makes_it() {
-        let key = SourceKey::youtube("aaaaaaaaaaa");
         let layout = Layout::STEREO;
         let mut state = State::default();
         let saved = serde_json::json!({
-            "source": key.to_string(), "audio": "1:2", "layout": "stereo", "analysis": {},
+            "source": "youtube.com:aaaaaaaaaaa", "audio": "1:2", "layout": "stereo", "analysis": {},
         });
         state.mixes.push(serde_json::from_value(saved).unwrap());
         assert_eq!(
@@ -1923,7 +1922,6 @@ mod tests {
         state.mixes[0].filter = crate::codec::MIXING + 1;
         assert!(state.mix("1:2", layout).is_none(), "another filter's");
         state.record_mix(Mix {
-            source: key.clone(),
             audio: "1:2".into(),
             layout,
             filter: crate::codec::MIXING,
@@ -1937,8 +1935,6 @@ mod tests {
         let start = offset_ms.max(0);
         let end = a_ms.min(b_ms + offset_ms);
         Aligned {
-            a: SourceKey::youtube("aaaaaaaaaaa"),
-            b: SourceKey::youtube("bbbbbbbbbbb"),
             method: align::METHOD.into(),
             revs: ("1".into(), "2".into()),
             offset_ms,
@@ -2099,51 +2095,38 @@ mod tests {
     }
 
     #[test]
-    fn a_comparison_or_a_mix_is_found_by_its_audio_whichever_source_holds_it() {
+    fn a_comparison_or_a_mix_is_kept_once_of_its_audio_beside_those_of_other_audio() {
         let mut state = State::default();
         state.record_alignment(aligned(5, 1.0, 1, 1));
-        let copy = Aligned {
-            a: SourceKey::Manual("Lantern Weather.flac".into()),
-            ..aligned(5, 1.0, 1, 1)
-        };
-        assert_eq!(
-            state.alignment(&copy.revs).unwrap().offset_ms,
-            5,
-            "another source holding the same audio"
-        );
+        let other = ("1".to_string(), "3".to_string());
         state.record_alignment(Aligned {
-            revs: ("1".into(), "3".into()),
+            revs: other.clone(),
             ..aligned(9, 1.0, 1, 1)
         });
         assert_eq!(
             state.alignments.len(),
-            1,
-            "the pair's comparison at new audio replaces the old"
+            2,
+            "a copy may still hold the audio compared first"
         );
         state.record_alignment(Aligned {
-            revs: ("1".into(), "3".into()),
-            ..copy
+            revs: other.clone(),
+            ..aligned(7, 1.0, 1, 1)
         });
-        assert_eq!(state.alignments.len(), 1, "one comparison of that audio");
+        assert_eq!(state.alignments.len(), 2, "one comparison of that audio");
+        assert_eq!(state.alignment(&other).unwrap().offset_ms, 7);
 
-        let mix = |source: SourceKey, audio: &str| Mix {
-            source,
+        let mix = |audio: &str| Mix {
             audio: audio.into(),
             layout: Layout::STEREO,
             filter: crate::codec::MIXING,
             analysis: Analysis::default(),
         };
-        state.record_mix(mix(SourceKey::youtube("aaaaaaaaaaa"), "1:2"));
-        assert!(state.mix("1:2", Layout::STEREO).is_some());
-        state.record_mix(mix(SourceKey::Manual("Lantern Weather.flac".into()), "1:2"));
+        state.record_mix(mix("1:2"));
+        state.record_mix(mix("1:2"));
         assert_eq!(state.mixes.len(), 1, "one mix of that audio");
-        state.record_mix(mix(SourceKey::Manual("Lantern Weather.flac".into()), "1:3"));
-        assert_eq!(
-            state.mixes.len(),
-            1,
-            "the source's mix of new audio replaces it"
-        );
-        assert!(state.mix("1:2", Layout::STEREO).is_none());
+        state.record_mix(mix("1:3"));
+        assert_eq!(state.mixes.len(), 2, "a copy may still hold the first");
+        assert!(state.mix("1:2", Layout::STEREO).is_some());
     }
 
     #[test]

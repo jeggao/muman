@@ -1352,9 +1352,8 @@ mod tests {
 
     /// What the gate found of two sources: two masters, the second's
     /// copy holding clicks.
-    fn two_masters(a: &SourceKey, b: &SourceKey) -> crate::state::Gated {
+    fn two_masters() -> crate::state::Gated {
         crate::state::Gated {
-            keys: vec![a.clone(), b.clone()],
             revs: vec!["1".into(), "2".into()],
             version: crate::gate::VERSION,
             gate: Some(crate::gate::Gate {
@@ -1409,8 +1408,6 @@ mod tests {
             .facts
             .insert(key.clone(), crate::facts::Facts::unreadable("10:20".into()));
         state.alignments.push(Aligned {
-            a: key.clone(),
-            b: manual.clone(),
             method: crate::align::METHOD.into(),
             revs: ("1".into(), "2".into()),
             offset_ms: 120,
@@ -1423,9 +1420,8 @@ mod tests {
             a_lacks_ms: 0,
             b_lacks_ms: 0,
         });
-        state.gates.push(two_masters(&key, &manual));
+        state.gates.push(two_masters());
         state.mixes.push(Mix {
-            source: key.clone(),
             audio: "1".into(),
             layout: crate::codec::Layout::STEREO,
             filter: crate::codec::MIXING,
@@ -1511,9 +1507,8 @@ mod tests {
         for n in 0..200 {
             let key = SourceKey::youtube(&format!("vid{n:08}"));
             let facts = crate::facts::Facts::unreadable(format!("{n}:20"));
-            state.facts.insert(key.clone(), facts);
+            state.facts.insert(key, facts);
             state.alignments.push(crate::state::Aligned {
-                a: key,
                 revs: (format!("{n}"), format!("{}", 199 - n)),
                 ..first.clone()
             });

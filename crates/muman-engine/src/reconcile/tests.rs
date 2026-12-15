@@ -4995,6 +4995,109 @@ fn a_source_holding_audio_compared_before_is_not_compared_again() {
     );
 }
 
+/// A song list of one song for each list of uploads, after `settings`.
+fn listing_songs(settings: &str, songs: &[&[&str]]) -> String {
+    songs.iter().fold(settings.to_string(), |list, ids| {
+        let keys: Vec<String> = ids
+            .iter()
+            .map(|id| format!("\"youtube.com:{id}\""))
+            .collect();
+        format!("{list}[[song]]\nsources = [{}]\n", keys.join(", "))
+    })
+}
+
+#[test]
+fn a_comparison_of_audio_a_copy_still_holds_stays_once_the_first_holder_changes() {
+    let h = home();
+    let first = h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    // The third upload holds the first's audio, packet for packet.
+    std::fs::write(h.fetched("ccccccccccc"), "aaaaaaaaaaa").unwrap();
+    let fake = Fake {
+        pcm: vec![
+            ("aaaaaaaaaaa".into(), pcm(&levels(600, 1))),
+            ("bbbbbbbbbbb".into(), pcm(&levels(600, 2))),
+            ("ccccccccccc".into(), pcm(&levels(600, 1))),
+        ],
+        ..infos(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"])
+    };
+    h.songs(&listing_songs("", &[&["aaaaaaaaaaa", "bbbbbbbbbbb"]]));
+    assert!(h.run_plain(&fake, Options::default()).0);
+    h.songs(&listing_songs(
+        "",
+        &[&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]],
+    ));
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Comparing 1 pair(s)"), "{text}");
+
+    std::fs::write(&first, "fetched again").unwrap();
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Comparing 2 pair(s)"), "{text}");
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("pair(s)"), "{text}");
+}
+
+#[test]
+fn what_the_gate_found_of_audio_another_song_holds_stays_once_the_first_song_changes() {
+    let h = home();
+    let first = h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    // The second song's uploads hold the first song's audio.
+    std::fs::write(h.fetched("ccccccccccc"), "aaaaaaaaaaa").unwrap();
+    std::fs::write(h.fetched("ddddddddddd"), "bbbbbbbbbbb").unwrap();
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"]);
+    let one: &[&str] = &["aaaaaaaaaaa", "bbbbbbbbbbb"];
+    h.songs(&listing_songs("", &[one]));
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("sample by sample"), "{text}");
+    h.songs(&listing_songs("", &[one, &["ccccccccccc", "ddddddddddd"]]));
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("sample by sample"), "{text}");
+
+    std::fs::write(&first, "fetched again").unwrap();
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(
+        ok && text.contains("Comparing the audio of 1 song(s)"),
+        "{text}"
+    );
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("sample by sample"), "{text}");
+}
+
+#[test]
+fn a_mix_of_audio_a_copy_still_holds_stays_once_the_first_holder_changes() {
+    let h = home();
+    let first = h.fetched("aaaaaaaaaaa");
+    std::fs::write(h.fetched("ccccccccccc"), "aaaaaaaaaaa").unwrap();
+    let surround = crate::testing::ORIGINAL.replace(
+        r#""channels": 2, "sample_rate": "48000""#,
+        r#""channels": 6, "channel_layout": "5.1", "sample_rate": "48000""#,
+    );
+    let mut fake = infos(&["aaaaaaaaaaa", "ccccccccccc"])
+        .probe("aaaaaaaaaaa", &surround)
+        .probe("ccccccccccc", &surround);
+    fake.wavs = vec![
+        ("aaaaaaaaaaa".into(), tone(0.4)),
+        ("ccccccccccc".into(), tone(0.4)),
+    ];
+    let stereo = "[audio]\nlayouts = [\"stereo\"]\n";
+    h.songs(&listing_songs(stereo, &[&["aaaaaaaaaaa"]]));
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Analyzing 1 mix(es)"), "{text}");
+    h.songs(&listing_songs(
+        stereo,
+        &[&["aaaaaaaaaaa"], &["ccccccccccc"]],
+    ));
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("mix(es)"), "{text}");
+
+    std::fs::write(&first, "fetched again").unwrap();
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Analyzing 1 mix(es)"), "{text}");
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("mix(es)"), "{text}");
+}
+
 #[test]
 fn a_song_left_as_built_keeps_its_path_from_a_song_named_as_it_was() {
     let h = home();

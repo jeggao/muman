@@ -145,8 +145,6 @@ fn aligned(
     score: f64,
 ) -> Aligned {
     Aligned {
-        a: a.clone(),
-        b: b.clone(),
         method: crate::align::METHOD.into(),
         revs: (facts[a].rev.clone(), facts[b].rev.clone()),
         offset_ms,
@@ -179,7 +177,10 @@ fn both(
 fn lyrics_from_a_copy_that_runs_slow_are_shortened_by_its_drift() {
     let (song, facts, mut alignments) = release_and_video();
     let video = yt("vvvvvvvvvvv");
-    for a in alignments.iter_mut().filter(|a| a.a == video) {
+    for a in alignments
+        .iter_mut()
+        .filter(|a| a.revs.0 == facts[&video].rev)
+    {
         a.stretch_ppm = 1000;
     }
     let lyrics = run(&song, &facts, &alignments).plan.lyrics.unwrap();
@@ -449,6 +450,29 @@ fn a_lossy_copy_never_counts_wider_than_a_lossless_copy_of_its_recording() {
         r.plan.audio.key, opus,
         "a FLAC made from lossy audio bounds nothing"
     );
+}
+
+#[test]
+fn a_lossless_copy_bounds_a_lossy_one_by_a_comparison_made_of_another_copy_of_its_audio() {
+    let (torrent, copy, upload) = (
+        manual("torrent/Lantern Weather.flac"),
+        manual("Lantern Weather.flac"),
+        yt("vid00000001"),
+    );
+    let facts = BTreeMap::from([
+        (torrent.clone(), audio("flac", 20.3)),
+        (copy.clone(), audio("flac", 20.3)),
+        (upload.clone(), audio("opus", 20.6)),
+    ]);
+    let made_of_the_torrent = both(&facts, &torrent, &upload, 0, 0.99);
+    for order in [[&upload, &copy], [&copy, &upload]] {
+        let r = run(
+            &song(&order.map(Clone::clone)),
+            &facts,
+            &made_of_the_torrent,
+        );
+        assert_eq!(r.plan.audio.key, copy, "{}", r.why.audio);
+    }
 }
 
 #[test]
@@ -2080,7 +2104,6 @@ fn gated(
 ) -> Gated {
     assert!(keys.is_sorted(), "the gate takes a song's sources sorted");
     Gated {
-        keys: keys.iter().map(|k| (*k).clone()).collect(),
         revs: keys.iter().map(|k| facts[*k].audio_rev()).collect(),
         version: crate::gate::VERSION,
         gate: Some(crate::gate::Gate {

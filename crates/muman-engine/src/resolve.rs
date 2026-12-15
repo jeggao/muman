@@ -1510,23 +1510,27 @@ fn pick_audio(
     let scored: Vec<Scored<'_>> = audible
         .iter()
         .map(|&(n, key, facts)| {
-            let compared: Vec<&Aligned> = audible
+            let compared: Vec<(&Facts, &Aligned)> = audible
                 .iter()
                 .filter(|(_, other, _)| *other != key)
-                .filter_map(|(_, other, _)| input.aligned(key, other).filter(|a| a.fits()))
+                .filter_map(|&(_, other, theirs)| {
+                    Some((theirs, input.aligned(key, other).filter(|a| a.fits())?))
+                })
                 .collect();
             let beyond = compared
                 .iter()
-                .filter(|a| a.b_lacks_ms == 0)
-                .map(|a| a.unmatched_ms())
+                .filter(|(_, a)| a.b_lacks_ms == 0)
+                .map(|(_, a)| a.unmatched_ms())
                 .min()
-                .or_else(|| compared.iter().map(|a| a.unmatched_ms()).min());
-            let lacks = compared.iter().map(|a| a.a_lacks_ms).max().unwrap_or(0);
+                .or_else(|| compared.iter().map(|(_, a)| a.unmatched_ms()).min());
+            let lacks = (compared.iter().map(|(_, a)| a.a_lacks_ms))
+                .max()
+                .unwrap_or(0);
             let missing = facts.damage().map_or(0, |d| d.missing_ms());
             let unmatched = beyond
                 .map(|ms| ms + lacks.max(missing))
                 .or_else(|| any_missing.then_some(missing));
-            let (q, made_from) = bounded(facts, &compared, &audible).unzip();
+            let (q, made_from) = bounded(facts, &compared).unzip();
             let w = &input.audio.pick;
             let [unknown, sum] = audio_score(w, unmatched, q, facts);
             let rank: Rank = vec![
@@ -1775,12 +1779,9 @@ fn audio_why(input: &Input<'_>, chosen: &Scored<'_>, recordings: &Recordings) ->
 /// from, whatever bits it uses, which an upsample fills; one it may have
 /// been made from that narrowed it by more than an encoder's noise moves
 /// a lowpass, a fill; or one within that noise of it, wider or narrower,
-/// in a codec that fills less than its own.
-fn bounded(
-    facts: &Facts,
-    compared: &[&Aligned],
-    audible: &[(usize, &SourceKey, &Facts)],
-) -> Option<(AudioQuality, bool)> {
+/// in a codec that fills less than its own. `compared` holds the facts of
+/// each source compared with it beside the comparison, which names none.
+fn bounded(facts: &Facts, compared: &[(&Facts, &Aligned)]) -> Option<(AudioQuality, bool)> {
     let audio = facts.audio.as_ref()?;
     let q = audio.quality?;
     let lossy = !audio.is_lossless();
@@ -1796,10 +1797,7 @@ fn bounded(
     let others = || {
         compared
             .iter()
-            .filter_map(|a| audible.iter().find(|(_, key, _)| **key == a.b))
-            .filter_map(|(_, _, facts)| {
-                Some((facts.audio.as_ref()?, facts.audio.as_ref()?.quality?))
-            })
+            .filter_map(|(facts, _)| Some((facts.audio.as_ref()?, facts.audio.as_ref()?.quality?)))
     };
     let cleaner = others()
         .filter(|(audio, _)| audio.is_lossless() && !audio.flags().band_limited)

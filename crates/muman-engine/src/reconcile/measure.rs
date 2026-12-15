@@ -763,7 +763,6 @@ pub fn analyze_mixes<R: Runner, W: Write>(
             }
         };
         state.record_mix(state::Mix {
-            source: located.key,
             audio: rev,
             layout,
             filter: crate::codec::MIXING,
@@ -833,8 +832,6 @@ pub fn compare<R: Runner, W: Write>(
         });
         let outside = align::outside(ea, eb, &found);
         Some(Aligned {
-            a: a.clone(),
-            b: b.clone(),
             method: align::METHOD.to_string(),
             revs: revs.clone(),
             offset_ms: found.offset_ms,
@@ -937,7 +934,6 @@ pub fn gate_copies<R: Runner, W: Write>(
         .into_iter()
         .collect::<Option<Vec<_>>>();
         Gated {
-            keys: keys.clone(),
             revs: revs.clone(),
             version: crate::gate::VERSION,
             gate: xs.map(crate::gate::analyze),
