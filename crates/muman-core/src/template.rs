@@ -33,6 +33,22 @@
 //! a song is named, as `title[100]` of a short title, writes nothing, as
 //! a missing track does.
 //!
+//! A template does no more work than naming a song could need. MiniJinja
+//! charges each step of a render, and the text and lists it builds,
+//! against [`MOST_WORK`] and stops the render past it, so a loop within a
+//! loop, or a text built a million times over, fails in moments rather
+//! than running for hours or taking every byte of memory. The probe
+//! song's render has that budget, so a template doing too much for every
+//! song is refused as it is read; each song's has it too, so one doing too
+//! much only for some fails those songs alone. MiniJinja charges a value
+//! it writes out only once it is written, and goes on through a list after
+//! the writer has refused more, so muman writes each value, in the path
+//! and in its own filters, through `text`, which counts the items first
+//! and refuses past `MOST_TEXT` bytes or `MOST_DEPTH` lists deep.
+//! MiniJinja's own `~`, filters and comparisons still write or walk a
+//! value whole before charging it. Its costs may change in any release,
+//! which the pin covers too.
+//!
 //! Besides MiniJinja's own filters (`default`, `lower`, `upper`,
 //! `replace`, `first`, `join`, …) there are `pad(n)`, a number with
 //! leading zeros; `truncate(n)`, the first `n` characters; `asciify`,
@@ -47,9 +63,12 @@
 //! as `_`, as `[library] restrict = "ascii"` does a tag's; a `/` or `\`
 //! the text held before it stays.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use anyhow::{Context, Result, anyhow};
 use minijinja::machinery::Instruction;
-use minijinja::value::Serde;
+use minijinja::value::{ObjectRepr, Serde};
 use minijinja::{Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::Serialize;
 
@@ -102,6 +121,22 @@ pub const DEFAULT_TEMPLATE: &str = "{{ album_artist }}/{{ album }}/{{ disc_track
 /// no filesystem's name holds more bytes, so more could only be cut.
 pub const MOST_WIDTH: u64 = 255;
 
+/// The most work a template may do to name one song, in MiniJinja's fuel:
+/// a step of the template costs one, and so do about 64 bytes it builds.
+/// A real template takes tens; one running each of ten artists through
+/// filters, every field as long as a source may offer, under four
+/// thousand. Kept this low, it also keeps lists held in lists to a few
+/// thousand deep, few enough for a thread's stack to drop.
+pub const MOST_WORK: u64 = 5_000;
+
+/// The most bytes muman writes one value of a template as: a megabyte,
+/// far past any path.
+const MOST_TEXT: usize = 1 << 20;
+
+/// The most lists held one in another that muman writes out, MiniJinja
+/// taking a step of the stack for each: a path needs two at most.
+const MOST_DEPTH: usize = 64;
+
 /// A compiled template.
 #[derive(Debug)]
 pub struct Template {
@@ -120,31 +155,39 @@ impl Template {
         }
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::Chainable);
+        env.set_fuel(Some(MOST_WORK));
         // A missing track or disc writes nothing, not `none`.
-        env.set_formatter(|out, state, value| {
-            if value.is_none() {
-                Ok(())
-            } else {
-                minijinja::escape_formatter(out, state, value)
+        env.set_formatter(|out, _, value| {
+            if !value.is_none() {
+                out.write_str(&text(value)?)?;
             }
+            Ok(())
         });
         env.add_filter("pad", |n: Value, width: u64| {
             let width = usize::try_from(width.min(MOST_WIDTH)).unwrap_or_default();
-            match n.as_i64() {
+            Ok::<_, minijinja::Error>(match n.as_i64() {
                 Some(n) => format!("{n:0width$}"),
                 None if n.is_none() || n.is_undefined() => String::new(),
-                None => n.to_string(),
-            }
+                None => text(&n)?.into_owned(),
+            })
         });
-        env.add_filter("truncate", |s: String, n: u64| {
-            s.chars()
-                .take(usize::try_from(n).unwrap_or(usize::MAX))
-                .collect::<String>()
+        env.add_filter("truncate", |s: Value, n: u64| {
+            Ok::<_, minijinja::Error>(
+                text(&s)?
+                    .chars()
+                    .take(usize::try_from(n).unwrap_or(usize::MAX))
+                    .collect::<String>(),
+            )
         });
-        env.add_filter("asciify", |s: String| asciify(&s));
-        env.add_filter("the_suffix", |s: String| match s.strip_prefix("The ") {
-            Some(rest) if !rest.is_empty() => format!("{rest}, The"),
-            _ => s,
+        env.add_filter("asciify", |s: Value| {
+            Ok::<_, minijinja::Error>(asciify(&text(&s)?))
+        });
+        env.add_filter("the_suffix", |s: Value| {
+            let s = text(&s)?;
+            Ok::<_, minijinja::Error>(match s.strip_prefix("The ") {
+                Some(rest) if !rest.is_empty() => format!("{rest}, The"),
+                _ => s.into_owned(),
+            })
         });
         env.add_template_owned(NAME, source.to_string())
             .map_err(|e| refused(format!("the library template does not read: {}", said(&e))))?;
@@ -163,23 +206,97 @@ impl Template {
             )));
         }
         check(&env).map_err(|why| refused(format!("the library template {why}")))?;
-        crate::errors::caught(|| Ok(env.get_template(NAME)?.render(Serde(Fields::probe()))))
-            .and_then(|tried| tried.map_err(|e| anyhow!(said(&e))))
+        named(&env, &Fields::probe())
             .map_err(|e| refused(format!("the library template does not render: {e:#}")))?;
         Ok(Self { env })
     }
 
     pub fn render(&self, fields: &Fields) -> Result<String> {
-        crate::errors::caught(|| Ok(self.env.get_template(NAME)?.render(Serde(fields))?))
-            .context("rendering the library template")
+        named(&self.env, fields).context("rendering the library template")
     }
+}
+
+/// The path the template `env` holds writes for `fields`: a panic in it,
+/// or more work than [`MOST_WORK`], made an error.
+fn named(env: &Environment<'_>, fields: &Fields) -> Result<String> {
+    crate::errors::caught(|| {
+        env.get_template(NAME)?
+            .render(Serde(fields))
+            .map_err(|e| anyhow!(said(&e)))
+    })
+}
+
+/// `value` as a template writes it, refused as too much work past
+/// [`MOST_TEXT`] bytes.
+fn text(value: &Value) -> Result<Cow<'_, str>, minijinja::Error> {
+    struct Bounded(String);
+    impl std::fmt::Write for Bounded {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            if self.0.len() + s.len() > MOST_TEXT {
+                return Err(std::fmt::Error);
+            }
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    if let Some(s) = value.as_str() {
+        return Ok(Cow::Borrowed(s));
+    }
+    let too_much = || minijinja::Error::from(ErrorKind::OutOfFuel);
+    if too_many_items(value) {
+        return Err(too_much());
+    }
+    let mut out = Bounded(String::new());
+    write!(out, "{value}").map_err(|_| too_much())?;
+    Ok(Cow::Owned(out.0))
+}
+
+/// Whether `value` holds more than [`MOST_TEXT`] items, each written as a
+/// byte at least, or lists held [`MOST_DEPTH`] deep. MiniJinja goes on
+/// through a list it writes once the writer refuses more, and a list
+/// repeated many times over holds billions.
+fn too_many_items(value: &Value) -> bool {
+    fn items(value: &Value) -> Option<Box<dyn Iterator<Item = Value> + Send + Sync>> {
+        let object = value.as_object()?;
+        match object.repr() {
+            ObjectRepr::Map => Some(Box::new(
+                object
+                    .try_iter_pairs()?
+                    .flat_map(|(key, value)| [key, value]),
+            )),
+            ObjectRepr::Seq | ObjectRepr::Iterable if object.enumerator_len().is_some() => {
+                object.try_iter()
+            }
+            _ => None,
+        }
+    }
+    let mut left = MOST_TEXT;
+    let mut open: Vec<_> = items(value).into_iter().collect();
+    while let Some(top) = open.last_mut() {
+        let Some(item) = top.next() else {
+            open.pop();
+            continue;
+        };
+        let Some(less) = left.checked_sub(1) else {
+            return true;
+        };
+        left = less;
+        if let Some(inner) = items(&item) {
+            if open.len() == MOST_DEPTH {
+                return true;
+            }
+            open.push(inner);
+        }
+    }
+    false
 }
 
 /// `e` on one line: what went wrong, and where.
 fn said(e: &minijinja::Error) -> String {
-    let what = match e.detail() {
-        Some(detail) => format!("{}: {detail}", e.kind()),
-        None => e.kind().to_string(),
+    let what = match (e.kind(), e.detail()) {
+        (ErrorKind::OutOfFuel, _) => "it does more work than naming a song could need".into(),
+        (kind, Some(detail)) => format!("{kind}: {detail}"),
+        (kind, None) => kind.to_string(),
     };
     match e.line() {
         Some(n) => format!("{what}, on line {n}"),
@@ -431,6 +548,52 @@ mod tests {
         )
         .unwrap();
         assert!(t.render(&fields()).is_ok());
+    }
+
+    #[test]
+    fn a_template_doing_more_than_a_path_needs_is_refused_as_it_is_read() {
+        let doubling = format!(
+            "{}{{{{ title }}}}{}",
+            "{% for a in artists %}".repeat(40),
+            "{% endfor %}".repeat(40)
+        );
+        for source in [
+            "{% for a in range(100000) %}{% for b in range(100000) %}{% endfor %}{% endfor %}\
+             {{ title }}",
+            &doubling,
+            "{{ range(100000) | join(range(100000) | join) }}{{ title }}",
+            "{{ ([[[1] * 1000] * 1000] * 1000) }}{{ title }}",
+            "{{ ([[[1] * 1000] * 1000] * 1000) | asciify }}{{ title }}",
+            "{{ [1] * 100000000 }}{{ title }}",
+            "{% set ns = namespace(a=[1]) %}{% for i in range(300) %}{% set ns.a = [ns.a] %}\
+             {% endfor %}{{ ns.a }}{{ title }}",
+        ] {
+            let e = Template::new(source).unwrap_err();
+            assert!(
+                e.downcast_ref::<crate::errors::Refused>().is_some(),
+                "{source}: {e:#}"
+            );
+            assert!(
+                format!("{e:#}").contains("more work than naming a song"),
+                "{source}: {e:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_song_a_template_does_too_much_for_fails_alone() {
+        let t = Template::new(
+            "{% if title == 'Tide' %}{% for a in range(100000) %}{% for b in range(100000) %}\
+             {% endfor %}{% endfor %}{% endif %}{{ title }}",
+        )
+        .unwrap();
+        let tide = Fields {
+            title: "Tide".into(),
+            ..fields()
+        };
+        let e = t.render(&tide).unwrap_err();
+        assert!(format!("{e:#}").contains("more work than"), "{e:#}");
+        assert_eq!(t.render(&fields()).unwrap(), "Lantern Weather");
     }
 
     #[test]

@@ -1100,6 +1100,11 @@ const WRITES: &[(&str, usize, &str)] = &[
         "an id escaped for a file name, in a String",
     ),
     (
+        "crates/muman-core/src/template.rs",
+        1,
+        "a value a path template writes, in a String it stops filling",
+    ),
+    (
         "src/trust.rs",
         1,
         "a setting's hidden character escaped, in a String",

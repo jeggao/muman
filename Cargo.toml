@@ -101,9 +101,9 @@ indicatif = "0.18"
 inquire = { version = "0.9", default-features = false, features = ["crossterm"] }
 isolang = { version = "2.4", default-features = false }
 lofty = "0.25"
-# Pinned to one release: template.rs reads its unstable_machinery, which
-# may change in any release.
-minijinja = { version = "=3.1.0", features = ["serde", "unstable_machinery"] }
+# Pinned to one release: template.rs reads its unstable_machinery, and
+# budgets its fuel by its costs, either of which may change in any release.
+minijinja = { version = "=3.1.0", features = ["fuel", "serde", "unstable_machinery"] }
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 percent-encoding = "2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

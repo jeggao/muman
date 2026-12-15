@@ -409,9 +409,9 @@ without the extension. `/` in the template separates folders.
 | `id` | The ID or file name of the song's audio source |
 
 A template that does not parse, names another variable or a filter or
-test there is not, or gives `pad` or `truncate` other than a whole
-number up to 255 is refused before a sync fetches or writes anything
-(exit 5); `list` and `edit` still work.
+test there is not, gives `pad` or `truncate` other than a whole number
+up to 255, or does far more work than any path needs is refused before
+a sync fetches or writes anything (exit 5); `list` and `edit` still work.
 
 Beside MiniJinja's own filters (`default`, `lower`, `upper`, `replace`,
 `first`, `join` and more), muman adds:
