@@ -122,6 +122,7 @@ fn retag_over(fake: &Fake, f: &Fixture, plan: &Plan, r: &Rendered, anew: bool) -
             scratch: &f.dir.path().join("scratch-retag"),
             claim: &claim,
             stale: &[],
+            keep: &[],
         },
         (&r.audio, &beside),
         anew,
@@ -140,6 +141,7 @@ fn go_claiming(fake: &Fake, f: &Fixture, plan: &Plan, claim: &[Owned]) -> Result
             scratch: &f.dir.path().join("scratch"),
             claim,
             stale: &[],
+            keep: &[],
         },
     )
 }
@@ -241,10 +243,11 @@ fn lyrics_written_alone_are_those_a_build_writes_and_go_when_the_plan_has_none()
         scratch: &scratch,
         claim: &claim,
         stale: &[],
+        keep: &[],
     };
     let fake = Fake::default();
     let made = crate::artifact::parts(&p);
-    let alone = beside(&fake, &job(&made), &[]).unwrap();
+    let alone = beside(&fake, &job(&made)).unwrap();
     assert_eq!(alone.files, built.beside);
     assert_eq!(fs::read(&lrc).unwrap(), whole, "as a build writes them");
     assert!(!fake.ran("copy"), "the audio left alone");
@@ -261,7 +264,6 @@ fn lyrics_written_alone_are_those_a_build_writes_and_go_when_the_plan_has_none()
             stale: &stale,
             ..job(&inside)
         },
-        &[],
     )
     .unwrap();
     assert_eq!(none.files, []);
@@ -437,8 +439,8 @@ fn a_cover_file_written_alone_is_the_one_a_build_writes() {
             scratch: &f.dir.path().join("scratch-beside"),
             claim: &claim,
             stale: &[],
+            keep: &[],
         },
-        &[],
     )
     .unwrap();
     assert!(alone.problems.is_empty(), "{:?}", alone.problems);
@@ -1027,8 +1029,8 @@ fn lyrics_left_with_id_tags_alone_once_moved_are_none() {
             scratch: &f.dir.path().join("scratch-beside"),
             claim: &claim,
             stale: &[],
+            keep: &[],
         },
-        &[],
     )
     .unwrap();
     assert!(alone.files.is_empty(), "{:?}", alone.problems);

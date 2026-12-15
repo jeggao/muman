@@ -50,7 +50,7 @@ the home and brings the library in line with the song list:
 1. Write new tags into each file whose plan changed only in its tags,
    and each file beside a song that is gone, as a deleted `.lrc`.
    Write a song anew when its plan changed otherwise, or its file is
-   gone. `sync --force` writes every song.
+   gone, keeping a `.lrc` you changed. `sync --force` writes every song.
 1. Delete and name each file muman wrote that no song makes any more.
 
 muman knows each part a song takes from a source, its audio, cover or

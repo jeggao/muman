@@ -62,12 +62,16 @@
 //! failed songs keep included, as first found, not what the songs kept
 //! take.
 //!
-//! Songs changed since muman wrote them, and the files a failed song
-//! keeps, are counted as they are and never moved: they are yours. So is
-//! the file of a song a sync leaves as built, a source holding otherwise
-//! than it was built from ([`crate::reconcile::Foreseen::held`]): it stays
-//! as it is, so the fit counts it so rather than lowering a song that is
-//! not written. A run
+//! Songs changed since muman wrote them, by a file of each, its own or one
+//! beside it as its `.lrc`, each judged on its own
+//! ([`crate::reconcile::stays_changed`]), and the files a failed song
+//! keeps, are counted as they are and never moved: they are yours, and
+//! the sync builds none of them again. So is the file of a song a sync
+//! leaves as built, a source holding otherwise than it was built from
+//! ([`crate::reconcile::Foreseen::held`]): it stays as it is, so the fit
+//! counts it so rather than lowering a song that is not written. A song
+//! whose own file is gone is fitted as any other, as the sync writes it
+//! again around the files beside it the user changed. A run
 //! that writes changed files again, as `sync --force` does, fits their
 //! songs as any other: counted as they are, a file about to be replaced
 //! would leave room the song's new file then takes, and the next run,
@@ -85,7 +89,7 @@ use crate::facts::Facts;
 use crate::fit::{self, Item, Policy, Rung, Settled, Source};
 use crate::manifest::Manifest;
 use crate::parallel;
-use crate::reconcile::{Planned, changed_since_written};
+use crate::reconcile::{Planned, stays_changed};
 use crate::render::{self, Rendered};
 use crate::resolve::{AudioRef, Format, Plan};
 use crate::runner::Runner;
@@ -408,7 +412,7 @@ fn ladder(
         .into_iter()
         .flatten()
         .filter(|_| !at.force)
-        .find(|(path, _)| changed_since_written(at.library, &state.outputs, path))
+        .find(|(path, w)| stays_changed(at.library, (path, w)))
         .map(|(path, w)| on_disk(at.library, path, w, block))
         .or(held);
     let takes = |_: &Plan, file: u64, beside: &[u64]| {
@@ -530,6 +534,7 @@ impl Learnt {
                     scratch: &folder.join("work"),
                     claim: &[],
                     stale: &[],
+                    keep: &[],
                 },
             )?;
             Ok((folder.join("library"), done))

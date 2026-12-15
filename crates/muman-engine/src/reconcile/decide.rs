@@ -30,11 +30,15 @@
 //! Each library path is one song's. A song's decision names no file but
 //! the one [`files_of`] gives it: a file in its way, the user's or one
 //! another song left, changed since muman wrote it, stops it where it is
-//! ([`Doing::stopped_by`]), never becomes its; and as the songs are named,
-//! each keeps the name of the file a sync leaves where it is
-//! ([`left_in_place`]). So no two songs end at one path, folded, which
-//! [`kept`] holds every sync to ([`shared_end`]): one song's record taking
-//! another's file would leave its own file to be pruned.
+//! ([`Doing::stopped_by`]), never becomes its. A file beside its own file
+//! that the user changed stops no song whose own file is gone: nothing of
+//! it is left to stop, and it is written again around that file, which
+//! stays theirs ([`theirs_beside`]), never left unwritten while its record
+//! goes. As the songs are named, each keeps the name of the file a sync
+//! leaves where it is ([`left_in_place`]). So no two songs end at one
+//! path, folded, which [`kept`] holds every sync to ([`shared_end`]): one
+//! song's record taking another's file would leave its own file to be
+//! pruned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -143,6 +147,29 @@ pub(super) fn current<'a>(
 /// again beside the song's file, which is left as it is ([`beside_there`]).
 pub(super) fn own_there(found: &Found<'_>, file: &Path) -> bool {
     (found.locate(file)).is_some_and(|at| at.metadata().is_ok_and(|m| m.len() > 0))
+}
+
+/// The files beside the song's own file at `file`, as `old` records them,
+/// that the user changed since muman wrote them, once that own file is
+/// gone or empty ([`own_there`]): nothing of the song is left where it is
+/// to stay there for them, so none keeps it from being written again.
+/// Each stays as it is, theirs: one its plan has where the song is written
+/// is kept beside it, recorded as it was ([`Rewrite::theirs`]), and any
+/// other is left in place, as a write leaves any file of its last build
+/// the user changed. A folder's file is left alone as any of the user's
+/// is ([`crate::folder`]).
+pub(super) fn theirs_beside<'a>(
+    found: &Found<'_>,
+    old: &'a BTreeMap<PathBuf, Written>,
+    file: &Path,
+) -> Vec<&'a Sidecar> {
+    if own_there(found, file) {
+        return Vec::new();
+    }
+    (old.get(file).into_iter())
+        .flat_map(|w| &w.sidecars)
+        .filter(|s| found.there(&s.path) && !found.as_written(s))
+        .collect()
 }
 
 /// Whether each file beside the song at `path` is there: each `written`
@@ -548,6 +575,7 @@ pub(super) type Holding<'a> = (&'a BTreeSet<usize>, &'a BTreeSet<usize>);
 /// | Elsewhere or none, and a changed file at its path, whosever | Left where it is, or alone with none, until `--force` |
 /// | Elsewhere, beside a changed file a move would write again | Left where it is until `--force` |
 /// | At its path, of the same media | Its tags written, and each file beside it that differs or is gone |
+/// | Gone or empty, beside a file of it the user changed | Written, that file left as it is, theirs |
 /// | Any, and a file not muman's at its path or its lyrics' | Left where it is until `--force` |
 /// | None, and a file not muman's at its path or its lyrics' | Left alone until `--force` |
 /// | Otherwise, or `force` | Written |
@@ -715,7 +743,11 @@ fn decide_in(
             {
                 return Doing::Retag;
             }
-            if let Some(by) = blocking(library, old, &path, &r.plan).into_iter().next() {
+            let theirs = file
+                .map(|f| theirs_beside(found, old, f))
+                .unwrap_or_default();
+            let mut blocked = blocking(library, old, &path, &r.plan).into_iter();
+            if let Some(by) = blocked.find(|b| !theirs.iter().any(|s| s.path == *b)) {
                 let edited = super::owned::changed_since_muman(old, &by);
                 // Its own file stays where it is rather than go for nothing.
                 return Doing::stopped_by(file.filter(|_| present), by, edited);
@@ -959,15 +991,16 @@ pub enum Fated {
 }
 
 /// The whole of what a sync does with `planned`, by what it decided of
-/// each song: the moves in their order, the outputs they and the writes
-/// leave, what each write does with each of its song's files, the files
-/// pruned and cleared, and the song list's records. The songs of `placed`
-/// fitting rendered already, and are put in place whole.
+/// each song and each song's file ([`files_of`]): the moves in their
+/// order, the outputs they and the writes leave, what each write does
+/// with each of its song's files, the files pruned and cleared, and the
+/// song list's records. The songs of `placed` fitting rendered already,
+/// and are put in place whole.
 // Each input is one a sync decides by; grouped, they would only be split again.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn intend(
     planned: &[PlannedSong],
-    (decided, freeable): (Vec<Doing>, &BTreeSet<PathBuf>),
+    (decided, freeable, files): (Vec<Doing>, &BTreeSet<PathBuf>, &BTreeMap<usize, PathBuf>),
     manifest: &Manifest,
     old: &BTreeMap<PathBuf, Written>,
     found: &Found<'_>,
@@ -1040,7 +1073,13 @@ pub(super) fn intend(
     let due = due(planned, &arrived);
     let gone: Vec<&PathBuf> = pruned.iter().flat_map(|(_, fate)| fate.gone()).collect();
     let found = &found.clone().moving(gone, &moves);
-    let writes = rewrites(found, &relocated, &due, (&shared(planned), placed), forced);
+    let writes = rewrites(
+        found,
+        (&relocated, files),
+        &due,
+        (&shared(planned), placed),
+        forced,
+    );
     let mut after = kept(planned, &arrived, manifest, &relocated);
     let (written, cleared) = written(&due, &writes, (manifest, &relocated), found, forced);
     after.extend(written);
@@ -1075,9 +1114,11 @@ fn written(
         let path = path_of(r);
         let rewrite = &writes[n];
         let was = |f: &PathBuf| {
-            (relocated.get(&path).into_iter())
-                .flat_map(|w| &w.sidecars)
-                .find(|s| s.path == *f)
+            (rewrite.theirs.iter().find(|s| s.path == *f)).or_else(|| {
+                (relocated.get(&path).into_iter())
+                    .flat_map(|w| &w.sidecars)
+                    .find(|s| s.path == *f)
+            })
         };
         let sidecars = (rewrite.files.iter())
             .map(|f| was(f).cloned().unwrap_or_else(|| Sidecar::at(f.clone())))
@@ -1231,7 +1272,11 @@ impl Grounds<'_> {
         );
         let intent = intend(
             planned,
-            (foreseen.decided.clone(), &foreseen.freeable),
+            (
+                foreseen.decided.clone(),
+                &foreseen.freeable,
+                &foreseen.files,
+            ),
             self.manifest,
             &self.state.outputs,
             &Found::of(self.library, self.state),
@@ -1564,8 +1609,13 @@ pub struct Rewrite {
     /// a folder's file the user changed that stayed in the folder the
     /// song left, is written anew where the song is.
     pub beside: bool,
-    /// Those beside it a retag leaves as they are ([`kept_beside`]).
+    /// Those beside it a retag leaves as they are ([`kept_beside`]), and
+    /// those of `theirs`.
     pub kept: Vec<PathBuf>,
+    /// Those beside it the user changed since muman wrote them that a song
+    /// whose own file is gone is written around, each as recorded, so it
+    /// stays theirs.
+    pub theirs: Vec<Sidecar>,
     /// Those beside it its plan has that are gone.
     pub gone: Vec<PathBuf>,
     /// Those its last build left that it has none of now, and are there:
@@ -1587,19 +1637,35 @@ impl Rewrite {
             self.beside && !self.kept.iter().any(|k| k == rel)
         }
     }
+
+    /// The record of `file`, beside the song, that writing it leaves as it
+    /// is ([`Rewrite::kept`]): the user's as `theirs` holds it, else as
+    /// `at`, the record at the song's path, holds it.
+    pub(super) fn kept_record<'a>(
+        &'a self,
+        at: Option<&'a Written>,
+        file: &Path,
+    ) -> Option<&'a Sidecar> {
+        if !self.kept.iter().any(|k| k == file) {
+            return None;
+        }
+        (self.theirs.iter().find(|s| s.path == file))
+            .or_else(|| at?.sidecars.iter().find(|s| s.path == file))
+    }
 }
 
 /// [`Rewrite`] of each song written, by its place in the song list.
 pub type Rewrites = BTreeMap<usize, Rewrite>;
 
 /// What writing each of `due` changes, judged by what `old` records and
-/// the library holds before any is written; `shared` the folders' files
-/// one song hands another, stale to neither, and `placed` the songs
-/// fitting rendered already, which are put in place whole, as a forced
-/// sync writes every file.
+/// the library holds before any is written, each song's file as `files`
+/// gives it ([`files_of`]); `shared` the folders' files one song hands
+/// another, stale to neither, and `placed` the songs fitting rendered
+/// already, which are put in place whole, as a forced sync writes every
+/// file.
 pub(super) fn rewrites(
     found: &Found<'_>,
-    old: &BTreeMap<PathBuf, Written>,
+    (old, files): (&BTreeMap<PathBuf, Written>, &BTreeMap<usize, PathBuf>),
     due: &[(&PlannedSong, bool)],
     (shared, placed): (&BTreeSet<PathBuf>, &BTreeSet<usize>),
     forced: bool,
@@ -1631,6 +1697,12 @@ pub(super) fn rewrites(
                     && !(forced && super::owned::changed_since_muman(old, f))
             };
             let written: Vec<PathBuf> = planned.iter().filter(|f| !left(f)).cloned().collect();
+            let folder = parts.folder_files(&path);
+            let theirs: Vec<Sidecar> = (files.get(n).filter(|_| !forced).into_iter())
+                .flat_map(|f| theirs_beside(found, old, f))
+                .filter(|s| planned.contains(&s.path) && !folder.contains(&s.path))
+                .cloned()
+                .collect();
             let recorded = old.get(&path);
             let unrecorded = written
                 .iter()
@@ -1647,8 +1719,9 @@ pub(super) fn rewrites(
                 kept: if retag {
                     kept_beside(found, old, r)
                 } else {
-                    Vec::new()
+                    theirs.iter().map(|s| s.path.clone()).collect()
                 },
+                theirs,
                 gone: planned.into_iter().filter(|p| !there(p)).collect(),
                 stale,
                 files,

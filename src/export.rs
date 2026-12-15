@@ -1351,6 +1351,7 @@ fn encode<R: Runner>(
             scratch: &scratch.join("work"),
             claim: &[],
             stale: &[],
+            keep: &[],
         },
     )?;
     let entries = std::iter::once(&rendered.audio)

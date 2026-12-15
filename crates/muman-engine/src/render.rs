@@ -20,10 +20,13 @@
 //! took over, every one checked before any is changed
 //! ([`crate::library::claimed`]):
 //! a song one file refuses changes none, and keeps its file as its record
-//! says, never one written but recorded as it was. A rename that fails
-//! all the same once another file of the song is in place, as over a file
-//! Windows holds open, says the song [`crate::library::HalfWritten`], for
-//! the sync to record it as about to be written, as a run stopped there.
+//! says, never one written but recorded as it was. A file of its plan the
+//! sync keeps as it is, as a `.lrc` the user changed beside a song written
+//! again, is neither made nor written over nor cleared ([`Job::keep`]).
+//! A rename that fails all the same once another file of the song is in
+//! place, as over a file Windows holds open, says the song
+//! [`crate::library::HalfWritten`], for the sync to record it as about to
+//! be written, as a run stopped there.
 //! A cover or lyrics that fail are reported and the song is written
 //! without them. A song that fails leaves the folders made for it, since
 //! another song rendered at the same time may be writing into one; the
@@ -173,6 +176,9 @@ pub struct Job<'a> {
     /// The files the song's last build left beside it, which go unless
     /// written again.
     pub stale: &'a [PathBuf],
+    /// The files its plan has beside it that are left as they are: nothing
+    /// is made for them, and none is written over or cleared.
+    pub keep: &'a [PathBuf],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,10 +507,26 @@ pub fn render<R: Runner>(runner: &R, job: &Job<'_>) -> Result<Rendered> {
     staging.placed();
     Ok(Rendered {
         audio_bytes: size_of(&audio_path),
+        beside: with_kept(job, &audio_rel, &beside),
         audio: audio_rel,
-        beside,
         problems,
     })
+}
+
+/// The files `job`'s plan has beside the song whose audio file is at
+/// `audio`, in their order, each with what it takes in bytes: those of
+/// `written`, and those it keeps as they are ([`Job::keep`]).
+#[must_use]
+pub fn with_kept(job: &Job<'_>, audio: &Path, written: &[(PathBuf, u64)]) -> Vec<(PathBuf, u64)> {
+    (job.parts.files(audio).into_iter())
+        .filter_map(|file| match written.iter().find(|(p, _)| *p == file) {
+            Some(done) => Some(done.clone()),
+            None => job.keep.contains(&file).then(|| {
+                let bytes = size_of(&job.library.join(&file));
+                (file, bytes)
+            }),
+        })
+        .collect()
 }
 
 /// Why the output of `outputs` writing `path` failed, by `results`.
@@ -517,8 +539,9 @@ fn failure(outputs: &[Output], results: &[Result<()>], path: &Path) -> Option<St
 }
 
 /// Each of `contents` staged at its file's `.part`, made anew into
-/// `staging`: the files of `rels` staged. A folder's file at a name a
-/// file not muman's holds is left alone, said in `problems`.
+/// `staging`: the files of `rels` staged, but those `job` keeps as they
+/// are. A folder's file at a name a file not muman's holds is left alone,
+/// said in `problems`.
 fn stage_beside(
     job: &Job<'_>,
     (rels, parts): (&[PathBuf], &[PathBuf]),
@@ -527,7 +550,7 @@ fn stage_beside(
 ) -> Result<Vec<PathBuf>> {
     let mut staged = Vec::new();
     for ((rel, part), content) in rels.iter().zip(parts).zip(contents) {
-        let Some(content) = content else {
+        let Some(content) = content.as_ref().filter(|_| !job.keep.contains(rel)) else {
             continue;
         };
         if left_alone(job, rel) {
@@ -546,11 +569,11 @@ fn stage_beside(
 
 /// Put each of `rels` staged at `parts` that `written` names in its
 /// place, and clear the files the song's last build left beside it that
-/// are not written again, its lyrics that are none now among them; each
-/// put with what it takes, and whether any file was changed. Each of
-/// them, and the song's audio file, is first checked to be the song's to
-/// change, so a file not muman's among them leaves every one as it was;
-/// one that fails once another is changed leaves the song
+/// are neither written again nor kept, its lyrics that are none now among
+/// them; each put with what it takes, and whether any file was changed.
+/// Each of them, and the song's audio file, is first checked to be the
+/// song's to change, so a file not muman's among them leaves every one as
+/// it was; one that fails once another is changed leaves the song
 /// [`HalfWritten`](crate::library::HalfWritten).
 fn put_beside(
     job: &Job<'_>,
@@ -562,7 +585,8 @@ fn put_beside(
     // A file the last build left that is not written again, changed by
     // the user since, is theirs now: left where it is, not cleared.
     let cleared: Vec<&PathBuf> = (job.stale.iter().chain(rels))
-        .filter(|gone| !written.contains(gone) && !left_alone(job, gone))
+        .filter(|gone| !written.contains(gone) && !job.keep.contains(gone))
+        .filter(|gone| !left_alone(job, gone))
         .filter(|gone| {
             !job.stale.contains(gone) || crate::library::may_change(job.library, gone, job.claim)
         })
@@ -886,12 +910,13 @@ fn size_of(path: &Path) -> u64 {
 /// it first, audio last, each through `.part`, and those of `stale` the
 /// last build left that it has none of now gone: over or in place of only
 /// the files `claim` holds, all checked before any is changed, a file of
-/// its `folder` at a name a file not muman's holds left alone, said.
+/// its `folder` at a name a file not muman's holds left alone, said, and
+/// each of `keep` left as it is ([`Job::keep`]).
 pub fn place(
     from: &Path,
     rendered: &Rendered,
     library: &Path,
-    (claim, folder): (&[Owned], &[PathBuf]),
+    (claim, folder, keep): (&[Owned], &[PathBuf], &[PathBuf]),
     stale: &[PathBuf],
 ) -> Result<Rendered> {
     let left_alone =
@@ -916,9 +941,8 @@ pub fn place(
         staging.placed();
         Ok(())
     };
-    let (left, beside): (Vec<_>, Vec<_>) = rendered
-        .beside
-        .iter()
+    let (left, beside): (Vec<_>, Vec<_>) = (rendered.beside.iter())
+        .filter(|(file, _)| !keep.contains(file))
         .cloned()
         .partition(|(file, _)| left_alone(file));
     let cleared: Vec<&PathBuf> = stale
@@ -950,6 +974,17 @@ pub fn place(
         left.iter()
             .map(|(file, _)| format!("{} left alone: not muman's", crate::relpath::show(file))),
     );
+    let beside = (rendered.beside.iter())
+        .filter(|(file, _)| !left_alone(file))
+        .map(|(file, bytes)| {
+            let bytes = if keep.contains(file) {
+                size_of(&library.join(file))
+            } else {
+                *bytes
+            };
+            (file.clone(), bytes)
+        })
+        .collect();
     Ok(Rendered {
         beside,
         problems,
@@ -973,11 +1008,13 @@ pub struct Beside {
 /// song's audio file as it is: for a song whose file holds what it would
 /// be written with, its tags aside, as `retag` writes them. `retag` puts
 /// the audio file in place after, so `job`'s claim holds it too, or
-/// nothing is written. Those of `keep`, as they would be written already,
-/// are left as they are, and nothing is made for them. A file the last build left beside it that
-/// the plan has none of goes, as [`render`] clears it.
-pub fn beside<R: Runner>(runner: &R, job: &Job<'_>, keep: &[PathBuf]) -> Result<Beside> {
+/// nothing is written. Those `job` keeps, as they would be written
+/// already, are left as they are, and nothing is made for them. A file
+/// the last build left beside it that the plan has none of goes, as
+/// [`render`] clears it.
+pub fn beside<R: Runner>(runner: &R, job: &Job<'_>) -> Result<Beside> {
     let made = job.parts;
+    let keep = job.keep;
     let mut problems = Vec::new();
     let (lyrics_rels, cover_rels) = (lyrics::rels(job.stem, made), cover_rels(job.stem, made));
     let folder_rels = folder_rels(job.stem, made);

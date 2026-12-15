@@ -22,7 +22,10 @@
 //! ([`changed_files`], [`edited_files`]): one the user changed is
 //! theirs, and leaves every other as muman wrote it muman's, to remove,
 //! export, keep or count as any. No step takes a song's own file changed
-//! for its files changed, nor a `.lrc` changed for its song's.
+//! for its files changed, nor a `.lrc` changed for its song's: a song
+//! whose own file is gone is written again around a `.lrc` of it the user
+//! changed, and while its own file is there, a file of it changed keeps it
+//! as it is, which fitting counts so ([`stays_changed`]).
 //!
 //! The records of a library folder muman was pointed away from are kept
 //! while it is not there, as a drive unplugged or a share not mounted, so
@@ -277,6 +280,18 @@ pub fn changed_files<'a>(
         (path, written),
         (own_changed, |l, s| !sidecar_as_written(l, s)),
     )
+}
+
+/// Whether the song whose own file `written` records at `path` stays as
+/// the user changed it, built again only by `--force`: a file of it, its
+/// own or one beside it, changed since muman wrote it ([`changed_files`]),
+/// while its own file is there and not empty. One whose own file is gone
+/// or empty a sync writes again, around each file beside it the user
+/// changed.
+#[must_use]
+pub fn stays_changed(library: &Path, (path, written): (&Path, &Written)) -> bool {
+    std::fs::metadata(library.join(path)).is_ok_and(|m| m.len() > 0)
+        && changed_files(library, (path, written)).next().is_some()
 }
 
 /// [`changed_files`], and those whose size and time are as written but

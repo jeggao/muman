@@ -7,12 +7,14 @@
 //! of the files beside it only those whose part changed, or that are gone,
 //! are written; the rest keep the records they were written with. A
 //! song's own file is gone only when it is: a file beside it gone, as a
-//! deleted `.lrc`, is written again beside it alone. Which files each
-//! song writes, keeps and clears is the intent's ([`Rewrite`]), decided
-//! with the moves before any is made; it is judged again here only where
-//! a move or a free failed. What is said, and kept for `undo` first, is
-//! those files, so a song whose `.lrc` alone was written is said by its
-//! `.lrc`.
+//! deleted `.lrc`, is written again beside it alone, and a song whose own
+//! file is gone is written again around each file beside it the user
+//! changed, which keeps the record it had, theirs ([`Rewrite::theirs`]).
+//! Which files each song writes, keeps and clears is the intent's
+//! ([`Rewrite`]), decided with the moves before any is made; it is judged
+//! again here only where a move or a free failed. What is said, and kept
+//! for `undo` first, is those files, so a song whose `.lrc` alone was
+//! written is said by its `.lrc`.
 //!
 //! Every song due is saved as about to be written before any is, and
 //! each as written once it is, in a commit of its own that writes its
@@ -53,7 +55,8 @@ use crate::state::{self, Sidecar, State, Written};
 use crate::store::{self, Located};
 
 use super::decide::{
-    Doing, Forced, Found, Intent, Rewrite, Rewrites, due, kept, moved_to, rewrites, shared,
+    Doing, Forced, Found, Intent, Rewrite, Rewrites, due, files_of, kept, moved_to, rewrites,
+    shared,
 };
 use super::owned::{claim, edited_since_written};
 use super::plan::{Planned, PlannedSong, name_of, path_of};
@@ -278,7 +281,14 @@ pub(super) fn apply<R: Runner, W: Write>(
     let anew = if departed {
         let placed = job.placed.keys().copied().collect();
         let found = Found::of(library, state);
-        rewrites(&found, &old, &due, (&shared(planned), &placed), force)
+        let files = files_of(planned.iter().map(|(n, _)| *n), job.manifest, &old);
+        rewrites(
+            &found,
+            (&old, &files),
+            &due,
+            (&shared(planned), &placed),
+            force,
+        )
     } else {
         debug_assert_eq!(old, intent.moved, "the outputs as the intent left them");
         intent.writes
@@ -419,14 +429,9 @@ fn before_writing<R: Runner, W: Write>(
     if let Some(pending) = pending.as_mut() {
         for ((n, r), retag) in due {
             let path = path_of(r);
-            // A retag keeps vouched for the files beside the song it leaves as they are.
+            // A write keeps the record of each file beside the song it leaves as it is.
             let kept = &anew[n].kept;
-            let was = |s: &PathBuf| {
-                old.get(&path)
-                    .and_then(|w| w.sidecars.iter().find(|k| k.path == *s))
-                    .filter(|_| kept.contains(s))
-                    .cloned()
-            };
+            let was = |s: &PathBuf| anew[n].kept_record(old.get(&path), s).cloned();
             let sidecars = match old.get(&path).filter(|_| *retag && !anew[n].beside) {
                 Some(w) => w.sidecars.clone(),
                 None => crate::artifact::parts(&r.plan)
@@ -499,14 +504,10 @@ fn retag_one<R: Runner>(
     let staged = tags
         .then(|| render::retag(runner, job, (&path, recorded), anew))
         .transpose()?;
-    let beside = rewrite
-        .beside
-        .then(|| {
-            let kept = rewrite.kept.clone();
-            render::beside(runner, job, &kept).map(|b| (kept, b))
-        })
+    let beside = (rewrite.beside)
+        .then(|| render::beside(runner, job))
         .transpose()?;
-    let changed = beside.as_ref().is_some_and(|(_, b)| b.changed);
+    let changed = beside.as_ref().is_some_and(|b| b.changed);
     let mut done = match staged {
         Some(staged) => staged
             .put(library, job.claim)
@@ -518,15 +519,8 @@ fn retag_one<R: Runner>(
             problems: Vec::new(),
         },
     };
-    if let Some((kept, beside)) = beside {
-        done.beside = parts
-            .files(&path)
-            .into_iter()
-            .filter_map(|file| match beside.files.iter().find(|(p, _)| *p == file) {
-                Some(written) => Some(written.clone()),
-                None => kept.contains(&file).then(|| (file.clone(), bytes(&file))),
-            })
-            .collect();
+    if let Some(beside) = beside {
+        done.beside = render::with_kept(job, &path, &beside.files);
         done.problems.extend(beside.problems);
     }
     Ok(done)
@@ -655,7 +649,8 @@ fn render_due<R: Runner, W: Write>(
         let stale = &anew[n].stale;
         if let Some((folder, made)) = placed.get(n) {
             let shared = parts.folder_files(&path);
-            return render::place(folder, made, &dirs.library, (claim, &shared), stale);
+            let keep = &anew[n].kept;
+            return render::place(folder, made, &dirs.library, (claim, &shared, keep), stale);
         }
         let work = Sub::new(scratch, "render-")?;
         let render_job = render::Job {
@@ -666,6 +661,7 @@ fn render_due<R: Runner, W: Write>(
             scratch: work.path(),
             claim,
             stale,
+            keep: &anew[n].kept,
         };
         if *retag {
             return retag_one(*runner, &render_job, (old, r), &recorded, &anew[n]);
@@ -841,17 +837,13 @@ fn vouch<R: Runner, W: Write>(
         };
         (limit::plan_key(&f.tools, &r.plan), measured)
     });
-    let kept = &rewrite.kept;
     let sidecars = match old.get(&done.audio).filter(|_| as_recorded) {
         Some(w) => w.sidecars.clone(),
         None => done
             .beside
             .iter()
             .map(|(path, _)| {
-                old.get(&done.audio)
-                    .and_then(|w| w.sidecars.iter().find(|s| s.path == *path))
-                    .filter(|_| kept.contains(path))
-                    .cloned()
+                (rewrite.kept_record(old.get(&done.audio), path).cloned())
                     .unwrap_or_else(|| Sidecar::vouched(library, path.clone()))
             })
             .collect(),

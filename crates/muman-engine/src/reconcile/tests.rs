@@ -626,6 +626,73 @@ fn an_lrc_edited_keeping_its_size_and_time_is_left_in_place_when_its_song_goes()
     assert_eq!(std::fs::read(h.lib(lrc)).unwrap(), edited);
 }
 
+/// A song whose file the user deleted beside lyrics they changed is
+/// written again, whatever else changed: at its path, its lyrics left as
+/// they are and recorded beside it, still theirs, as `check` says; moved
+/// by a new template, where it goes, its lyrics left where they were,
+/// theirs. A sync after writes nothing.
+#[test]
+fn a_song_deleted_beside_lyrics_the_user_changed_is_written_again_around_them() {
+    let lrc = "Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.lrc";
+    let mine = "[00:01.00]my own words\n";
+    for c in [
+        Change::Nothing,
+        Change::Tag,
+        Change::Codec,
+        Change::Template,
+    ] {
+        let h = home();
+        h.fetched("aaaaaaaaaaa");
+        h.fetched("bbbbbbbbbbb");
+        h.songs(TWO);
+        let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        assert!(h.run(&fake, Options::default()).0);
+        std::fs::write(h.lib(lrc), mine).unwrap();
+        std::fs::remove_file(h.lib(PAPER)).unwrap();
+        h.songs(&changed(c));
+        let (ok, text) = h.run(&fake, Options::default());
+        let case = format!("{c:?}: {}", crate::ui::plain(&text));
+        assert!(ok && !text.contains("Left alone"), "{case}");
+        assert_eq!(std::fs::read_to_string(h.lib(lrc)).unwrap(), mine, "{case}");
+        let state = State::load(&h.dirs.home).unwrap();
+        let (path, written) = (state.outputs.iter())
+            .find(|(_, w)| w.sources == [SourceKey::youtube("aaaaaaaaaaa")])
+            .expect(&case);
+        assert!(h.dirs.library.join(path).exists(), "{case}");
+        let beside = written.sidecars.iter().find(|s| s.path == Path::new(lrc));
+        if matches!(c, Change::Template) {
+            assert!(beside.is_none() && text.contains("yours now"), "{case}");
+            h.audit(&[lrc], &case);
+        } else {
+            assert!(
+                beside.is_some_and(|s| !sidecar_as_written(&h.dirs.library, s)),
+                "{case}"
+            );
+            assert!(!text.contains("yours now"), "{case}");
+            h.audit(&[], &case);
+            let said = crate::diagnose::diagnose(&Fake::default(), &h.dirs, Duration::ZERO)
+                .unwrap()
+                .said;
+            let theirs = format!(
+                "Changed since muman wrote it, so left alone: {lrc} (`sync --force` writes it \
+                 again)"
+            );
+            assert!(
+                said.contains(&crate::diagnose::Said::Problem(theirs)),
+                "{said:?}"
+            );
+        }
+        let (ok, again) = h.run(&fake, Options::default());
+        let again = crate::ui::plain(&again);
+        assert!(
+            ok && ["Written", "Added", "Updated", "Removed", "yours"]
+                .iter()
+                .all(|said| !again.contains(said)),
+            "{case}\nagain: {again}"
+        );
+    }
+}
+
 #[test]
 fn a_folder_s_cover_freed_for_a_move_is_written_over_by_its_new_holder() {
     let h = home();
@@ -2887,6 +2954,70 @@ fn a_changed_file_forced_fits_as_the_next_sync_does() {
     assert!(ok, "{text}");
     assert_eq!(renders(&again), 0, "nothing encoded again: {text}");
     assert_eq!(formats(&h), fitted, "{text}");
+}
+
+/// A song whose `.lrc` the user changed stays as it is, as its file
+/// changed would: fitting counts it so, never lowering it, and fits the
+/// rest around it within the limit.
+#[test]
+fn a_song_whose_lyrics_the_user_changed_counts_against_the_limit_as_it_is() {
+    let lyrics = |h: &Home| {
+        for name in ["a", "b", "c"] {
+            let lrc = h.dirs.manual().join(format!("{name}.lrc"));
+            std::fs::write(lrc, format!("[00:01.00]Paper comets {name}\n")).unwrap();
+        }
+    };
+    let source = |h: &Home, path: &Path| {
+        let state = State::load(&h.dirs.home).unwrap();
+        state.outputs[path].sources[0].clone()
+    };
+    let fresh = home();
+    listing(&fresh, &limit(20_000), &["a", "b", "c"]);
+    lyrics(&fresh);
+    let (ok, text) = fresh.run(&three_flacs(), Options::default());
+    assert!(ok, "{text}");
+    let lowered: Vec<SourceKey> = (formats(&fresh).into_iter())
+        .filter(|(_, f)| f.is_encoded())
+        .map(|(p, _)| source(&fresh, &p))
+        .collect();
+    assert!(!lowered.is_empty(), "the limit binds: {text}");
+
+    let h = home();
+    listing(&h, "", &["a", "b", "c"]);
+    lyrics(&h);
+    let (ok, text) = h.run(&three_flacs(), Options::default());
+    assert!(ok, "{text}");
+    let state = State::load(&h.dirs.home).unwrap();
+    let (song, written) = (state.outputs.iter())
+        .find(|(_, w)| lowered.contains(&w.sources[0]))
+        .expect("a song the limit lowers");
+    let lrc = h.dirs.library.join(&written.sidecars[0].path);
+    std::fs::write(&lrc, "[00:01.00]my own words\n").unwrap();
+    let built = std::fs::read(h.dirs.library.join(song)).unwrap();
+    listing(&h, &limit(20_000), &["a", "b", "c"]);
+    let (_, text) = h.run(&three_flacs(), Options::default());
+    let text = crate::ui::plain(&text);
+    assert!(
+        !text.contains("Left at") && !text.contains("over its max_size"),
+        "{text}"
+    );
+    let encoded = formats(&h).iter().filter(|(_, f)| f.is_encoded()).count();
+    assert!(
+        text.contains(&format!("{encoded} song(s) below their best format")),
+        "the songs fitting lowered are those written lower: {text}"
+    );
+    assert_eq!(
+        std::fs::read(h.dirs.library.join(song)).unwrap(),
+        built,
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lrc).unwrap(),
+        "[00:01.00]my own words\n"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    let total = crate::limit::library_size(&state, &h.dirs.library, 1);
+    assert!(total <= 20_000, "{total}: {text}");
 }
 
 #[test]
