@@ -147,9 +147,11 @@ reads on every system.
 back the files it moved. A file you had changed comes back still yours.
 A file `add` copied into the sources goes: deleted while it holds what
 was copied, wherever you moved it within `sources/manual`, and moved to
-the trash once changed. A hand edit to the song list is undone with the
-run that applied it. A file of yours in `sources/manual` stays where you
-moved it, and the song list put back names it there.
+the trash once changed. A copy you moved is told by the file itself,
+never by its bytes alone, so a file of yours that holds the same, as
+one cover in two folders, stays. A hand edit to the song list is undone
+with the run that applied it. A file of yours in `sources/manual` stays
+where you moved it, and the song list put back names it there.
 
 A run stopped partway, by a crash or Ctrl-C, can be undone, and so can
 an undo stopped partway. An undo ends with a sync, and until that sync

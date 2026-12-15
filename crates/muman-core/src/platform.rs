@@ -85,6 +85,31 @@ pub fn arrived(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
     modified.max(placed)
 }
 
+/// What tells the file at `path` from every other, a link not followed,
+/// kept as it moves within its filesystem: on Unix its device and inode,
+/// and on every system the time it was made, where the filesystem keeps
+/// it. A copy of it is a file made anew, told apart however alike its
+/// bytes; so is a file given an inode freed since, by the time it was
+/// made. On Windows, whose file index stable Rust does not read, the
+/// time is all there is, kept to a clock tick that files made one after
+/// another may share. `None` when neither can be read.
+#[must_use]
+pub fn identity(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mut parts = Vec::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        parts.push(format!("device {} inode {}", meta.dev(), meta.ino()));
+    }
+    parts.extend(
+        (meta.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| format!("made {}", since.as_nanos())),
+    );
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// Set the modification time of `path`, a file or a folder. Windows opens
 /// it as `std::fs::set_times` does, which is newer than muman's minimum
 /// Rust: with backup semantics, without which no folder opens, and asking
@@ -206,6 +231,25 @@ mod tests {
         let meta = std::fs::metadata(&file).unwrap();
         let arrived = arrived(&meta).unwrap();
         assert!(arrived.elapsed().unwrap() < std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_file_keeps_its_identity_as_it_moves_and_a_copy_alike_has_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cover.jpg");
+        std::fs::write(&file, b"a teal cover").unwrap();
+        let was = identity(&file).unwrap();
+        let moved = dir.path().join("Sorted").join("cover.jpg");
+        std::fs::create_dir(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&file, &moved).unwrap();
+        assert_eq!(identity(&moved).as_ref(), Some(&was));
+        let copy = dir.path().join("copy.jpg");
+        std::fs::copy(&moved, &copy).unwrap();
+        // Windows tells the two by the time each was made alone, which a
+        // copy made at once may share.
+        #[cfg(unix)]
+        assert_ne!(identity(&copy).as_ref(), Some(&was));
+        assert_eq!(identity(&dir.path().join("gone.jpg")), None);
     }
 
     #[test]

@@ -134,16 +134,26 @@
 //! followed it or the sync after the undo follows it, found as `restore`
 //! finds it ([`crate::reconcile::not_back`]), an `.lrc` or picture beside
 //! the song file it went to the trash with ([`crate::manifest::moved_with`]).
-//! What `add` copied into the sources is recorded with a digest of it,
+//! What `add` copied into the sources is recorded with a digest of it
+//! and what tells it from every other file ([`crate::platform::identity`]),
 //! and `undo` takes each copy out with its song, else the next sync
 //! would list it again as a file dropped in: a copy as made is deleted,
 //! the file it came from untouched, and one changed since goes to the
 //! trash. A copy gone from its path is looked for where the user may
-//! have moved it within the manual folder, by that digest, among the
-//! files the song list put back names nowhere, as a sync follows a moved
-//! file by its bytes, and taken out the same: left, it would be listed
-//! again too. Two files holding it are both left, and named, as which is
-//! the copy cannot be told.
+//! have moved it within the manual folder, among the files the song list
+//! put back names nowhere, and taken out the same: left, it would be
+//! listed again too. The one found is still the file copied, by that
+//! identity, which a move keeps, and holds every byte of it. Its bytes
+//! alone would not tell it: a file of the user's may hold them too, as
+//! one cover in two folders, and would be deleted for a copy deleted by
+//! hand, or for one an undo stopped partway took out before it was run
+//! again. Nor would the identity alone, where it is the time a file was
+//! made, which Windows keeps to a clock tick that two copies may share.
+//! Two files found to be it, as two names of one, are both left, and
+//! named, as which to take out cannot be told; a copy of a record that
+//! holds no identity, as an earlier muman's, is looked for nowhere else.
+//! The files found are written in the record before any copy is taken
+//! out, so the undo run again to finish looks among those alone.
 //!
 //! A run that follows files the user moved in `sources/manual` records
 //! the moves ahead of the save that writes them ([`Run::followed`]), and
@@ -217,6 +227,16 @@ struct Moved {
     from: PathBuf,
     #[serde(with = "crate::relpath::portable")]
     to: PathBuf,
+}
+
+/// A file found to be a copy `add` made, gone from its path, both under
+/// the home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Found {
+    #[serde(with = "crate::relpath::portable")]
+    copy: PathBuf,
+    #[serde(with = "crate::relpath::portable")]
+    at: PathBuf,
 }
 
 /// What one run changed, as `undo` reads it.
@@ -300,6 +320,18 @@ struct Record {
     /// of each as copied.
     #[serde(default, with = "crate::relpath::portable_keys")]
     copied: BTreeMap<PathBuf, String>,
+    /// What told each of those from every other file as it was copied
+    /// ([`crate::platform::identity`]), which a move keeps.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "crate::relpath::portable_keys"
+    )]
+    copied_as: BTreeMap<PathBuf, String>,
+    /// Each file an undo under way found to be a copy gone from its path,
+    /// written before it took any copy out; `None` until it looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found: Option<Vec<Found>>,
     /// Each key of the song list before that the run followed a file of
     /// the user's from, by the key it followed it to: version 3's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -995,6 +1027,9 @@ impl Run {
     /// sources, so `undo` takes the copy out with the song.
     pub fn copied(&mut self, home: &Path, file: &Path) {
         if let (Ok(rel), Some(digest)) = (file.strip_prefix(home), crate::hash::digest_file(file)) {
+            if let Some(identity) = crate::platform::identity(file) {
+                self.record.copied_as.insert(rel.to_path_buf(), identity);
+            }
             self.record.copied.insert(rel.to_path_buf(), digest);
         }
     }
@@ -1013,6 +1048,7 @@ impl Run {
     pub fn not_copied(&mut self, home: &Path, file: &Path) {
         if let Ok(rel) = file.strip_prefix(home) {
             self.record.copied.remove(rel);
+            self.record.copied_as.remove(rel);
         }
     }
 
@@ -2147,7 +2183,7 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         .collect();
     crate::library::remove_empty_folders(&dirs.library, &left);
     state.outputs = outputs_put_back((&record, &routes), &state.outputs, &dirs.library)?;
-    take_out_copies(dirs, &record, out)?;
+    take_out_copies(dirs, (&dir, &mut record), out)?;
     // A home that had no song list before gets one that lists nothing, so
     // the sync after removes what the run added.
     let now = std::fs::read_to_string(home.join(MANIFEST)).ok();
@@ -2206,17 +2242,39 @@ fn copies_said(dirs: &Dirs, record: &Record) -> Vec<String> {
 enum Copy {
     At(PathBuf),
     Gone,
-    /// Moved, to one of these files, each holding every byte of it.
+    /// Moved, to one of these files, each found to be it and holding
+    /// every byte of it.
     Unsure(Vec<PathBuf>),
 }
 
-/// The manual files the song list an undo puts back names nowhere, but
-/// at the path of a copy the run made, among which a copy the user moved
-/// within the folder is found by its bytes; none when that song list does
-/// not read.
+impl Copy {
+    /// The files found to be the copy at `rel` under `home` elsewhere.
+    fn elsewhere(&self, home: &Path, rel: &Path) -> Vec<Found> {
+        let files = match self {
+            Self::At(file) if *file != home.join(rel) => std::slice::from_ref(file),
+            Self::Unsure(files) => files.as_slice(),
+            _ => &[],
+        };
+        (files.iter())
+            .filter_map(|file| file.strip_prefix(home).ok())
+            .map(|at| Found {
+                copy: rel.to_path_buf(),
+                at: at.to_path_buf(),
+            })
+            .collect()
+    }
+}
+
+/// Where each copy a run made may be once gone from its path: among the
+/// manual files the song list an undo puts back names nowhere, but at the
+/// path of a copy the run made, or once an undo under way looked, among
+/// the files it found. None are read until a copy whose identity the run
+/// recorded is gone, nor when that song list does not read.
 struct Copies {
     home: PathBuf,
     manual: PathBuf,
+    copied_as: BTreeMap<PathBuf, String>,
+    found: Option<Vec<Found>>,
     loose: Vec<PathBuf>,
 }
 
@@ -2231,8 +2289,10 @@ impl Copies {
             .keys()
             .map(|rel| dirs.home.join(rel))
             .collect();
+        let gone = (record.copied_as.keys()).any(|rel| !dirs.home.join(rel).exists());
         let loose = (crate::manifest::keys_in(before))
-            .zip(crate::store::Store::scan(dirs).ok())
+            .filter(|_| gone && record.found.is_none())
+            .and_then(|named| Some((named, crate::store::Store::scan(dirs).ok()?)))
             .map(|(named, store)| {
                 (store.manual_files())
                     .filter(|(k, _)| !named.contains(k))
@@ -2244,24 +2304,37 @@ impl Copies {
         Self {
             home: dirs.home.clone(),
             manual: dirs.manual(),
+            copied_as: record.copied_as.clone(),
+            found: record.found.clone(),
             loose,
         }
     }
 
     /// Where the copy at `rel` under the home, of `digest` as copied, is:
-    /// at its path, else the one loose file holding every byte of it.
+    /// at its path, else the one file that is still the file copied and
+    /// holds every byte of it: never told by its bytes alone, which a file
+    /// of the user's may hold too.
     fn find(&self, rel: &Path, digest: &str) -> Copy {
         let at = self.home.join(rel);
         if at.exists() {
             return Copy::At(at);
         }
-        if digest.is_empty() || !at.starts_with(&self.manual) {
+        let made_as = (self.copied_as.get(rel))
+            .filter(|_| !digest.is_empty() && at.starts_with(&self.manual));
+        let Some(made_as) = made_as else {
             return Copy::Gone;
-        }
-        let mut found: Vec<PathBuf> = (self.loose.iter())
-            .filter(|f| as_copied(f, digest))
-            .cloned()
-            .collect();
+        };
+        let is_it = |file: &PathBuf| {
+            crate::platform::identity(file).as_ref() == Some(made_as) && as_copied(file, digest)
+        };
+        let mut found: Vec<PathBuf> = match &self.found {
+            Some(found) => (found.iter())
+                .filter(|f| f.copy == rel)
+                .filter_map(|f| crate::relpath::on_disk(&self.home, &f.at))
+                .filter(is_it)
+                .collect(),
+            None => self.loose.iter().filter(|f| is_it(f)).cloned().collect(),
+        };
         match found.len() {
             0 => Copy::Gone,
             1 => Copy::At(found.remove(0)),
@@ -2286,11 +2359,29 @@ pub fn to_trash(file: &Path) -> Result<(), trash::Error> {
 }
 
 /// Take out each copy `add` made that is still there, and the folders
-/// that leaves empty in the sources.
+/// that leaves empty in the sources. The files found to be copies gone
+/// from their paths are written in `record`, kept in `dir`, before any
+/// copy is taken out, so the undo run again to finish looks among those
+/// alone.
 // Removes the copies `add` made, as undo.
 #[expect(clippy::disallowed_methods)]
-fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Result<()> {
+fn take_out_copies<W: Write>(
+    dirs: &Dirs,
+    (dir, record): (&Path, &mut Record),
+    out: &mut W,
+) -> Result<()> {
     let copies = Copies::of(dirs, record);
+    let sought: Vec<(PathBuf, String, Copy)> = (record.copied.iter())
+        .map(|(rel, digest)| (rel.clone(), digest.clone(), copies.find(rel, digest)))
+        .collect();
+    if record.found.is_none() && !sought.is_empty() {
+        let found = (sought.iter())
+            .flat_map(|(rel, _, copy)| copy.elsewhere(&dirs.home, rel))
+            .collect();
+        record.found = Some(found);
+        let text = serde_json::to_vec(&*record).context("writing the run record")?;
+        atomic::write_private(dir, &atomic::Name::new(RECORD)?, &text)?;
+    }
     let sources = dirs.home.join("sources");
     let emptied = |copy: &Path| {
         for folder in copy
@@ -2307,12 +2398,12 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
             }
         }
     };
-    for (rel, digest) in &record.copied {
-        let copy = match copies.find(rel, digest) {
+    for (rel, digest, copy) in sought {
+        let copy = match copy {
             Copy::At(copy) => copy,
             // Stopped before its copy was whole: only the part is there.
             Copy::Gone if digest.is_empty() => {
-                let copy = dirs.home.join(rel);
+                let copy = dirs.home.join(&rel);
                 crate::given::clear_parts_of(&copy);
                 emptied(&copy);
                 continue;
@@ -2322,7 +2413,7 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
                     out,
                     &format!(
                         "The copy the run made is gone already: {}",
-                        dirs.home.join(rel).display()
+                        dirs.home.join(&rel).display()
                     ),
                 )?;
                 continue;
@@ -2335,7 +2426,7 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
                     out,
                     &format!(
                         "Left, as more than one file holds the copy the run made of {}: {}",
-                        dirs.home.join(rel).display(),
+                        dirs.home.join(&rel).display(),
                         files.join(", ")
                     ),
                 )?;
@@ -2344,8 +2435,8 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
         };
         // No digest: the run stopped as it copied, so what is there is
         // its copy, whole or not.
-        if digest.is_empty() || as_copied(&copy, digest) {
-            std::fs::remove_file(&copy).with_context(|| format!("deleting {}", copy.display()))?;
+        if digest.is_empty() || as_copied(&copy, &digest) {
+            atomic::remove(&copy).with_context(|| format!("deleting {}", copy.display()))?;
             crate::ui::info(
                 out,
                 &format!("Deleted the copy the run made: {}", copy.display()),
@@ -4014,5 +4105,58 @@ mod tests {
         drop(undo(&d, planned, &mut Vec::new()).unwrap());
         let took = began.elapsed();
         assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    }
+
+    /// A home a run copied a cover into, which the user moved since within
+    /// the manual folder: the cover where the user moved it, and where it
+    /// was copied.
+    fn a_copy_moved(root: &Path) -> (Dirs, PathBuf, PathBuf) {
+        let (d, _) = library(root);
+        std::fs::write(d.home.join(MANIFEST), crate::manifest::NEW).unwrap();
+        let manual = d.manual();
+        let copy = manual.join("Album").join("cover.jpg");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, "a teal cover").unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.copied(&d.home, &copy);
+        run.finish(&d.home).unwrap();
+        let moved = manual.join("Sorted").join("cover.jpg");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&copy, &moved).unwrap();
+        (d, moved, copy)
+    }
+
+    #[test]
+    fn an_undo_says_where_it_found_a_moved_copy_before_it_takes_it_out() {
+        let whole = tempfile::tempdir().unwrap();
+        let (d, ..) = a_copy_moved(whole.path());
+        let counted = crate::kill::kill_at(whole.path(), usize::MAX);
+        drop(undo(&d, plan(&d).unwrap(), &mut Vec::new()).unwrap());
+        let steps = counted.seen();
+        drop(counted);
+        for at in 1..=steps {
+            let dir = tempfile::tempdir().unwrap();
+            let (d, moved, copy) = a_copy_moved(dir.path());
+            let kill = crate::kill::kill_at(dir.path(), at);
+            let stopped = std::panic::catch_unwind(|| {
+                drop(undo(&d, plan(&d).unwrap(), &mut Vec::new()));
+            });
+            drop(kill);
+            assert!(stopped.is_err(), "stopped at step {at} of {steps}");
+            let (_, record) = latest(&d.home, &BTreeMap::new()).unwrap();
+            if !moved.exists() {
+                let rel = |file: &Path| file.strip_prefix(&d.home).unwrap().to_path_buf();
+                let found = Found {
+                    copy: rel(&copy),
+                    at: rel(&moved),
+                };
+                assert_eq!(record.found, Some(vec![found]), "step {at}");
+            }
+            undo(&d, plan(&d).unwrap(), &mut Vec::new())
+                .unwrap()
+                .finish()
+                .unwrap();
+            assert!(!moved.exists(), "step {at}");
+        }
     }
 }

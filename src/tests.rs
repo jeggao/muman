@@ -2344,6 +2344,53 @@ fn undoing_an_add_whose_copy_was_moved_takes_the_copy_out() {
     assert_eq!(s.songs(), [vec![SourceKey::Manual("a.flac".into())]]);
 }
 
+/// A home holding a picture of the user's own in `sources/manual`, and an
+/// album added after whose cover holds the same bytes: the picture, and
+/// the cover the add copied.
+fn a_picture_of_yours_alike_to_a_cover_added(s: &Setup) -> (PathBuf, PathBuf) {
+    let mine = s.written("home/sources/manual/Mine/cover.jpg", "a teal cover");
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    s.file("rips/Album/a.flac");
+    s.written("rips/Album/cover.jpg", "a teal cover");
+    let given = s.dir.path().join("rips").join("Album");
+    let (ok, text) = s.run(&flacs(), &["add", &given.to_string_lossy()]);
+    assert!(ok, "{text}");
+    let copy = s.dir.path().join("home/sources/manual/Album/cover.jpg");
+    assert!(copy.is_file(), "{text}");
+    (PathBuf::from(mine), copy)
+}
+
+#[test]
+fn undoing_an_add_whose_copy_was_deleted_leaves_a_file_of_yours_alike() {
+    let s = Setup::new();
+    let (mine, copy) = a_picture_of_yours_alike_to_a_cover_added(&s);
+    std::fs::remove_file(&copy).unwrap();
+    let (ok, text) = s.run(&flacs(), &["undo", "-n"]);
+    assert!(ok, "{text}");
+    assert!(!text.contains("Mine/cover.jpg"), "{text}");
+    let (ok, text) = s.run(&flacs(), &["undo", "-y"]);
+    assert!(ok, "{text}");
+    assert!(mine.is_file(), "{text}");
+    assert!(text.contains("gone already"), "{text}");
+}
+
+#[test]
+fn undoing_an_add_whose_copy_was_moved_takes_it_out_beside_a_file_of_yours_alike() {
+    let s = Setup::new();
+    let (mine, _) = a_picture_of_yours_alike_to_a_cover_added(&s);
+    move_manual(&s, "Album/cover.jpg", "Sorted/cover.jpg");
+    let (ok, text) = s.run(&flacs(), &["undo", "-y"]);
+    assert!(ok, "{text}");
+    assert!(mine.is_file(), "{text}");
+    let moved = s.dir.path().join("home/sources/manual/Sorted/cover.jpg");
+    assert!(
+        !moved.exists(),
+        "the copy, told by more than its bytes: {text}"
+    );
+    assert!(!text.contains("more than one file"), "{text}");
+}
+
 #[test]
 fn an_original_yt_dlp_fetched_goes_into_the_store_under_its_key() {
     let s = Setup::new();
@@ -11552,6 +11599,36 @@ fn an_undo_killed_anywhere_is_finished_by_the_next_and_goes_no_further() {
             listed,
             "step {at}: {text}"
         );
+    }
+}
+
+#[test]
+fn an_undo_of_an_add_killed_anywhere_and_run_again_leaves_a_file_of_yours_alike() {
+    let whole = Setup::new();
+    a_picture_of_yours_alike_to_a_cover_added(&whole);
+    let counted = crate::kill::kill_at(whole.dir.path(), usize::MAX);
+    whole.run(&flacs(), &["undo", "-y"]);
+    let steps = counted.seen();
+    drop(counted);
+    for at in 1..=steps {
+        let s = Setup::new();
+        let (mine, copy) = a_picture_of_yours_alike_to_a_cover_added(&s);
+        let kill = crate::kill::kill_at(s.dir.path(), at);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(
+                &s.job(&["undo", "-y"]),
+                &flacs(),
+                &Server::default(),
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+        }));
+        drop(kill);
+        assert!(stopped.is_err(), "not stopped at step {at} of {steps}");
+        let (_, text) = s.run(&flacs(), &["undo", "-y"]);
+        assert!(mine.is_file(), "step {at} of {steps}: {text}");
+        assert!(!copy.exists(), "step {at} of {steps}: {text}");
     }
 }
 
