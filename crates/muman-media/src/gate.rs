@@ -20,17 +20,22 @@
 //!   first, only when every pair across them passes, so two streams that
 //!   agree cannot chain another master into the master's group.
 //! - **Integrity.** Truncated: lacking more than 10 s, and a tenth of the
-//!   music, that other copies of the master hold at the start or end,
-//!   counted only on a side where the copy's own music is cut. Dropouts and
-//!   clicks are searched over the whole song: a gap is a fall of 40 dB or
-//!   more inside the music that another copy of the master plays through;
-//!   a click an impulse, its high-passed energy held within a quarter
+//!   music, that other copies of the master sound before its start or
+//!   after its end, counted only on a side where the copy's own music is
+//!   cut; silence they hold there counts for nothing. Dropouts and clicks
+//!   are searched over the whole song: a gap is a fall of 40 dB or more
+//!   inside the music that another copy of the master plays through; a
+//!   click an impulse, its high-passed energy held within a quarter
 //!   millisecond, standing well above another full-band copy of the master
-//!   at that instant. The two copies must be verified to line up there:
-//!   segment lags can be seconds off between different edits. With no
-//!   such copy a copy is never broken by clicks, so a vinyl transfer's
-//!   crackle alone in its master group hands the pick to no other master;
-//!   and a peak at a copy's clip level is never a click.
+//!   at that instant. Each place, an end, a gap or a click, is carried into
+//!   the other copy through the segment nearest it and verified to line up
+//!   there, or counts against nothing: segment lags can be seconds off
+//!   between different edits, and one lag for the whole song would carry
+//!   a whole copy's start into the silence an edit put into another, and
+//!   call it truncated. With no full-band copy of its master a copy is
+//!   never broken by clicks, so a vinyl transfer's crackle alone in its
+//!   master group hands the pick to no other master; and a peak at a
+//!   copy's clip level is never a click.
 //!
 //! The thresholds were set on masters transcoded, remastered and
 //! transferred for the purpose, where each pair's truth is known, and
@@ -90,7 +95,8 @@ impl Gate {
 /// The version of [`analyze`]: raised whenever what it finds of the same
 /// copies changes, so a gate kept from an earlier one is made again.
 /// Version 2 takes a sample that is no number as silence, and one past
-/// [`crate::analysis::LOUDEST`] as that loud ([`frames`]).
+/// [`crate::analysis::LOUDEST`] as that loud ([`frames`]), and places
+/// each end of a copy where that end lines up with its mates.
 pub const VERSION: u32 = 2;
 
 /// The least correlation peak against the anchor of a copy compared at
@@ -134,6 +140,12 @@ const CLICK_RATE: f64 = 0.1;
 const CLICK_MIN: u32 = 5;
 /// The least a truncated copy lacks, in seconds.
 const INCOMPLETE_S: f64 = 10.0;
+/// How far inside a copy's music each of its ends is placed in a mate, in
+/// seconds: far enough that the window [`verify`] reads lies in music in
+/// both copies, clear of what a codec does to a stream's last frames.
+const END_IN_S: f64 = 1.0;
+/// Samples a window of [`Sounding`]: 50 ms.
+const SOUND_WIN: usize = 2400;
 
 fn mono(x: &[[f64; 2]]) -> Vec<f64> {
     crate::signal::mid(x)
@@ -555,38 +567,70 @@ fn concentration(h: &[[f32; 2]], t: usize) -> f64 {
         / tot
 }
 
-/// A copy's sounding span, and whether its music starts or stops at full
-/// level there, within 12 dB of the span's median: cut, not faded.
-fn edges_abrupt(x: &[[f64; 2]]) -> (i64, i64, bool, bool) {
-    let sum: Vec<f64> = x.iter().step_by(4).map(|f| f[0] + f[1]).collect();
-    let win = 2400 / 4;
-    let nw = sum.len() / win;
-    if nw < 3 {
-        return (0, signed(x.len()), false, false);
+/// What of a copy sounds: its windows of [`SOUND_WIN`] samples within
+/// 50 dB of its loudest, and where its music starts and stops.
+struct Sounding {
+    /// How many windows sound before each window, and before the last
+    /// one's end.
+    before: Vec<usize>,
+    /// Its music's first sample, and the sample after its last.
+    start: i64,
+    end: i64,
+    /// Whether its music starts, and stops, at full level, within 12 dB
+    /// of the median from its first window to its last: cut, not faded.
+    cut_start: bool,
+    cut_end: bool,
+}
+
+impl Sounding {
+    /// Read off the sum of a copy's channels at every 4th sample.
+    fn of(x: &[[f64; 2]]) -> Self {
+        let sum: Vec<f64> = x.iter().step_by(4).map(|f| f[0] + f[1]).collect();
+        let win = SOUND_WIN / 4;
+        let lv: Vec<f64> = (0..sum.len() / win)
+            .map(|i| {
+                10.0 * (sum[i * win..(i + 1) * win]
+                    .iter()
+                    .map(|v| v * v)
+                    .sum::<f64>()
+                    / real(win)
+                    + 1e-20)
+                    .log10()
+            })
+            .collect();
+        let top = lv.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let on: Vec<bool> = lv.iter().map(|&l| l > top - 50.0).collect();
+        let mut before = vec![0];
+        for (w, &sounds) in on.iter().enumerate() {
+            before.push(before[w] + usize::from(sounds));
+        }
+        let ends = (on.iter().position(|&o| o)).zip(on.iter().rposition(|&o| o));
+        let Some((first, last)) = ends.filter(|_| lv.len() >= 3) else {
+            return Self {
+                before,
+                start: 0,
+                end: signed(x.len()),
+                cut_start: false,
+                cut_end: false,
+            };
+        };
+        let med = median(&lv[first..=last]);
+        Self {
+            before,
+            start: signed(first * SOUND_WIN),
+            end: signed((last + 1) * SOUND_WIN),
+            cut_start: lv[first] >= med - 12.0,
+            cut_end: lv[last] >= med - 12.0,
+        }
     }
-    let lv: Vec<f64> = (0..nw)
-        .map(|i| {
-            10.0 * (sum[i * win..(i + 1) * win]
-                .iter()
-                .map(|v| v * v)
-                .sum::<f64>()
-                / real(win)
-                + 1e-20)
-                .log10()
-        })
-        .collect();
-    let top = lv.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let on: Vec<usize> = (0..nw).filter(|&i| lv[i] > top - 50.0).collect();
-    let (Some(&first), Some(&last)) = (on.first(), on.last()) else {
-        return (0, signed(x.len()), false, false);
-    };
-    let med = median(&lv[first..=last]);
-    (
-        signed(first * win * 4),
-        signed((last + 1) * win * 4),
-        lv[first] >= med - 12.0,
-        lv[last] >= med - 12.0,
-    )
+
+    /// The samples of music it holds from sample `from` to sample `to`,
+    /// counted by whole windows: silence between them counts for nothing.
+    fn music(&self, from: i64, to: i64) -> i64 {
+        let window = |t: i64| (t.max(0) as usize / SOUND_WIN).min(self.before.len() - 1);
+        let (first, past) = (window(from), window(to));
+        signed(self.before[past].saturating_sub(self.before[first]) * SOUND_WIN)
+    }
 }
 
 /// Copy `i`'s sample `t` mapped into copy `j` through the segment nearest
@@ -657,24 +701,12 @@ fn local_rms(x: &[[f64; 2]], t: usize) -> f64 {
     }
 }
 
-/// Whether copy `i` is cut short of its `mates`: lacking more of the span
-/// they sound over than [`INCOMPLETE_S`] and a tenth of it, counted on
-/// the sides where its own music is cut.
-fn truncated(spans: &[(i64, i64, bool, bool)], i: usize, mates: &[usize]) -> Option<Broken> {
-    let (start, end, cut_start, cut_end) = spans[i];
-    let first = mates.iter().map(|&j| spans[j].0).min()?;
-    let last = mates.iter().map(|&j| spans[j].1).max()?;
-    let whole = last.max(end) - first.min(start);
-    let (lacks_start, lacks_end) = ((start - first).max(0), (last - end).max(0));
-    let cut = lacks_start * i64::from(cut_start) + lacks_end * i64::from(cut_end);
-    (cut as f64 > (INCOMPLETE_S * FS).max(0.1 * whole as f64)).then(|| Broken::Truncated {
-        seconds: ((lacks_start + lacks_end) as f64 / FS).round() as u32,
-    })
-}
-
-/// What the searches for dropouts and clicks read of every copy.
+/// What the searches for truncation, dropouts and clicks read of every
+/// copy.
 struct Copies<'a> {
     xs: &'a [Frames],
+    /// What of each copy sounds ([`Sounding`]).
+    sounding: Vec<Sounding>,
     /// Each copy's level per 10 ms ([`env`]).
     envs: Vec<Vec<f64>>,
     /// Each copy high-passed ([`hp`]).
@@ -688,6 +720,32 @@ impl Copies<'_> {
     fn place(&self, i: usize, j: usize, t: i64) -> Option<i64> {
         let guess = map_lag(&self.lags, i, j, t as f64);
         verify(&self.xs[i], &self.xs[j], t, guess)
+    }
+
+    /// Whether copy `i` is cut short of its `mates`: lacking more music
+    /// than [`INCOMPLETE_S`] and a tenth of the song, counted on the sides
+    /// where its own music is cut, that a mate sounds before where the
+    /// copy's music starts or after where it stops. Each end is placed in
+    /// each mate [`END_IN_S`] inside the copy's music, and a mate the end
+    /// does not line up with there counts for nothing on that side.
+    fn truncated(&self, i: usize, mates: &[usize]) -> Option<Broken> {
+        let own = &self.sounding[i];
+        let inside = (END_IN_S * FS) as i64;
+        let (mut lacks_start, mut lacks_end) = (0, 0);
+        for &j in mates {
+            let mate = &self.sounding[j];
+            if let Some(there) = self.place(i, j, own.start + inside) {
+                lacks_start = lacks_start.max(mate.music(0, there - inside));
+            }
+            if let Some(there) = self.place(i, j, own.end - inside) {
+                lacks_end = lacks_end.max(mate.music(there + inside, i64::MAX));
+            }
+        }
+        let whole = own.music(0, i64::MAX) + lacks_start + lacks_end;
+        let cut = lacks_start * i64::from(own.cut_start) + lacks_end * i64::from(own.cut_end);
+        (cut as f64 > (INCOMPLETE_S * FS).max(0.1 * whole as f64)).then(|| Broken::Truncated {
+            seconds: ((lacks_start + lacks_end) as f64 / FS).round() as u32,
+        })
     }
 
     /// The gaps of copy `i` that one of its `mates` plays through.
@@ -782,17 +840,6 @@ fn integrity(
         .iter()
         .flat_map(|g| g.iter().map(move |&i| (i, g)))
         .collect();
-    let spans: Vec<(i64, i64, bool, bool)> = (0..found.k)
-        .map(|i| {
-            let (start, end, cut_start, cut_end) = edges_abrupt(&xs[i]);
-            let lag = if found.align[i].anchor {
-                0
-            } else {
-                (found.align[i].lag_s * FS).round_ties_even() as i64
-            };
-            (start - lag, end - lag, cut_start, cut_end)
-        })
-        .collect();
     let segments = |j: usize| {
         let whole = &found.align[j];
         if whole.segments.is_empty() {
@@ -803,6 +850,7 @@ fn integrity(
     };
     let copies = Copies {
         xs,
+        sounding: crate::parallel::map(xs, crate::parallel::builds(), |x| Sounding::of(x)),
         envs: crate::parallel::map(xs, crate::parallel::builds(), |x| env(x)),
         highs: crate::parallel::map(xs, crate::parallel::builds(), |x| hp(x)),
         lags: (0..found.k)
@@ -827,7 +875,8 @@ fn integrity(
         let full: Vec<usize> = (mates.iter().copied())
             .filter(|&j| found.edge_hz[j].unwrap_or(20000.0) >= 12000.0)
             .collect();
-        truncated(&spans, i, &mates)
+        copies
+            .truncated(i, &mates)
             .or_else(|| copies.dropouts(i, &mates))
             .or_else(|| copies.clicks(i, &full))
     })

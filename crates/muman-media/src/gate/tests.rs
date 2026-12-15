@@ -117,6 +117,48 @@ fn music_cut_off_at_full_level_is_truncated() {
     );
 }
 
+/// `x` with `seconds` of silence put in at `at` seconds, as an edit puts
+/// it.
+fn with_silence(x: &[[f64; 2]], at: f64, seconds: f64) -> Frames {
+    let at = (at * FS) as usize;
+    let mut y = x[..at].to_vec();
+    y.extend(vec![[0.0; 2]; (seconds * FS) as usize]);
+    y.extend_from_slice(&x[at..]);
+    y
+}
+
+#[test]
+fn silence_put_into_a_mate_cuts_no_whole_copy_short() {
+    let x = music(75.0, 31);
+    let g = analyze(vec![x.clone(), with_silence(&x, 30.0, 20.0)]);
+    assert_eq!(g.master, [0, 0]);
+    assert_eq!(g.broken[0], None, "{g:?}");
+}
+
+#[test]
+fn silence_put_in_before_every_segment_cuts_no_whole_copy_short() {
+    let x = music(75.0, 32);
+    let g = analyze(vec![x.clone(), with_silence(&x, 10.0, 20.0)]);
+    assert_eq!(g.broken[0], None, "{g:?}");
+}
+
+#[test]
+fn a_passage_cut_from_a_mate_cuts_no_whole_copy_short() {
+    let x = music(75.0, 33);
+    let mut cut = x[..20 * 48_000].to_vec();
+    cut.extend_from_slice(&x[35 * 48_000..]);
+    let g = analyze(vec![x.clone(), noisy(&x, 0.001, 3), cut]);
+    assert_eq!(g.broken[..2], [None, None], "{g:?}");
+}
+
+#[test]
+fn a_whole_song_cut_off_at_full_level_is_truncated() {
+    let x = music(85.0, 34);
+    let g = analyze(vec![x.clone(), noisy(&x[..65 * 48_000], 0.001, 3)]);
+    assert_eq!(g.master, [0, 0]);
+    assert_eq!(g.broken, [None, Some(Broken::Truncated { seconds: 20 })]);
+}
+
 #[test]
 fn the_order_copies_come_in_changes_nothing() {
     let x = music(5.0, 27);
