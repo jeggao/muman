@@ -498,10 +498,17 @@ impl Facts {
             || (self.hash_method == BEFORE_LISTED && self.served.is_none())
     }
 
-    /// What the integrity measure found of its audio, by today's method.
+    /// What the integrity measure found of its audio, by today's method,
+    /// or by one before whose values stand: of FLAC outside a FLAC file,
+    /// none from before it was held to its STREAMINFO
+    /// ([`integrity::BEFORE_STREAMINFO`]).
     #[must_use]
     pub fn integrity(&self) -> Option<&integrity::Measure> {
-        self.audio.as_ref()?.analysis.integrity()
+        let audio = self.audio.as_ref()?;
+        audio
+            .analysis
+            .integrity()
+            .filter(|_| !audio.streaminfo_unheld())
     }
 
     /// What its audio lacks, as [`crate::integrity`] judges it: the one place a
@@ -546,10 +553,15 @@ impl Facts {
     /// The analyses of `wanted` the audio lacks; none for no audio.
     #[must_use]
     pub fn unanalyzed(&self, wanted: &[analysis::Kind]) -> Vec<analysis::Kind> {
-        self.audio
-            .as_ref()
-            .map(|a| a.analysis.stale(wanted))
-            .unwrap_or_default()
+        let Some(audio) = &self.audio else {
+            return Vec::new();
+        };
+        let mut stale = audio.analysis.stale(wanted);
+        let integrity = analysis::Kind::Integrity;
+        if wanted.contains(&integrity) && !stale.contains(&integrity) && audio.streaminfo_unheld() {
+            stale.push(integrity);
+        }
+        stale
     }
 
     /// Whether its pictures' looks were taken the way they are now.
@@ -654,6 +666,20 @@ impl AudioFacts {
     #[must_use]
     pub fn is_lossless(&self) -> bool {
         crate::codec::is_lossless_name(&self.codec, self.profile.as_deref())
+    }
+
+    /// Whether its integrity is a measure standing from before FLAC was
+    /// held to its STREAMINFO in any container
+    /// ([`integrity::BEFORE_STREAMINFO`]), of FLAC it did not hold to the
+    /// sample: FLAC outside a FLAC file, of which a remux of a download
+    /// cut short stated only what came. It is measured again; every other
+    /// such measure stands.
+    fn streaminfo_unheld(&self) -> bool {
+        let before = [integrity::BEFORE_STREAMINFO, integrity::BEFORE_UNTAGGED];
+        self.codec == "flac"
+            && (self.analysis.integrity.as_ref()).is_some_and(|m| {
+                before.contains(&m.method.as_str()) && m.value.as_ref().is_some_and(|v| !v.exact)
+            })
     }
 
     /// What its measures show it holds less of than it declares, where it
@@ -1618,10 +1644,7 @@ fn media<R: Runner>(
     let found = Found {
         said: probed.audio.as_ref().and_then(|a| a.duration),
         guessed: probed.guessed,
-        exact: probed
-            .audio
-            .as_ref()
-            .is_some_and(|a| integrity::exact(&probed.format, &a.codec)),
+        exact: probed.audio.as_ref().is_some_and(|a| a.exact),
         timeline,
     };
     let sounding = pass.sounding();
@@ -1934,13 +1957,11 @@ pub fn analyze<R: Runner>(
     let found = if integrity {
         let probed = probe::read(runner, &located.path).ok();
         let guessed = probed.as_ref().is_some_and(|p| p.guessed);
-        let exact = probed
-            .as_ref()
-            .is_some_and(|p| integrity::exact(&p.format, &audio.codec));
-        let said = probed
+        let stream = probed
             .and_then(|p| p.audio)
-            .filter(|a| a.index == audio.index)
-            .and_then(|a| a.duration);
+            .filter(|a| a.index == audio.index);
+        let exact = stream.as_ref().is_some_and(|a| a.exact);
+        let said = stream.and_then(|a| a.duration);
         let timeline = wrote(&packets)
             .then(|| std::fs::read_to_string(&packets).ok())
             .flatten()
@@ -1994,7 +2015,7 @@ pub fn integrity<R: Runner>(
     let found = Found {
         said: audio.duration,
         guessed: probed.guessed,
-        exact: integrity::exact(&probed.format, &audio.codec),
+        exact: audio.exact,
         timeline,
     };
     Ok(pass.finish(&found).integrity().copied())

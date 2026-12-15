@@ -29,9 +29,12 @@
 //! until the file changes; but a stream of which the integrity method
 //! before tags were left out ([`integrity::BEFORE_UNTAGGED`]) read
 //! nothing may be one its tags hid, and is read again for every kind that
-//! found nothing in it. A decode stopped by chance, as by a signal,
-//! says nothing of the file and records nothing: [`crate::facts`] fails
-//! the measure, and the next run takes it again.
+//! found nothing in it. What the integrity method before FLAC was held to
+//! its STREAMINFO in any container ([`integrity::BEFORE_STREAMINFO`])
+//! found stands, but of FLAC outside a FLAC file, which
+//! [`crate::facts::AudioFacts`] measures again. A decode stopped by
+//! chance, as by a signal, says nothing of the file and records nothing:
+//! [`crate::facts`] fails the measure, and the next run takes it again.
 //!
 //! Every decoded sample is taken as [`clean`] makes it, here, in the
 //! excerpts [`crate::quality`] measures and in the copies [`crate::gate`]
@@ -149,7 +152,8 @@ impl Analysis {
     /// The kinds of `wanted` this analysis lacks, or holds by another
     /// method whose measure does not stand for today's, or found nothing
     /// of in a stream that [`integrity::BEFORE_UNTAGGED`] read nothing of.
-    /// An integrity measure by that method that found a value stands.
+    /// An integrity measure by [`integrity::BEFORE_STREAMINFO`] stands, as
+    /// one by [`integrity::BEFORE_UNTAGGED`] that found a value does.
     #[must_use]
     pub fn stale(&self, wanted: &[Kind]) -> Vec<Kind> {
         let unread_before = self
@@ -169,6 +173,7 @@ impl Analysis {
                     Kind::Loudness => self.loudness.as_ref().is_some_and(loudness::holds),
                     Kind::Integrity => {
                         method == Some(kind.method())
+                            || method == Some(integrity::BEFORE_STREAMINFO)
                             || (method == Some(integrity::BEFORE_UNTAGGED) && found)
                     }
                     Kind::Dynamics => method == Some(kind.method()),
@@ -189,12 +194,18 @@ impl Analysis {
     }
 
     /// What the integrity measure found, if it was by today's method, or
-    /// by [`integrity::BEFORE_UNTAGGED`], whose values stand.
+    /// by [`integrity::BEFORE_STREAMINFO`] or
+    /// [`integrity::BEFORE_UNTAGGED`], whose values stand.
     #[must_use]
     pub fn integrity(&self) -> Option<&integrity::Measure> {
+        let standing = [
+            integrity::METHOD,
+            integrity::BEFORE_STREAMINFO,
+            integrity::BEFORE_UNTAGGED,
+        ];
         self.integrity
             .as_ref()
-            .filter(|m| m.method == integrity::METHOD || m.method == integrity::BEFORE_UNTAGGED)
+            .filter(|m| standing.contains(&m.method.as_str()))
             .and_then(|m| m.value.as_ref())
     }
 
@@ -635,6 +646,18 @@ mod tests {
         };
         assert_eq!(silent.stale(&all), [] as [Kind; 0], "what it read stands");
         assert_eq!(silent.integrity(), Some(&measure));
+        let before_streaminfo = |value| Analysis {
+            integrity: Some(Measured {
+                method: integrity::BEFORE_STREAMINFO.into(),
+                value,
+            }),
+            ..silent.clone()
+        };
+        for value in [Some(measure), None] {
+            let stands = before_streaminfo(value);
+            assert_eq!(stands.stale(&all), [] as [Kind; 0], "{value:?}");
+            assert_eq!(stands.integrity(), value.as_ref());
+        }
     }
 
     #[test]

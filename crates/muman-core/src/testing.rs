@@ -69,6 +69,28 @@ pub const FLAC: &str = r#"{"streams": [
      "disposition": {"attached_pic": 1}}
 ], "format": {"format_name": "flac", "duration": "200.0", "tags": {"TITLE": "Song", "ARTIST": "Artist", "ALBUM": "Record", "track": "2"}}}"#;
 
+/// ffprobe's dump of the private data of a FLAC stream yt-dlp remuxed
+/// into Matroska: the STREAMINFO of the file it fetched, 264,600 samples
+/// at 44.1 kHz, 6 s, which a server sending the file's first half sent
+/// whole.
+pub const STREAMINFO_6S: &str = "\n00000000: 1200 1200 0002 5000 0518 0ac4 42f0 0004  \
+    ......P.....B...\n00000010: 0998 8370 3eda accb d5a7 8797 8b39 706f  ...p>........9po\n\
+    00000020: 591f                                     Y.\n";
+
+/// ffprobe's JSON of a FLAC stream in Matroska whose private data
+/// `-show_data` dumps as `streaminfo`, and whose packets run `held`
+/// seconds, as the remux states.
+#[must_use]
+pub fn remuxed_flac(streaminfo: &str, held: f64) -> String {
+    serde_json::json!({
+        "streams": [{"index": 0, "codec_type": "audio", "codec_name": "flac",
+            "sample_rate": "44100", "channels": 2, "extradata": streaminfo,
+            "tags": {"DURATION": format!("00:00:{held:012.9}")}}],
+        "format": {"format_name": "matroska,webm", "duration": held.to_string()}
+    })
+    .to_string()
+}
+
 pub const INFO: &str = r#"{"id": "aaaaaaaaaaa", "title": "Song / Wren", "uploader": "Hoshi7ne",
     "upload_date": "20260527", "subtitles": {"en": [{"name": "English"}]}}"#;
 

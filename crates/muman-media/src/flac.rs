@@ -18,6 +18,11 @@
 //! read is left as it is, as a file cut off in its last frame. Nothing but
 //! those 36 bits changes: the MD5 of the audio, which 0 says is unknown
 //! alike, is left as it is.
+//!
+//! A container holding FLAC keeps STREAMINFO as the codec's own data, and
+//! a remux copies it as it is: [`stated_seconds`] reads the length it
+//! states, which [`crate::probe::read`] holds the stream to wherever it
+//! is held.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -71,6 +76,22 @@ pub fn state_samples<F: Read + Write + Seek>(file: &mut F) -> Result<Option<u64>
     file.seek(SeekFrom::Start(STREAMINFO_AT + SAMPLES_AT as u64))?;
     file.write_all(&field)?;
     Ok(Some(total))
+}
+
+/// Seconds STREAMINFO `info` states: its samples over its rate, as a
+/// container holding FLAC keeps the block as the codec's own data, after
+/// `fLaC` and the block's header or without them. `None` where it counts
+/// no samples, as a FLAC encoded into a pipe, or is too short to be one.
+#[must_use]
+pub fn stated_seconds(info: &[u8]) -> Option<f64> {
+    let info = match info.strip_prefix(b"fLaC") {
+        Some(blocks) => blocks.get(STREAMINFO_AT as usize - 4..)?,
+        None => info,
+    };
+    let info = info.get(..STREAMINFO_LEN)?;
+    let rate = (u32::from(info[10]) << 12) | (u32::from(info[11]) << 4) | u32::from(info[12] >> 4);
+    let samples = samples(info);
+    (rate > 0 && samples > 0).then(|| samples as f64 / f64::from(rate))
 }
 
 /// The 36-bit sample count of STREAMINFO `info`.
@@ -266,6 +287,20 @@ mod tests {
             "its last frame could not be read"
         );
         assert!(state_samples(&mut Cursor::new(b"OggS".repeat(20))).is_err());
+    }
+
+    #[test]
+    fn a_streaminfo_states_its_samples_over_its_rate_with_its_marker_or_without() {
+        let file = flac(300 * 4096 + 1000, &[]);
+        let seconds = (300.0 * 4096.0 + 1000.0) / 44_100.0;
+        assert_eq!(stated_seconds(&file), Some(seconds));
+        assert_eq!(stated_seconds(&file[8..]), Some(seconds));
+        assert_eq!(stated_seconds(&flac(0, &[])[8..]), None, "no count");
+        assert_eq!(stated_seconds(&file[8..30]), None, "cut short");
+        let mut no_rate = file[8..].to_vec();
+        no_rate[10..12].fill(0);
+        no_rate[12] &= 0x0F;
+        assert_eq!(stated_seconds(&no_rate), None, "no rate");
     }
 
     #[test]

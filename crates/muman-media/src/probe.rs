@@ -53,6 +53,22 @@
 //! muxer may write as anything. An MP3 in WAVE of 90 s whose header said
 //! 27 kb/s for its 112 read as 359 s. A file of these four whose header
 //! cannot be read states nothing muman can confirm.
+//!
+//! A FLAC stream states its samples in its STREAMINFO whatever holds it,
+//! and a remux keeps that block as the codec's own data where the new
+//! container's length is what the packets copied run to. yt-dlp remuxes
+//! each download into Matroska, so a file whose server sent its first
+//! half and said no more was to come, as one stating a short
+//! `Content-Length` or none, is kept stating only the half, which its
+//! packets and its decode agree with. [`read`] holds such a stream to
+//! what its STREAMINFO states, where that is more, read by one ffprobe
+//! run of its own ([`streaminfo`]): `-show_data` in the run every source
+//! takes would dump every stream's data, a Matroska attachment's whole
+//! bytes among them, a 400 KB info JSON as 1.7 MB of text. An MP3's Xing
+//! tag, which ffmpeg reads rather than copies, and a WAVE's header do not
+//! outlive the remux, and Ogg states no length a cut shows: a download of
+//! those cut short so is found by its site's stated length alone, where
+//! it states one ([`crate::integrity`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,7 +84,7 @@ use crate::runner::Runner;
 /// Names which audio stream is taken and what is read of it and of the
 /// file; facts read by another are made again, so changing any means
 /// changing this. What only a versioned analysis reads, as the integrity
-/// measure reads [`Audio::duration`], [`Probed::format`] and
+/// measure reads [`Audio::duration`], [`Audio::exact`] and
 /// [`Probed::guessed`], is versioned by that analysis instead, and caught
 /// up without measuring every source again.
 pub const METHOD: &str = "probe/3";
@@ -90,9 +106,17 @@ pub struct Audio {
     /// Whether samples decode as floating point.
     pub float: bool,
     /// Seconds, the stream's own length: its `duration`, else the
-    /// `DURATION` tag Matroska keeps for each stream. The file's length
-    /// counts every stream, a subtitle running past the audio too.
+    /// `DURATION` tag Matroska keeps for each stream; as [`read`] gives
+    /// it, a FLAC stream's STREAMINFO where that states more. The file's
+    /// length counts every stream, a subtitle running past the audio too.
     pub duration: Option<f64>,
+    /// Whether its lengths are held to the sample
+    /// ([`crate::integrity::Measure::exact`]): of a format that states its
+    /// length in samples and lists each packet's
+    /// ([`crate::integrity::exact`]), or, as [`read`] gives it, FLAC whose
+    /// STREAMINFO states its samples, every frame stating its own, in any
+    /// container.
+    pub exact: bool,
 }
 
 impl Audio {
@@ -276,6 +300,9 @@ struct Stream {
     disposition: BTreeMap<String, i64>,
     #[serde(default)]
     tags: BTreeMap<String, String>,
+    /// The codec's own data as `-show_data` dumps it.
+    #[serde(default)]
+    extradata: Option<String>,
 }
 
 impl Stream {
@@ -313,6 +340,7 @@ impl Stream {
                 .and_then(|d| d.parse().ok())
                 .or_else(|| self.tag("DURATION").as_deref().and_then(clock_seconds))
                 .filter(|d: &f64| d.is_finite() && *d >= 0.0),
+            exact: false,
         }
     }
 
@@ -398,7 +426,64 @@ pub fn read<R: Runner>(runner: &R, path: &Path) -> Result<Probed> {
             }
         }
     }
+    if let Some(audio) = &mut probed.audio
+        && audio.codec == "flac"
+        && probed.format != "flac"
+        && let Some(seconds) = streaminfo(runner, path, audio.index)
+    {
+        audio.exact = true;
+        if audio.duration.is_none_or(|d| seconds > d) {
+            audio.duration = Some(seconds);
+        }
+    }
     Ok(probed)
+}
+
+/// Seconds the STREAMINFO of the FLAC stream at `index` of `path` states,
+/// by one ffprobe run dumping that stream's own data alone; `None` where
+/// it counts no samples or cannot be read, the container's length
+/// standing.
+fn streaminfo<R: Runner>(runner: &R, path: &Path, index: u32) -> Option<f64> {
+    let mut cmd: Vec<OsString> = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-select_streams",
+        &index.to_string(),
+        "-show_entries",
+        "stream=index,extradata",
+        "-show_data",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    cmd.extend(crate::ffmpeg::Input::from(path).args());
+    let probe: Probe = serde_json::from_slice(&runner.output(&cmd).ok()?).ok()?;
+    let stream = probe.streams.into_iter().find(|s| s.index == index)?;
+    crate::flac::stated_seconds(&dumped(stream.extradata.as_deref()?)?)
+}
+
+/// The bytes ffprobe's `-show_data` dumps: lines of an offset, then up to
+/// 16 bytes in hex, two to a group, then two spaces or more and the bytes
+/// as text.
+fn dumped(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (_, rest) = line.split_once(": ")?;
+        let hex = rest.split("  ").next().unwrap_or_default();
+        for group in hex.split_whitespace() {
+            let pairs = group.as_bytes().chunks_exact(2);
+            if !pairs.remainder().is_empty() {
+                return None;
+            }
+            for pair in pairs {
+                bytes.push(u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
+            }
+        }
+    }
+    Some(bytes)
 }
 
 /// ffprobe's names of the formats whose header states the audio's length,
@@ -757,7 +842,8 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
                 unreadable.get_or_insert(stream.codec_name);
             }
             "audio" => {
-                let audio = stream.audio();
+                let mut audio = stream.audio();
+                audio.exact = crate::integrity::exact(&probed.format, &audio.codec);
                 let rank = |a: &Audio| (a.is_lossless(), a.channels, a.sample_rate);
                 if probed
                     .audio
@@ -1174,6 +1260,61 @@ mod tests {
         assert_eq!(probed.audio.unwrap().duration, Some(62.0));
     }
 
+    #[test]
+    fn a_flac_stream_states_its_length_in_its_streaminfo_wherever_it_is_held() {
+        use crate::testing::{Fake, STREAMINFO_6S, remuxed_flac};
+
+        let path = Path::new("Lantern Weather [vid00000001].mkv");
+        let read_as = |json: &str| {
+            let fake = Fake::default().probe(".mkv", json);
+            let probed = read(&fake, path).unwrap();
+            assert!(fake.ran("-show_data"), "{:?}", fake.calls());
+            probed
+        };
+        let half = read_as(&remuxed_flac(STREAMINFO_6S, 2.716));
+        let audio = half.audio.unwrap();
+        assert_eq!(
+            audio.duration,
+            Some(6.0),
+            "the 264,600 samples its STREAMINFO states, not the 2.716 s its remux ran to"
+        );
+        assert!(audio.exact, "each FLAC frame states its samples");
+        assert_eq!(half.duration, Some(2.716), "the file's, as its packets run");
+        let whole = read_as(&remuxed_flac(STREAMINFO_6S, 6.0)).audio.unwrap();
+        assert_eq!((whole.duration, whole.exact), (Some(6.0), true));
+        let stated_less = read_as(&remuxed_flac(STREAMINFO_6S, 7.5)).audio.unwrap();
+        assert_eq!(
+            (stated_less.duration, stated_less.exact),
+            (Some(7.5), true),
+            "its packets run past a count stated short"
+        );
+        let uncounted = STREAMINFO_6S
+            .replace("42f0 0004", "42f0 0000")
+            .replace("0998 8370", "0000 8370");
+        let piped = read_as(&remuxed_flac(&uncounted, 2.716)).audio.unwrap();
+        assert_eq!((piped.duration, piped.exact), (Some(2.716), false));
+
+        let fake = Fake::default();
+        let opus = read(&fake, path).unwrap().audio.unwrap();
+        assert!(!opus.exact && !fake.ran("-show_data"), "no FLAC, no run");
+        let fake = Fake::default().probe(".flac", crate::testing::FLAC);
+        let own = read(&fake, Path::new("Lantern Weather.flac")).unwrap();
+        assert!(own.audio.unwrap().exact);
+        assert!(!fake.ran("-show_data"), "ffprobe reads a FLAC file's own");
+    }
+
+    #[test]
+    fn data_is_read_from_ffprobe_s_dump_of_it() {
+        let opus_head = "\n00000000: 4f70 7573 4865 6164 0102 3801 80bb 0000  OpusHead..8.....\n\
+                         00000010: 0000 00                                  ...\n";
+        let bytes = dumped(opus_head).unwrap();
+        assert_eq!((bytes.len(), &bytes[..8]), (19, &b"OpusHead"[..]));
+        let streaminfo = dumped(crate::testing::STREAMINFO_6S).unwrap();
+        assert_eq!(crate::flac::stated_seconds(&streaminfo), Some(6.0));
+        assert_eq!(dumped("00000000: 4f7"), None);
+        assert_eq!(dumped("no offset"), None);
+    }
+
     // Trimmed from ffprobe on a real yt-dlp original.
     const FIXTURE: &str = r#"{"streams": [
         {"index": 0, "codec_name": "vp9", "codec_type": "video", "width": 1920, "height": 1080},
@@ -1205,6 +1346,7 @@ mod tests {
                 bits: 0,
                 float: false,
                 duration: Some(224.261),
+                exact: false,
             })
         );
         assert_eq!(o.subtitles.len(), 2);
@@ -1485,10 +1627,12 @@ mod tests {
     ];
 
     /// What probing reads of [`SAMPLES`] and the shared fixtures, with
-    /// [`METHOD`].
+    /// [`METHOD`]. It counts [`Audio::exact`] too, which only the
+    /// integrity measure reads, so that measure's method rose for it and
+    /// this one did not.
     const WRITTEN: (&str, &str) = (
         "probe/3",
-        "156e8f078cc6f4601b01c564a6fcfea2e984247747ba318a80e1c9e35af8434a",
+        "27bc3e2c1a427b75eb8ee69a745681315ec159b6e0ea672f40b9242dad4c3620",
     );
 
     #[test]

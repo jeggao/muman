@@ -440,8 +440,8 @@ Decoding every source whole once, muman finds two kinds of damage:
   Only a format known to state its length is held to it, as FLAC, MP4,
   Matroska or WavPack, an MP3 only with a Xing or VBRI header it runs no
   more than a 16th past, and a WAVE only of PCM or with a `fact` chunk:
-  lossless audio counted in samples, as FLAC or PCM, to the sample, any
-  other to a second. A raw AAC or AC-3 stream plays to its last packet.
+  lossless audio counted in samples, FLAC in any file, to the sample,
+  others to a second. A raw AAC or AC-3 stream plays to its last packet.
 - **Missing:** less audio decodes than the packets span, as from holes a
   download that lost pieces leaves, or packets too corrupt to decode.
 

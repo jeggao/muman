@@ -843,6 +843,93 @@ fn a_flac_cut_off_under_a_second_short_is_cut_off() {
     );
 }
 
+#[test]
+fn a_flac_remuxed_into_matroska_is_held_to_the_length_its_streaminfo_states() {
+    use crate::testing::{STREAMINFO_6S, remuxed_flac};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "Generic/Lantern Weather [vid00000001].mkv");
+    let wanted = [crate::analysis::Kind::Integrity];
+    // Half its bytes came, its last frame broken: the remux ran to 3 s.
+    let half = Fake {
+        held: vec![("Lantern".into(), 3)],
+        wavs: vec![("Lantern".into(), wav_of(2.9))],
+        ..Fake::default()
+    }
+    .probe("Lantern", &remuxed_flac(STREAMINFO_6S, 3.0));
+    let facts = gather(&half, &source, &dir.path().join("half"), &wanted).unwrap();
+    assert_eq!(
+        facts.damage(),
+        Some(crate::integrity::Damage::Cut {
+            said: 6.0,
+            ends: 3.0
+        })
+    );
+    assert_eq!(facts.length(), Some(3.0));
+
+    let mut list = "#tb 0: 1/1000\n".to_string();
+    for pts in (0..5800).step_by(20) {
+        let _ = writeln!(list, "0, {pts}, {pts}, 20, 300, 0x0");
+    }
+    let short = Fake {
+        timelines: vec![("Lantern".into(), list)],
+        wavs: vec![("Lantern".into(), wav_of(5.8))],
+        ..Fake::default()
+    }
+    .probe("Lantern", &remuxed_flac(STREAMINFO_6S, 5.8));
+    let facts = gather(&short, &source, &dir.path().join("short"), &wanted).unwrap();
+    assert!(
+        matches!(
+            facts.damage(),
+            Some(crate::integrity::Damage::Cut { ends, .. }) if (ends - 5.8).abs() < 1e-9
+        ),
+        "held to the sample, as FLAC is: {:?}",
+        facts.integrity()
+    );
+
+    let whole = Fake {
+        held: vec![("Lantern".into(), 6)],
+        wavs: vec![("Lantern".into(), wav_of(6.0))],
+        ..Fake::default()
+    }
+    .probe("Lantern", &remuxed_flac(STREAMINFO_6S, 6.0));
+    let facts = gather(&whole, &source, &dir.path().join("whole"), &wanted).unwrap();
+    assert_eq!((facts.damage(), facts.length()), (None, Some(6.0)));
+}
+
+#[test]
+fn a_measure_from_before_streaminfo_stands_but_of_flac_outside_a_flac_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "Generic/Lantern Weather [vid00000001].mkv");
+    let wanted = [analysis::Kind::Integrity];
+    let facts = gather(&Fake::default(), &source, &dir.path().join("s"), &wanted).unwrap();
+    let before = |method: &str, codec: &str, exact: bool| {
+        let mut f = facts.clone();
+        let audio = f.audio.as_mut().unwrap();
+        audio.codec = codec.into();
+        let measured = audio.analysis.integrity.as_mut().unwrap();
+        measured.method = method.into();
+        measured.value.as_mut().unwrap().exact = exact;
+        f
+    };
+    for method in [
+        crate::integrity::BEFORE_STREAMINFO,
+        crate::integrity::BEFORE_UNTAGGED,
+    ] {
+        for (codec, exact) in [("opus", false), ("flac", true)] {
+            let stands = before(method, codec, exact);
+            assert!(stands.unanalyzed(&wanted).is_empty(), "{method} {codec}");
+            assert!(stands.integrity().is_some(), "{method} {codec}");
+        }
+        let remuxed = before(method, "flac", false);
+        assert_eq!(remuxed.unanalyzed(&wanted), wanted, "{method}");
+        assert_eq!(remuxed.integrity(), None, "{method}");
+        assert!(!remuxed.unread_whole(), "measured again, not unread");
+    }
+    let today = before(crate::integrity::METHOD, "flac", false);
+    assert!(today.unanalyzed(&wanted).is_empty() && today.integrity().is_some());
+}
+
 /// `seconds` of quiet tone as an analysis decodes it.
 fn wav_of(seconds: f64) -> Vec<u8> {
     crate::testing::wav(

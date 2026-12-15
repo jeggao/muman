@@ -3809,6 +3809,76 @@ fn a_damaged_download_is_fetched_again_and_its_whole_copy_taken() {
 }
 
 #[test]
+fn a_direct_download_cut_short_of_its_streaminfo_is_damaged_and_fetched_again() {
+    let s = Setup::new();
+    let key = SourceKey::parse("archive.org:lantern-demos/01 Lantern Weather.flac").unwrap();
+    s.written(
+        "home/songs.toml",
+        &format!(
+            "version = 1\n\
+             [providers.youtube-music]\nenabled = false\n\
+             [providers.lrclib]\nenabled = false\n\
+             [providers.acoustid]\nenabled = false\n\
+             [providers.musicbrainz]\nenabled = false\n\
+             [providers.coverart]\nenabled = false\n\
+             [[song]]\nsources = [\"{key}\"]\n"
+        ),
+    );
+    let stored =
+        crate::store::fetched_path(&s.dir.path().join("home/sources/yt-dlp"), &key, "mkv").unwrap();
+    std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+    std::fs::write(&stored, "the first half of a FLAC, remuxed").unwrap();
+    // The server said the file ended where it stopped sending: yt-dlp took
+    // it as whole, and its remux ran as long as the 2 s it held.
+    let streaminfo = crate::testing::remuxed_flac(crate::testing::STREAMINFO_6S, 2.0);
+    let half = Fake::default().probe("Lantern", &streaminfo);
+    let (ok, text) = s.run(&half, &["sync", "--offline"]);
+    assert!(
+        text.contains(&format!(
+            "{key} holds 2 s of audio where its stream says 6 s: cut off"
+        )),
+        "{text}"
+    );
+    let state = State::load(&s.dir.path().join("home")).unwrap();
+    assert_eq!(
+        state.failures.get(&key).map(|f| f.step),
+        Some(crate::state::Step::Refetch),
+        "{ok} {text}"
+    );
+    assert!(
+        half.calls()
+            .iter()
+            .any(|c| c.windows(2).any(|w| w == ["-c:a", "flac"])),
+        "encoded, not copied stating what it lacks: {text}"
+    );
+    let (clean, report) = s.report(&half, &["check", "--decode"]);
+    assert!(
+        !clean && report.contains(&format!("Damaged audio: {key} holds 2 s")),
+        "{report}"
+    );
+
+    // As the method before measured it, by the length its remux stated.
+    let home = s.dir.path().join("home");
+    let mut state = State::load(&home).unwrap();
+    let audio = state.facts.get_mut(&key).unwrap().audio.as_mut().unwrap();
+    let measured = audio.analysis.integrity.as_mut().unwrap();
+    measured.method = crate::integrity::BEFORE_STREAMINFO.into();
+    let value = measured.value.as_mut().unwrap();
+    (value.said, value.exact) = (Some(2.0), false);
+    state.save(&home).unwrap();
+    let (_, report) = s.report(&half, &["check"]);
+    assert!(
+        report.contains("1 source(s) not checked for damage yet"),
+        "{report}"
+    );
+    let (_, text) = s.run(&half, &["sync", "--offline"]);
+    assert!(text.contains("Analyzing 1 source(s)"), "{text}");
+    let state = State::load(&home).unwrap();
+    let measure = state.facts[&key].integrity().copied();
+    assert_eq!(measure.and_then(|m| m.said), Some(6.0), "{text}");
+}
+
+#[test]
 fn a_torrent_file_holding_other_bytes_is_damaged() {
     let s = Setup::new();
     let bytes = crate::testing::metainfo("Lantern Weather", &["Paper Comets.flac"]);

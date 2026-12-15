@@ -2,7 +2,10 @@
 //! measured in the decode every source has, from three lengths no header
 //! can fake together, and a fourth from outside the file.
 //!
-//! - **Said:** the audio stream's own length, [`crate::probe::Audio::duration`].
+//! - **Said:** the audio stream's own length, [`crate::probe::Audio::duration`];
+//!   a FLAC stream's, what its STREAMINFO states where that is more, in
+//!   whatever container: a download yt-dlp remuxed into Matroska states
+//!   no more than its packets run to anywhere else.
 //!   Never the file's, which counts every stream: a `WebVTT` subtitle
 //!   running a second or two past the audio would make every such video
 //!   look cut off. Never a length ffmpeg guessed from the bitrate either,
@@ -61,7 +64,14 @@
 //! copy. A FLAC that loses only part of its last frame lists that frame
 //! whole and fails to decode it: it reads as missing that frame, not cut.
 //! ALAC in CAF is no such format: its packets list no duration, and its
-//! length counts its last packet's padding.
+//! length counts its last packet's padding. FLAC whose STREAMINFO states
+//! its samples is held to the sample in any container
+//! ([`crate::probe::Audio::exact`]): each frame states its own samples,
+//! which ffmpeg lists its packet's duration by, and Matroska rounds the
+//! times to the millisecond, well within [`EXACT_SLACK_S`]. A FLAC of 2.5
+//! to 40 s at 8 to 96 kHz, remuxed into Matroska by ffmpeg 6.1, held its
+//! three lengths within 1 ms; its first half, as a server that stopped
+//! there sent it, said 6 s in its STREAMINFO and ran to 2.716 s.
 //!
 //! A hole reads as a cut where nothing times the packets after it. An
 //! MP3's frames carry no times, so ffmpeg times each by the frames before
@@ -80,12 +90,19 @@ use serde::{Deserialize, Serialize};
 use crate::source::SourceKey;
 
 /// Names the measure; a measure by another is taken again, but for one
-/// by [`BEFORE_UNTAGGED`] that found a value.
-pub const METHOD: &str = "integrity/9";
+/// by [`BEFORE_STREAMINFO`], or by [`BEFORE_UNTAGGED`] that found a value.
+pub const METHOD: &str = "integrity/10";
+
+/// [`METHOD`] before a FLAC stream was held to its STREAMINFO wherever it
+/// is held: what it found stands, but of FLAC it did not hold to the
+/// sample, FLAC in another container, which is measured again
+/// ([`crate::facts::AudioFacts`]).
+pub const BEFORE_STREAMINFO: &str = "integrity/9";
 
 /// [`METHOD`] before the stream analyzed was written with no tags, whose
 /// header a source's tags could leave unread ([`crate::analysis`]): what
-/// it found stands, and a stream it read nothing of is read again.
+/// it found stands, as by [`BEFORE_STREAMINFO`], and a stream it read
+/// nothing of is read again.
 pub const BEFORE_UNTAGGED: &str = "integrity/8";
 
 /// Seconds the lengths may differ by before a source counts as damaged:
@@ -138,7 +155,8 @@ pub struct Measure {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guessed: bool,
     /// Whether the file states its length in samples and lists each
-    /// packet's ([`exact`]), so that its lengths are held to the sample.
+    /// packet's ([`crate::probe::Audio::exact`]), so that its lengths are
+    /// held to the sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exact: bool,
     pub decoded: f64,
@@ -348,13 +366,16 @@ pub struct Found {
     pub said: Option<f64>,
     /// Whether ffprobe only guessed it ([`crate::probe::Probed::guessed`]).
     pub guessed: bool,
-    /// Whether the format is held to the sample ([`exact`]).
+    /// Whether the stream is held to the sample
+    /// ([`crate::probe::Audio::exact`]).
     pub exact: bool,
     pub timeline: Option<Timeline>,
 }
 
 /// Whether audio of `codec` in a file of `format`, as ffprobe names them,
-/// is held to the sample ([`Measure::exact`]).
+/// is held to the sample by its format ([`Measure::exact`]); FLAC in
+/// another is where its STREAMINFO states its samples
+/// ([`crate::probe::read`]).
 #[must_use]
 pub fn exact(format: &str, codec: &str) -> bool {
     EXACT.contains(&format) || (EXACT_PCM.contains(&format) && codec.starts_with("pcm_"))
@@ -693,10 +714,12 @@ mod tests {
     /// sample. Version 9 measures as 8 did, from a stream written with no
     /// tags, and from probes that read a WAVE or CAF header by its first
     /// `fmt` or `desc` chunk alone, as ffmpeg does, and a CAF stating more
-    /// frames than 64 bits hold as stating none.
+    /// frames than 64 bits hold as stating none. Version 10 measures as 9
+    /// did, from probes that hold a FLAC stream to its STREAMINFO in any
+    /// container.
     const WRITTEN: (&str, &str) = (
-        "integrity/9",
-        "889b9baced99efca16dfca2003baf58a7bfedb8e76da0791ec2c2eef69c0ffc7",
+        "integrity/10",
+        "da715b5f7bcc731067cce6256bb9d7b58da70062e4bdc6e0ebed6ac0be4c5790",
     );
 
     #[test]

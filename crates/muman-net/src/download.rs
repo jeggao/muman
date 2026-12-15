@@ -38,6 +38,15 @@
 //! store's staging folder rather than copied, and from there to its
 //! key's place ([`crate::store::place`]).
 //!
+//! yt-dlp holds what a server sends against the length its
+//! `Content-Length` states: a transfer that stops short of it fails, its
+//! part kept to resume. A server that states a short length, or none, and
+//! stops is taken at its word, and the file is finished as far as it
+//! came. Its integrity measure holds its packets against the length its
+//! own header states, where that outlives the remux into Matroska, as a
+//! FLAC's STREAMINFO does ([`muman_media::probe`]): one found cut off is
+//! fetched again ([`muman_media::integrity`]).
+//!
 //! yt-dlp writes none of its info into a file's tags: it would write the
 //! upload date as the file's date, the uploader as its artist and the
 //! page's title as its title, over what the file held, as each file of an
