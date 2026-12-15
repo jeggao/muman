@@ -146,6 +146,44 @@ fn a_save_keeps_what_another_run_wrote_meanwhile() {
 }
 
 #[test]
+fn each_read_and_save_is_held_to_the_checks_kept_for_its_home() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(dir.path(), "[[hook]]\non = \"changed\"\nrun = [\"mpc\"]\n");
+    write(
+        other.path(),
+        "[[hook]]\non = \"changed\"\nrun = [\"mpc\"]\n",
+    );
+    let hookless = |doc: &DocumentMut| match doc.get("hook") {
+        Some(_) => bail!("a hook"),
+        None => Ok(()),
+    };
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.edit(Edit::Add {
+        sources: vec![yt("aaaaaaaaaaa")],
+        album: None,
+    });
+    let kept = vet(dir.path(), hookless);
+    let e = Manifest::load(dir.path()).unwrap_err();
+    assert_eq!(e.to_string(), "a hook");
+    assert!(m.save(&mut Unrecorded).is_err(), "the save reads it too");
+    assert!(!text(dir.path()).contains("aaaaaaaaaaa"), "nothing written");
+    assert!(Manifest::load(other.path()).is_ok(), "another home's list");
+    let dotted = dir.path().join(".").join("");
+    assert!(
+        Manifest::load(&dotted).is_err(),
+        "one folder, spelled apart"
+    );
+    let any = vet(dir.path(), |_: &DocumentMut| Ok(()));
+    assert!(
+        Manifest::load(dir.path()).is_ok(),
+        "one check of two passes"
+    );
+    drop((kept, any));
+    assert!(m.save(&mut Unrecorded).is_ok());
+    assert_eq!(Manifest::load(dir.path()).unwrap().hooks.len(), 1);
+}
+
+#[test]
 fn pins_tags_and_offsets_are_read() {
     let dir = tempfile::tempdir().unwrap();
     write(

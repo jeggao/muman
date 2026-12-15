@@ -42,6 +42,14 @@
 //! records nothing, for the list a new home starts with, before its
 //! first run and holding nothing to take back, and for tests.
 //!
+//! A run may hold each read of the list, the read a save makes too, to
+//! checks of its own for its home ([`vet`]): one a check refuses fails,
+//! so nothing of that list reaches the run. The command line's trust
+//! gate keeps one, so that a list changed while a run goes on reaches it
+//! with nothing that runs a program or reaches a server the user did not
+//! trust. The checks are the process's, each kept while its run lasts,
+//! so a read is held alike wherever it is made, on any thread.
+//!
 //! A byte-order mark and CRLF line endings, as Windows editors may
 //! write, are read past and written back as the file had them when
 //! saved: CRLF when most of its lines end so, so a file an editor wrote
@@ -69,6 +77,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Key, Table, TableLike, Value, value};
@@ -1123,7 +1132,72 @@ fn read_text(dir: &Path) -> Result<(DocumentMut, Option<String>, Form)> {
             );
         }
     }
+    vetted(dir, &doc)?;
     Ok((doc, raw, form))
+}
+
+/// A check a run holds each read of its song list to ([`vet`]).
+type Check = Arc<dyn Fn(&DocumentMut) -> Result<()> + Send + Sync>;
+
+/// The checks kept, each with the home whose song list it holds.
+static VETTING: Mutex<Vec<(PathBuf, Check)>> = Mutex::new(Vec::new());
+
+/// What holds each read of a home's song list to a check, until dropped
+/// ([`vet`]).
+#[must_use = "a read is held to the check only while this is kept"]
+pub struct Vetting(Check);
+
+impl std::fmt::Debug for Vetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vetting").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Vetting {
+    fn drop(&mut self) {
+        VETTING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, check)| !Arc::ptr_eq(check, &self.0));
+    }
+}
+
+/// Hold each read of the song list in `home`, while the returned
+/// [`Vetting`] is kept, to `check`: a read it refuses fails with its
+/// error, so nothing of that list reaches the run. With several kept for
+/// one home, a read any one passes is read.
+pub fn vet(
+    home: &Path,
+    check: impl Fn(&DocumentMut) -> Result<()> + Send + Sync + 'static,
+) -> Vetting {
+    let check: Check = Arc::new(check);
+    VETTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((home.to_path_buf(), Arc::clone(&check)));
+    Vetting(check)
+}
+
+/// `doc`, read from the song list in `home`, held to the checks kept for
+/// it, the latest first: the error of the latest when none passes.
+fn vetted(home: &Path, doc: &DocumentMut) -> Result<()> {
+    let checks: Vec<Check> = VETTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(h, _)| h == home || crate::platform::same_path(h, home))
+        .map(|(_, check)| Arc::clone(check))
+        .collect();
+    let mut refused = None;
+    for check in checks.iter().rev() {
+        match check(doc) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
+        }
+    }
+    refused.map_or(Ok(()), Err)
 }
 
 fn key_at(t: &Table, name: &str, what: &str) -> Result<Option<SourceKey>> {

@@ -50,6 +50,16 @@
 //! `--decode` or `--upstream`, nor an export that encodes nothing, which
 //! copies the library and the song list as they are. None of them asks,
 //! so a list not trusted yet can be read, and exported as it is.
+//!
+//! A command asks once, but reads the list again at each step, and a
+//! sync may run for hours while an edit or a file sync changes it. What
+//! the user let through holds each of those reads, in every module and
+//! on every thread, while the command runs ([`crate::manifest::vet`]): a
+//! read of a list that sets one such setting other than those, or another
+//! value of one, is refused, exit 5, naming it, before any of it is used,
+//! and the next command asks about it. The list asked about is the one the
+//! command first read, whose `[tools.*]` the runner was given
+//! ([`crate::Job::tools_from`]), not a later reading of the file.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -61,6 +71,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use toml_edit::DocumentMut;
 
+use crate::manifest::Vetting;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
@@ -108,18 +119,17 @@ pub fn held_in(home: &Path) -> Result<Vec<Held>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::manifest::NEW.to_string(),
         Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
-    let doc: DocumentMut = text
-        .trim_start_matches('\u{feff}')
+    let doc: DocumentMut = crate::manifest::plain(&text)
         .parse()
         .with_context(|| format!("{} is not valid TOML", file.display()))?;
     held(&doc).with_context(|| format!("reading {}", file.display()))
 }
 
 /// What the song list `text` holds that runs a program or reaches a
-/// server.
+/// server, read as every read of the list reads it: without a byte-order
+/// mark, and with LF endings, which a multi-line string holds too.
 pub fn held_of(text: &str) -> Result<Vec<Held>> {
-    let doc: DocumentMut = text
-        .trim_start_matches('\u{feff}')
+    let doc: DocumentMut = crate::manifest::plain(text)
         .parse()
         .context("not valid TOML")?;
     held(&doc)
@@ -294,15 +304,17 @@ fn escaped(text: &str) -> String {
 
 /// Go on only once the user trusts what `held`, the song list's, sets:
 /// at once when the record in `home` holds each as it is, else as
-/// `trust` or the terminal answers. Returns whether to go on; without a
-/// terminal or `trust`, refuses.
+/// `trust` or the terminal answers. Returns, to go on, what holds each
+/// read of the list to what was trusted while the command keeps it
+/// ([`hold`]); `None` not to go on. Without a terminal or `trust`,
+/// refuses.
 pub fn gate<W: Write>(
     home: &Path,
     held: &[Held],
     trust: bool,
     prompter: Option<&mut dyn Prompter>,
     out: &mut W,
-) -> Result<bool> {
+) -> Result<Option<Vetting>> {
     let trusted = State::trusted_in(home)?;
     let now: BTreeMap<String, String> = held
         .iter()
@@ -312,21 +324,21 @@ pub fn gate<W: Write>(
         if trusted != now {
             State::keep_trusted(home, &now)?;
         }
-        return Ok(true);
+        return Ok(Some(hold(home, now)));
     }
     crate::ui::warning(
         out,
         "The song list sets commands muman runs, or servers it reaches, that are not trusted here:",
     )?;
     for h in held {
-        let mark = match trusted.get(&h.name) {
-            None => " (new)",
-            Some(d) if *d != h.digest => " (changed)",
-            Some(_) => "",
-        };
         crate::ui::line(
             out,
-            &format!("  {}{mark}: {}", escaped(&h.name), escaped(&h.shown)),
+            &format!(
+                "  {}{}: {}",
+                escaped(&h.name),
+                mark(&trusted, h),
+                escaped(&h.shown)
+            ),
         )?;
     }
     crate::ui::info(
@@ -343,11 +355,44 @@ pub fn gate<W: Write>(
         };
         if !prompter.ask("Trust them, and run them?")? {
             crate::ui::info(out, "Nothing run")?;
-            return Ok(false);
+            return Ok(None);
         }
     }
     State::keep_trusted(home, &now)?;
-    Ok(true)
+    Ok(Some(hold(home, now)))
+}
+
+/// How `h` stands against `trusted`: new, changed or neither.
+fn mark(trusted: &BTreeMap<String, String>, h: &Held) -> &'static str {
+    match trusted.get(&h.name) {
+        None => " (new)",
+        Some(d) if *d != h.digest => " (changed)",
+        Some(_) => "",
+    }
+}
+
+/// Hold each read of the song list in `home`, while the returned guard
+/// is kept, to `trusted`, each setting that runs a program or reaches a
+/// server by its name and digest: a read of a list that sets one other
+/// than these is refused, naming it, so nothing a command uses comes
+/// from a list changed since it was asked about.
+fn hold(home: &Path, trusted: BTreeMap<String, String>) -> Vetting {
+    crate::manifest::vet(home, move |doc| {
+        let untrusted: Vec<String> = held(doc)?
+            .iter()
+            .filter(|h| trusted.get(&h.name) != Some(&h.digest))
+            .map(|h| format!("{}{}", escaped(&h.name), mark(&trusted, h)))
+            .collect();
+        if untrusted.is_empty() {
+            return Ok(());
+        }
+        Err(crate::errors::Refused(format!(
+            "The song list changed while muman ran, and sets what is not trusted here: {}. \
+             Stopped before running any of it; run muman again to be asked about it",
+            untrusted.join(", ")
+        ))
+        .into())
+    })
 }
 
 #[cfg(test)]
@@ -470,6 +515,49 @@ args = ["--http-pass=canary04", "--http-us", "canary05"]
     }
 
     #[test]
+    fn what_was_trusted_holds_each_read_while_the_command_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let songs = home.join(crate::dirs::MANIFEST);
+        let hooked = "version = 1\n[[hook]]\non = \"changed\"\nrun = [\"mpc\", \"update\"]\n";
+        std::fs::write(&songs, hooked).unwrap();
+        let held = held_in(home).unwrap();
+        let kept = gate(home, &held, true, None, &mut Vec::new()).unwrap();
+        let load = || crate::manifest::Manifest::load(home);
+        assert_eq!(load().unwrap().hooks.len(), 1);
+        let changed = hooked.replace("update", "rescan") + "[ytdlp]\nargs = [\"--exec\", \"x\"]\n";
+        std::fs::write(&songs, &changed).unwrap();
+        let e = load().unwrap_err();
+        assert!(
+            e.downcast_ref::<crate::errors::Refused>().is_some(),
+            "{e:#}"
+        );
+        assert!(
+            format!("{e}").contains("not trusted here: [[hook]] 1 (changed), [ytdlp] args (new)"),
+            "{e}"
+        );
+        std::fs::write(&songs, "version = 1\n").unwrap();
+        assert!(load().is_ok(), "one taken out needs no trust");
+        std::fs::write(&songs, &changed).unwrap();
+        drop(kept);
+        assert!(load().is_ok(), "the command over");
+    }
+
+    #[test]
+    fn a_list_windows_wrote_reads_as_it_was_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let hooked =
+            "version = 1\n[[hook]]\non = \"changed\"\nrun = [\"sh\", \"\"\"\nmpc\nupdate\"\"\"]\n";
+        let windows = format!("\u{feff}{}", hooked.replace('\n', "\r\n"));
+        std::fs::write(home.join(crate::dirs::MANIFEST), windows).unwrap();
+        let held = held_in(home).unwrap();
+        assert_eq!(held, held_of(hooked).unwrap());
+        let _kept = gate(home, &held, true, None, &mut Vec::new()).unwrap();
+        assert!(crate::manifest::Manifest::load(home).is_ok());
+    }
+
+    #[test]
     fn a_list_is_asked_about_once_refused_without_a_terminal_and_followed_down() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -479,7 +567,7 @@ args = ["--http-pass=canary04", "--http-us", "canary05"]
             let mut prompter = answers.map(|a| MockPrompter::answering(a.iter().copied()));
             let mut out = Vec::new();
             let p = prompter.as_mut().map(|p| p as &mut dyn Prompter);
-            let went = gate(home, held, trust, p, &mut out);
+            let went = gate(home, held, trust, p, &mut out).map(|kept| kept.is_some());
             let asked = prompter.map_or(0, |p| p.asked.len());
             (
                 went,

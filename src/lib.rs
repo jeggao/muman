@@ -159,6 +159,10 @@ pub struct Job {
     /// Trust the commands and servers the song list sets without asking
     /// ([`trust`]).
     pub trust: bool,
+    /// The song list the runner's tools were named from, which the trust
+    /// gate asks about in place of the file read again: the file may have
+    /// changed since, and the runner runs these. `None` reads the file.
+    pub tools_from: Option<String>,
     /// The run whose hook runs this one, if one does.
     pub hooked: Option<Hooked>,
 }
@@ -196,6 +200,7 @@ impl Job {
             progress: cli.progress,
             offline: cli.offline,
             trust: cli.trust,
+            tools_from: None,
             hooked: None,
         }
     }
@@ -232,7 +237,10 @@ pub fn run() -> ExitCode {
     // A song list that does not read is reported by the command itself,
     // which names the problem; the default folder and programs stand
     // meanwhile.
-    let listed = settings::of_home(&home).ok().flatten().unwrap_or_default();
+    let (listed, tools_from) = match settings::of_home(&home) {
+        Ok(Some((listed, text))) => (listed, Some(text)),
+        _ => (settings::Settings::default(), None),
+    };
     let library = if cli.library.is_some() {
         None
     } else {
@@ -244,6 +252,7 @@ pub fn run() -> ExitCode {
     };
     let mut job = Job::from_cli(cli, defaults);
     job.hooked = hooked_from(&|name| std::env::var_os(name));
+    job.tools_from = tools_from;
     // Recorded in the state, a folder named relative to where one run
     // started would be another folder to a run started elsewhere.
     for dir in [&mut job.dirs.home, &mut job.dirs.library] {
@@ -389,18 +398,21 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
                 .naming(&dirs.library)?;
         }
     }
-    if traits.gated {
-        let held = trust::held_in(&dirs.home)?;
-        if !trust::gate(
-            &dirs.home,
-            &held,
-            job.trust,
-            change::reborrow(&mut prompter),
-            out,
-        )? {
+    // Kept to the end, so no later read of the song list brings a command
+    // or a server the gate did not let through.
+    let _vetting = if traits.gated {
+        let held = match &job.tools_from {
+            Some(text) => trust::held_of(text).context("reading the song list")?,
+            None => trust::held_in(&dirs.home)?,
+        };
+        let prompter = change::reborrow(&mut prompter);
+        let Some(vetting) = trust::gate(&dirs.home, &held, job.trust, prompter, out)? else {
             return Ok(true);
-        }
-    }
+        };
+        Some(vetting)
+    } else {
+        None
+    };
     // yt-dlp is found when a run first fetches; a library made from
     // files alone never needs it.
     if traits.ffmpeg {
@@ -589,9 +601,9 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
             }
             let back = planned.songs_before().unwrap_or(crate::manifest::NEW);
             let held = trust::held_of(back).context("reading the song list undo puts back")?;
-            if !trust::gate(&dirs.home, &held, job.trust, prompter, out)? {
+            let Some(_back) = trust::gate(&dirs.home, &held, job.trust, prompter, out)? else {
                 return Ok(true);
-            }
+            };
             let mut undone = {
                 let _lock = Lock::folder(&dirs.home)?;
                 let _library = Lock::library(&dirs.library, dirs.lock_folder()?)?;

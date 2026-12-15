@@ -298,6 +298,10 @@ const STATICS: &[(&str, &str)] = &[
         "crates/muman-media/src/signal.rs",
         "the Fourier transforms a thread has planned, by length: none changes a result",
     ),
+    (
+        "crates/muman-config/src/manifest.rs",
+        "the checks each run under way holds every read of its song list to, kept while it runs",
+    ),
 ];
 
 #[test]

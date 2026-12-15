@@ -207,9 +207,7 @@ a torrent's trackers; `["--max-overall-upload-limit=50K"]` caps uploads.
 
 ### Commands, servers and secrets
 
-Some settings run programs or send requests as you:
-
-| Setting | Runs or reaches |
+| Setting | Runs or reaches, as you |
 |---|---|
 | `[[hook]]` `run` | Its command, as the library changes ([hooks](library.md#hooks)) |
 | `[tools.*] command` | A program in place of ffmpeg, ffprobe, yt-dlp or aria2c; `info` runs each for its version |
@@ -230,7 +228,8 @@ When a command could run any of them, and the song list holds one you
 have not trusted as it is now, muman lists every one, its secrets hidden
 as `export --redact` hides them, marks the new and the changed, and asks
 once. A no runs nothing. Without a terminal muman stops with exit code
-5, unless `--trust` or `MUMAN_TRUST` is given; `-y` trusts nothing.
+5, unless `--trust` or `MUMAN_TRUST` is given; `-y` trusts nothing. One
+the list gains while a command runs is never run: the command stops.
 
 A setting at its default needs no trust, so a new home's song list
 never asks. Nor does a setting taken out, which is asked about again

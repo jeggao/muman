@@ -51,8 +51,9 @@ Exit codes:
      and was left out, a change, an undo or an export's output was
      refused, another run changed a song while a change to it waited,
      the library template cannot name every song, the song list sets
-     commands or servers not trusted, with no terminal to ask on, or a
-     hook ran muman on its run's library under another home
+     commands or servers not trusted, with no terminal to ask on or
+     once the command has begun, or a hook ran muman on its run's
+     library under another home
   130  Stopped by Ctrl-C or a signal to stop, with every program
        muman started";
 

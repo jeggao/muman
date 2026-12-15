@@ -1502,8 +1502,9 @@ fn ahead(table: &mut Table) {
 /// How far before the file's own tables [`ahead`] places the defaults'.
 const AHEAD: isize = 1 << 20;
 
-/// The settings of the song list in `home`, if it has one.
-pub fn of_home(home: &Path) -> Result<Option<Settings>> {
+/// The settings of the song list in `home`, if it has one, with the text
+/// they were read from.
+pub fn of_home(home: &Path) -> Result<Option<(Settings, String)>> {
     let file = home.join(crate::dirs::MANIFEST);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
@@ -1513,7 +1514,7 @@ pub fn of_home(home: &Path) -> Result<Option<Settings>> {
     let doc: DocumentMut = text
         .parse()
         .with_context(|| format!("{} is not valid TOML", file.display()))?;
-    read(&doc).map(Some)
+    Ok(Some((read(&doc)?, text)))
 }
 
 /// The settings `doc` sets, the defaults where it sets none.

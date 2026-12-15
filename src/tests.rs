@@ -8244,6 +8244,142 @@ fn undo_putting_back_a_hook_taken_out_asks_again() {
     assert!(std::fs::read_to_string(&songs).unwrap().contains(hook));
 }
 
+/// The fake, but as it first probes a file, the song list `songs` is
+/// rewritten as `edit` rewrites its text: an edit, or a file sync, while
+/// a run goes on.
+struct Edited<'a> {
+    fake: Fake,
+    songs: &'a Path,
+    edit: &'a (dyn Fn(&str) -> String + Sync),
+    landed: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> Edited<'a> {
+    fn new(songs: &'a Path, edit: &'a (dyn Fn(&str) -> String + Sync)) -> Self {
+        Self {
+            fake: flacs(),
+            songs,
+            edit,
+            landed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl Runner for Edited<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.fake.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        let probe = cmd.first().is_some_and(|p| p == "ffprobe");
+        if probe && !self.landed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let listed = std::fs::read_to_string(self.songs)?;
+            std::fs::write(self.songs, (self.edit)(&listed))?;
+        }
+        self.fake.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.fake.stream(cmd, on_line)
+    }
+}
+
+#[test]
+fn a_hook_added_while_a_run_goes_on_is_refused_not_run() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let songs = s.dir.path().join("home/songs.toml");
+    std::fs::write(&songs, "version = 1\n").unwrap();
+    let hooked = |listed: &str| format!("{listed}\n[[hook]]\non = \"changed\"\nrun = [\"mpc\"]\n");
+    let edited = Edited::new(&songs, &hooked);
+    let mut out = Vec::new();
+    let done = run_with(
+        &s.job(&["sync"]),
+        &edited,
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert!(edited.landed.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!edited.fake.ran("mpc"), "{text}");
+    let e = done.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    assert!(format!("{e}").contains("[[hook]] 1 (new)"), "{e}");
+    let e = s.trusting(&flacs(), &["sync"], None).unwrap_err();
+    assert!(format!("{e}").contains("--trust"), "asked as ever: {e}");
+    let fake = flacs();
+    s.trusting(&fake, &["--trust", "sync"], None).unwrap();
+    assert!(fake.ran("mpc"), "{:?}", fake.calls());
+}
+
+#[test]
+fn the_gate_asks_about_the_list_the_tools_were_named_from() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    std::fs::write(s.dir.path().join("home/songs.toml"), "version = 1\n").unwrap();
+    let mut job = s.job(&["sync"]);
+    job.tools_from =
+        Some("version = 1\n[tools.ffmpeg]\ncommand = [\"/opt/wrap\", \"ffmpeg\"]\n".into());
+    let fake = flacs();
+    let mut out = Vec::new();
+    let done = run_with(
+        &job,
+        &fake,
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let text = String::from_utf8(out).unwrap();
+    let e = done.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    assert!(text.contains("[tools.ffmpeg] command (new)"), "{text}");
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+}
+
+#[test]
+fn a_server_set_while_a_run_goes_on_is_never_asked() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    let songs = s.dir.path().join("home/songs.toml");
+    std::fs::write(&songs, "version = 1\n").unwrap();
+    let elsewhere = |listed: &str| {
+        let url = "url = \"https://lyrics.example\"";
+        if listed.contains("[providers.lrclib]") {
+            listed.replace("url = \"https://lrclib.net\"", url)
+        } else {
+            format!("{listed}\n[providers.lrclib]\n{url}\n")
+        }
+    };
+    let edited = Edited::new(&songs, &elsewhere);
+    let server = Server::default();
+    let done = run_with(
+        &s.job(&["sync"]),
+        &edited,
+        &server,
+        None,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    let asked = server.asked.lock().unwrap().clone();
+    assert!(
+        !asked.iter().any(|u| u.contains("lyrics.example")),
+        "{asked:?}"
+    );
+    let e = done.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    assert!(
+        format!("{e}").contains("[providers.lrclib] url (new)"),
+        "{e}"
+    );
+}
+
 #[test]
 fn an_export_asks_no_trust_to_copy_and_asks_it_to_encode() {
     let (s, fake) = exported_home("200.0");
