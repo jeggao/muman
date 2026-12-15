@@ -64,8 +64,8 @@ use toml_edit::DocumentMut;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
-use crate::redact::{self, Takes};
-use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP};
+use crate::redact;
+use crate::secret::{ARIA2C, Options, YTDLP};
 use crate::state::State;
 use crate::ui::Prompter;
 
@@ -144,7 +144,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         held.push(Held::new(
             format!("[[hook]] {}", n + 1),
             &run(&hook.run),
-            run(&redact::words(&hook.run, &[])),
+            run(&redact::words(&hook.run, None)),
         ));
     }
     let (tools, default) = (&settings.tools, &defaults.tools);
@@ -165,7 +165,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                 &format!("tools.{name}.command"),
                 format!("[{table}] command"),
             ),
-            args(&program.command, &[]),
+            args(&program.command, None),
             &json!(default.command),
         );
     }
@@ -173,7 +173,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
     unless_default(
         &mut held,
         ("ytdlp.args", "[ytdlp] args".into()),
-        args(&ytdlp.args, YTDLP),
+        args(&ytdlp.args, Some(&YTDLP)),
         &json!(defaults.ytdlp.args),
     );
     for (extractor, args) in &ytdlp.extractor_args {
@@ -190,7 +190,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
     unless_default(
         &mut held,
         ("torrent.args", "[torrent] args".into()),
-        args(&settings.torrent.args, ARIA2C),
+        args(&settings.torrent.args, Some(&ARIA2C)),
         &json!(defaults.torrent.args),
     );
     for p in Provider::ALL {
@@ -250,10 +250,10 @@ fn unless_default(
     }
 }
 
-/// `words`, a program's arguments, as held and as shown, each value of
-/// `known`'s options hidden.
-fn args(words: &[String], known: &[(&str, Takes)]) -> (Value, Value) {
-    (json!(words), json!(redact::words(words, known)))
+/// `words`, a program's arguments, as held and as shown, the value of
+/// each of its `options` that holds a secret hidden.
+fn args(words: &[String], options: Option<&Options>) -> (Value, Value) {
+    (json!(words), json!(redact::words(words, options)))
 }
 
 /// `text`, a TOML value, as JSON.
@@ -440,6 +440,25 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         let other = held_of(&text.replace("pw0001", "pw0002")).unwrap();
         assert_eq!(other[1].shown, held[1].shown);
         assert_ne!(other, held, "a changed password is a changed setting");
+    }
+
+    #[test]
+    fn a_secret_option_given_in_part_is_shown_hidden() {
+        let text = r#"version = 1
+[ytdlp]
+args = ["--passw", "canary01", "--usern=canary02", "--add-head", "Authorization:canary03"]
+[torrent]
+args = ["--http-pass=canary04", "--http-us", "canary05"]
+"#;
+        let held = held_of(text).unwrap();
+        let shown: Vec<&str> = held.iter().map(|h| h.shown.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                r#"["--passw", "<redacted>", "--usern=<redacted>", "--add-head", "Authorization:<redacted>"]"#,
+                r#"["--http-pass=<redacted>", "--http-us", "<redacted>"]"#,
+            ]
+        );
     }
 
     #[test]

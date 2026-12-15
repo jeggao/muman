@@ -48,12 +48,17 @@
 //! one asked over http, as at a server a song list names that way, follows
 //! them as they come.
 //!
-//! An error names its request by its address without the query
-//! ([`shown`]), and the query is cut from what the transport or the
-//! server said too: AcoustID's holds the application key, a key of the
-//! user's own when `[providers.acoustid] key` sets one, and the song's
-//! whole fingerprint, and an error is printed and recorded in the state.
+//! An error names its request by its address without its credentials
+//! and query ([`shown`]), and both are cut from what the transport or
+//! the server said too, every address's credentials with them
+//! ([`crate::secret::credentials`]): a song list may give a provider's
+//! `url` a login, as `https://user:password@host`, which is sent as
+//! Basic authentication, AcoustID's query holds the application key, a
+//! key of the user's own when `[providers.acoustid] key` sets one, and
+//! the song's whole fingerprint, and an error is printed and recorded in
+//! the state.
 
+use std::borrow::Cow;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -89,20 +94,20 @@ impl std::fmt::Display for TransportError {
 impl std::error::Error for TransportError {}
 
 impl TransportError {
-    /// The error of a request of `url`, the query left out of what it
-    /// says.
+    /// The error of a request of `url`, the credentials and query left
+    /// out of what it says.
     #[must_use]
     pub fn hiding(self, url: &str) -> Self {
         match self {
-            Self::Unreachable(e) => Self::Unreachable(without_query(url, &e)),
-            Self::Transport(e) => Self::Transport(without_query(url, &e)),
+            Self::Unreachable(e) => Self::Unreachable(hidden_in(url, &e)),
+            Self::Transport(e) => Self::Transport(hidden_in(url, &e)),
             Self::Status {
                 code,
                 body,
                 retry_after,
             } => Self::Status {
                 code,
-                body: without_query(url, &body),
+                body: hidden_in(url, &body),
                 retry_after,
             },
             Self::Timeout => Self::Timeout,
@@ -110,21 +115,23 @@ impl TransportError {
     }
 }
 
-/// `url` without its query and fragment: what an error names a request
-/// by.
+/// `url` without its credentials, query and fragment: what an error
+/// names a request by.
 #[must_use]
-pub fn shown(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+pub fn shown(url: &str) -> String {
+    hidden_in(url, url)
 }
 
-/// `text` with the query of `url` left out wherever it appears.
-fn without_query(url: &str, text: &str) -> String {
-    let query = &url[shown(url).len()..];
-    if query.is_empty() {
-        text.to_string()
+/// `text`, said of a request of `url`, with the query of `url` left out
+/// wherever it appears, and every address's credentials.
+fn hidden_in(url: &str, text: &str) -> String {
+    let query = &url[url.find(['?', '#']).unwrap_or(url.len())..];
+    let text = if query.is_empty() {
+        Cow::Borrowed(text)
     } else {
-        text.replace(query, "")
-    }
+        Cow::Owned(text.replace(query, ""))
+    };
+    crate::secret::credentials(&text, |_| String::new()).into_owned()
 }
 
 pub trait HttpTransport {
@@ -506,10 +513,10 @@ impl Service<'_> {
                     self.throttle.refused(refused, retry_after);
                 }
                 Err(TransportError::Unreachable(why)) => {
-                    return Err(self.stop(Stop::Unreachable(without_query(url, &why))));
+                    return Err(self.stop(Stop::Unreachable(hidden_in(url, &why))));
                 }
                 Err(e) => {
-                    return Err(anyhow::Error::new(e.hiding(url)).context(shown(url).to_string()));
+                    return Err(anyhow::Error::new(e.hiding(url)).context(shown(url)));
                 }
             }
         }
@@ -812,6 +819,56 @@ mod tests {
             throttle: &throttle,
         }
         .get_text("http://lyrics.test/a", &[], Duration::from_secs(1))
+    }
+
+    /// Answers every request as `answer` says, of the address it was asked.
+    struct Echo(fn(&str) -> TransportError);
+
+    impl HttpTransport for Echo {
+        fn get(
+            &self,
+            url: &str,
+            _: &[(&str, &str)],
+            _: Duration,
+        ) -> Result<Vec<u8>, TransportError> {
+            Err((self.0)(url))
+        }
+    }
+
+    #[test]
+    fn an_error_names_no_address_s_credentials() {
+        let url = "http://marlo:canary01@lyrics.test:8080/api/search?q=Lantern";
+        assert_eq!(shown(url), "http://lyrics.test:8080/api/search");
+        let answers: [fn(&str) -> TransportError; 4] = [
+            |_| TransportError::Status {
+                code: 500,
+                body: "busy".into(),
+                retry_after: None,
+            },
+            |url| TransportError::Status {
+                code: 400,
+                body: format!("no such page: {url}"),
+                retry_after: None,
+            },
+            |url| TransportError::Transport(format!("configured for https only: {url}")),
+            |url| TransportError::Unreachable(format!("proxy refused {url}")),
+        ];
+        for answer in answers {
+            let throttle = Throttle::none();
+            let service = Service {
+                name: "Lumo Lyrics",
+                transport: &Echo(answer),
+                throttle: &throttle,
+            };
+            let e = format!(
+                "{:#}",
+                service
+                    .get_text(url, &[], Duration::from_secs(1))
+                    .unwrap_err()
+            );
+            assert!(!e.contains("canary") && !e.contains("Lantern"), "{e}");
+            assert!(e.contains("lyrics.test:8080"), "{e}");
+        }
     }
 
     #[test]

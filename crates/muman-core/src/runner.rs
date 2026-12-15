@@ -38,6 +38,7 @@ use shared_child::SharedChild;
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::secret::{self, Given, Takes};
 use crate::tools::{self, Found, Named, Status, Tool, ToolError};
 
 /// Every program started and not yet waited for, and whether muman is
@@ -498,15 +499,15 @@ pub fn by_chance(e: &anyhow::Error) -> bool {
 
 /// The error of `cmd` exiting with `status`, in one line: the last line
 /// of `stderr` that says anything, where ffmpeg and ffprobe say what
-/// stopped them. The lines before it go to a trace, not to every sync
-/// that meets the same file.
+/// stopped them, each address's credentials in it hidden. The lines
+/// before it go to a trace, not to every sync that meets the same file.
 fn failed(cmd: &[OsString], status: std::process::ExitStatus, stderr: &[u8]) -> anyhow::Error {
     let stderr = String::from_utf8_lossy(stderr);
     let said = stderr
         .lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty())
-        .map(without_addresses)
+        .map(|l| secret::credentials(&without_addresses(l), |_| format!("{HIDDEN}@")).into_owned())
         .unwrap_or_default();
     anyhow::Error::new(Exited {
         program: name(cmd),
@@ -588,162 +589,65 @@ impl<R: Runner> Runner for Traced<R> {
 /// The path of an output ffmpeg writes to its stdout.
 pub const PIPE: &str = "pipe:1";
 
-/// What follows an option whose value is, or may hold, a secret, so a
-/// trace and an export's redaction hide alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Takes {
-    /// A secret whole: a password, a user name, a token.
-    Secret,
-    /// `Field:value`, the field kept.
-    Header,
-    /// `extractor:key=value;...`, as yt-dlp's `--extractor-args`, of which
-    /// the arguments [`extractor_secret`] names.
-    ExtractorArgs,
-    /// An address, of which all after its host may name a login or a
-    /// tracker's passkey, in its path or its query.
-    Address,
-}
-
-/// yt-dlp's options whose value is, or may hold, a secret: its account,
-/// two-factor and TV provider logins, a video's password, a client
-/// certificate's password, headers sent, extractor arguments, and
-/// proxies.
-pub const YTDLP_SECRET: &[(&str, Takes)] = &[
-    ("--username", Takes::Secret),
-    ("-u", Takes::Secret),
-    ("--password", Takes::Secret),
-    ("-p", Takes::Secret),
-    ("--twofactor", Takes::Secret),
-    ("-2", Takes::Secret),
-    ("--video-password", Takes::Secret),
-    ("--ap-username", Takes::Secret),
-    ("--ap-password", Takes::Secret),
-    ("--client-certificate-password", Takes::Secret),
-    ("--add-header", Takes::Header),
-    ("--add-headers", Takes::Header),
-    ("--extractor-args", Takes::ExtractorArgs),
-    ("--proxy", Takes::Address),
-    ("--geo-verification-proxy", Takes::Address),
-];
-
-/// aria2c's options whose value is, or may hold, a secret: HTTP, FTP and
-/// proxy logins, proxies, the RPC interface's secret and login, headers
-/// sent, and trackers. Given in `[torrent] args`, each goes to the run's
-/// config file rather than its command line (`aria2.rs`).
-pub const ARIA2C_SECRET: &[(&str, Takes)] = &[
-    ("--header", Takes::Header),
-    ("--http-user", Takes::Secret),
-    ("--http-passwd", Takes::Secret),
-    ("--ftp-user", Takes::Secret),
-    ("--ftp-passwd", Takes::Secret),
-    ("--all-proxy", Takes::Address),
-    ("--all-proxy-user", Takes::Secret),
-    ("--all-proxy-passwd", Takes::Secret),
-    ("--http-proxy", Takes::Address),
-    ("--http-proxy-user", Takes::Secret),
-    ("--http-proxy-passwd", Takes::Secret),
-    ("--https-proxy", Takes::Address),
-    ("--https-proxy-user", Takes::Secret),
-    ("--https-proxy-passwd", Takes::Secret),
-    ("--ftp-proxy", Takes::Address),
-    ("--ftp-proxy-user", Takes::Secret),
-    ("--ftp-proxy-passwd", Takes::Secret),
-    ("--rpc-user", Takes::Secret),
-    ("--rpc-passwd", Takes::Secret),
-    ("--rpc-secret", Takes::Secret),
-    ("--bt-tracker", Takes::Address),
-];
-
-/// Whether aria2c's long option `name`, without its dashes, is one of
-/// [`ARIA2C_SECRET`].
-#[must_use]
-pub fn aria2c_secret(name: &str) -> bool {
-    ARIA2C_SECRET
-        .iter()
-        .any(|(o, _)| o.strip_prefix("--") == Some(name))
-}
-
-/// Whether an extractor argument named `key` holds a secret: a token, as
-/// YouTube's `po_token`, a password or a cookie, or what names a
-/// signed-in account's session, YouTube's `visitor_data` and
-/// `data_sync_id`.
-#[must_use]
-pub fn extractor_secret(key: &str) -> bool {
-    let key = key.trim().to_ascii_lowercase();
-    ["token", "password", "secret", "cookie", "api_key"]
-        .iter()
-        .any(|s| key.contains(s))
-        || ["visitor_data", "data_sync_id"].contains(&key.as_str())
-}
-
 /// What stands for a value hidden.
 const HIDDEN: &str = "<hidden>";
 
 /// `cmd` as a trace says it: the value of each option that may carry a
-/// secret hidden, given as `--name value` or `--name=value`, a header's
-/// name kept; and in yt-dlp's `--extractor-args`, a PO token and visitor
-/// data, which stand for a session.
+/// secret hidden, as yt-dlp or aria2c reads the option it runs
+/// ([`secret::Options::given`]), and as either names one whole for any
+/// other program, a header's name kept; and in yt-dlp's
+/// `--extractor-args`, a PO token and visitor data, which stand for a
+/// session.
 fn redacted(cmd: &[OsString]) -> Vec<String> {
-    let ytdlp = cmd.first().is_some_and(|p| p == "yt-dlp");
-    let secret = |name: &str| {
-        YTDLP_SECRET
-            .iter()
-            .chain(ARIA2C_SECRET)
-            .any(|(o, _)| o.strip_prefix("--") == Some(name))
+    let program = cmd.first().map(|p| p.to_string_lossy());
+    let tool = match program.as_deref() {
+        Some("yt-dlp") => Some(&secret::YTDLP),
+        Some("aria2c") => Some(&secret::ARIA2C),
+        _ => None,
     };
-    let short = |arg: &str| {
-        YTDLP_SECRET
-            .iter()
-            .any(|(o, _)| o.len() == 2 && arg.get(..2) == Some(*o))
+    let given = |arg: &str| {
+        tool.and_then(|t| t.given(arg))
+            .or_else(|| secret::YTDLP.named(arg))
+            .or_else(|| secret::ARIA2C.named(arg))
     };
     let mut said = Vec::new();
-    let mut next: Option<String> = None;
+    let mut next: Option<Takes> = None;
     let mut options = true;
     for arg in cmd.iter().map(|a| a.to_string_lossy()) {
-        if let Some(name) = next.take() {
-            said.push(hidden(&name, &arg));
+        if let Some(takes) = next.take() {
+            said.push(hidden(takes, &arg));
             continue;
         }
-        let long = arg.strip_prefix("--").filter(|_| options);
-        let (name, value) = long.map_or((None, None), |o| match o.split_once('=') {
-            Some((name, value)) => (Some(name), Some(value)),
-            None => (Some(o), None),
-        });
-        match (name, value) {
-            _ if arg == "--" => {
-                options = false;
+        if arg == "--" {
+            options = false;
+        }
+        match given(&arg).filter(|_| options) {
+            Some(Given {
+                takes,
+                joined: Some(at),
+                ..
+            }) => said.push(format!("{}{}", &arg[..at], hidden(takes, &arg[at..]))),
+            Some(Given { takes, .. }) => {
+                next = Some(takes);
                 said.push(arg.into_owned());
             }
-            (Some(name), Some(value)) if secret(name) => {
-                said.push(format!("--{name}={}", hidden(name, value)));
-            }
-            (Some(name), None) if secret(name) => {
-                next = Some(name.to_string());
-                said.push(arg.into_owned());
-            }
-            (None, _) if ytdlp && options && short(&arg) => {
-                if arg.len() == 2 {
-                    next = Some(arg.to_string());
-                    said.push(arg.into_owned());
-                } else {
-                    said.push(format!("{}{HIDDEN}", &arg[..2]));
-                }
-            }
-            _ => said.push(arg.into_owned()),
+            None => said.push(arg.into_owned()),
         }
     }
     said
 }
 
-/// The value of the option `name` as a trace says it.
-fn hidden(name: &str, value: &str) -> String {
-    match name {
-        "extractor-args" => match value.split_once(':') {
+/// A value an option that `takes` it was given, as a trace says it.
+fn hidden(takes: Takes, value: &str) -> String {
+    match takes {
+        Takes::ExtractorArgs => match value.split_once(':') {
             Some((extractor, args)) => {
                 let args: Vec<String> = args
                     .split(';')
                     .map(|part| match part.split_once('=') {
-                        Some((key, _)) if extractor_secret(key) => format!("{key}={HIDDEN}"),
+                        Some((key, _)) if secret::extractor_secret(key) => {
+                            format!("{key}={HIDDEN}")
+                        }
                         _ => part.to_string(),
                     })
                     .collect();
@@ -751,11 +655,11 @@ fn hidden(name: &str, value: &str) -> String {
             }
             None => value.to_string(),
         },
-        "header" | "add-header" | "add-headers" => match value.split_once(':') {
+        Takes::Header => match value.split_once(':') {
             Some((header, _)) => format!("{header}: {HIDDEN}"),
             None => HIDDEN.to_string(),
         },
-        _ => HIDDEN.to_string(),
+        Takes::Secret | Takes::Address => HIDDEN.to_string(),
     }
 }
 
@@ -922,6 +826,48 @@ mod tests {
             let said = said.join(" ");
             assert!(!said.contains("canary"), "{said}");
         }
+    }
+
+    #[test]
+    fn a_trace_hides_a_secret_option_given_in_part() {
+        let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let ytdlp = cmd(&[
+            "yt-dlp",
+            "--passw",
+            "canary01",
+            "--usern=canary02",
+            "--add-head",
+            "Authorization:Bearer canary03",
+            "--prox=http://marlo:canary04@proxy.example:3128",
+            "--client-certificate",
+            "/home/marlo/cert.pem",
+        ]);
+        let said = redacted(&ytdlp).join(" ");
+        assert!(!said.contains("canary"), "{said}");
+        assert!(
+            said.contains("--add-head Authorization: <hidden>"),
+            "{said}"
+        );
+        assert!(
+            said.contains("--client-certificate /home/marlo/cert.pem"),
+            "an option of its own, whole: {said}"
+        );
+        let aria2c = cmd(&["aria2c", "--http-pass=canary05", "--rpc-secr", "canary06"]);
+        let said = redacted(&aria2c).join(" ");
+        assert!(!said.contains("canary"), "{said}");
+    }
+
+    #[test]
+    fn a_failure_names_no_address_s_credentials() {
+        let cmd = ["ffprobe"].map(OsString::from);
+        let stderr = b"https://marlo:canary01@tunes.example/a.flac: Server returned 403\n";
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(1 << 8);
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(1);
+        let said = failed(&cmd, status, stderr).to_string();
+        assert!(!said.contains("canary"), "{said}");
+        assert!(said.contains("tunes.example/a.flac"), "{said}");
     }
 
     #[test]

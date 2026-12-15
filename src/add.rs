@@ -873,10 +873,10 @@ fn names_a_torrent(input: &str) -> bool {
     let path = if is_web(input) {
         crate::http::shown(input)
     } else {
-        input
+        input.to_string()
     };
     is_magnet(input)
-        || Path::new(path)
+        || Path::new(&path)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
 }

@@ -6,18 +6,19 @@
 //! | Where | Replaced |
 //! |---|---|
 //! | `[providers.*] key` | The key |
-//! | `[ytdlp] args` | The value of each option in [`YTDLP`] |
+//! | `[ytdlp] args` | The value of each option of [`YTDLP`] |
 //! | `[ytdlp] extractor_args`, and `--extractor-args` in `args` | Each argument that holds a token, a password or a session, as `po_token` |
-//! | `[torrent] args` | The value of each option in [`ARIA2C`] |
+//! | `[torrent] args` | The value of each option of [`ARIA2C`] |
 //! | `[torrents.*] trackers` | All after each tracker's host, where a passkey may be |
 //! | Every string | The user name and password in an address, as `https://user:pass@host`, and each query value named as a secret is, as `?token=` or `&client=` |
 //!
-//! The options are the ones a trace hides, read from one table
-//! ([`crate::runner::YTDLP_SECRET`], [`crate::runner::ARIA2C_SECRET`]),
-//! so the two never disagree; the trust prompt ([`crate::trust`]) hides
-//! a setting's secrets through [`words`], [`text`] and [`extractor`].
-//! An option's value is replaced given apart (`--password x`), joined by
-//! `=` (`--password=x`), or, for a short option, joined on (`-px`). A
+//! The options are the ones a trace hides, each read as its tool reads
+//! it, a long one given in part too (`--passw`), and an address's
+//! credentials are found alike ([`crate::secret`]), so the two never
+//! disagree; the trust prompt ([`crate::trust`]) hides a setting's
+//! secrets through [`words`], [`text`] and [`extractor`]. An option's
+//! value is replaced given apart (`--password x`), joined by `=`
+//! (`--password=x`), or, for a short option, joined on (`-px`). A
 //! header keeps its field's name, so `--add-header Cookie:x` says which
 //! header was sent. An address an
 //! option takes, as a proxy or a tracker, keeps its scheme and host
@@ -38,8 +39,7 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 /// What a secret is replaced by.
 pub const PLACEHOLDER: &str = "<redacted>";
 
-pub use crate::runner::Takes;
-use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP, extractor_secret};
+use crate::secret::{ARIA2C, Given, Options, Takes, YTDLP, extractor_secret};
 
 /// `text`, a song list, with each secret replaced, and how many were.
 pub fn redact(text: &str) -> Result<(String, usize)> {
@@ -49,7 +49,7 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         .context("the song list is not valid TOML")?;
     let mut n = 0;
     if let Some(ytdlp) = table(&mut doc, "ytdlp") {
-        n += options(ytdlp.get_mut("args"), YTDLP);
+        n += options(ytdlp.get_mut("args"), &YTDLP);
         if let Some(by) = ytdlp
             .get_mut("extractor_args")
             .and_then(Item::as_table_like_mut)
@@ -60,7 +60,7 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         }
     }
     if let Some(torrent) = table(&mut doc, "torrent") {
-        n += options(torrent.get_mut("args"), ARIA2C);
+        n += options(torrent.get_mut("args"), &ARIA2C);
     }
     if let Some(providers) = table(&mut doc, "providers") {
         for (_, provider) in providers.iter_mut() {
@@ -89,12 +89,13 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
     Ok((doc.to_string(), n))
 }
 
-/// `words`, a program's arguments, with each value of `known`'s options,
-/// and each address's credentials, replaced.
+/// `words`, a program's arguments, with the value of each of its
+/// `options` that holds a secret, and each address's credentials,
+/// replaced; a program whose options muman does not know has none.
 #[must_use]
-pub fn words(words: &[String], known: &[(&str, Takes)]) -> Vec<String> {
+pub fn words(words: &[String], options: Option<&Options>) -> Vec<String> {
     let mut words = words.to_vec();
-    redact_words(&mut words, known);
+    redact_words(&mut words, options);
     words
 }
 
@@ -154,9 +155,9 @@ fn value_strings(v: &mut Value, f: &mut dyn FnMut(&mut String) -> usize) -> usiz
     }
 }
 
-/// The arguments `item` lists with each value of `known`'s options, and
-/// each address's credentials, replaced.
-fn options(item: Option<&mut Item>, known: &[(&str, Takes)]) -> usize {
+/// The arguments `item` lists with the value of each of `secret`'s
+/// options, and each address's credentials, replaced.
+fn options(item: Option<&mut Item>, secret: &Options) -> usize {
     let Some(array) = item.and_then(Item::as_array_mut) else {
         return 0;
     };
@@ -164,7 +165,7 @@ fn options(item: Option<&mut Item>, known: &[(&str, Takes)]) -> usize {
         .iter()
         .map(|v| v.as_str().unwrap_or_default().to_string())
         .collect();
-    let n = redact_words(&mut words, known);
+    let n = redact_words(&mut words, Some(secret));
     for (v, word) in array.iter_mut().zip(words) {
         if v.as_str().is_some_and(|s| s != word) {
             value_strings(v, &mut |s| {
@@ -176,40 +177,34 @@ fn options(item: Option<&mut Item>, known: &[(&str, Takes)]) -> usize {
     n
 }
 
-/// `words` with each value of `known`'s options, and each address's
-/// credentials, replaced; how many were.
-fn redact_words(words: &mut [String], known: &[(&str, Takes)]) -> usize {
+/// `words` with the value of each of `options` that holds a secret, and
+/// each address's credentials, replaced; how many were.
+fn redact_words(words: &mut [String], options: Option<&Options>) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i < words.len() {
         n += address(&mut words[i]);
-        let word = words[i].clone();
-        if let Some((_, takes)) = known.iter().find(|(o, _)| *o == word) {
-            if let Some(next) = words.get_mut(i + 1) {
-                n += redact_value(*takes, next);
-                i += 1;
+        match options.and_then(|o| o.given(&words[i])) {
+            Some(Given {
+                takes,
+                joined: Some(at),
+                ..
+            }) => {
+                let mut value = words[i].split_off(at);
+                n += redact_value(takes, &mut value);
+                words[i].push_str(&value);
             }
-        } else if let Some((option, takes, mut value)) = joined(&word, known) {
-            n += redact_value(takes, &mut value);
-            words[i] = format!("{option}{value}");
+            Some(Given { takes, .. }) => {
+                if let Some(next) = words.get_mut(i + 1) {
+                    n += redact_value(takes, next);
+                    i += 1;
+                }
+            }
+            None => {}
         }
         i += 1;
     }
     n
-}
-
-/// `word` as an option of `known` with its value joined on: the option
-/// as written up to the value, how its value is read, and the value.
-fn joined(word: &str, known: &[(&str, Takes)]) -> Option<(String, Takes, String)> {
-    known.iter().find_map(|(option, takes)| {
-        if option.starts_with("--") {
-            let value = word.strip_prefix(option)?.strip_prefix('=')?;
-            Some((format!("{option}="), *takes, value.to_string()))
-        } else {
-            let value = word.strip_prefix(option).filter(|v| !v.is_empty())?;
-            Some(((*option).to_string(), *takes, value.to_string()))
-        }
-    })
 }
 
 /// `value`, given to an option that `takes` it, with its secret
@@ -299,8 +294,6 @@ fn extractor_args(text: &mut String) -> usize {
 /// value of each of its query's parameters named as a secret is, as
 /// `?token=` or `&client=`; how many were.
 fn address(word: &mut String) -> usize {
-    static CREDENTIALS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/?#@\s]+)@").expect("valid"));
     static QUERY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)([?&](?:[a-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|pass|auth|session|sig|signature)|client|client_id|passkey|apikey|uid)=)([^&#\s]*)",
@@ -308,11 +301,11 @@ fn address(word: &mut String) -> usize {
         .expect("valid")
     });
     let mut n = 0;
-    let replaced = CREDENTIALS.replace_all(word, |c: &regex::Captures<'_>| {
-        if &c[2] != PLACEHOLDER {
+    let replaced = crate::secret::credentials(word, |login| {
+        if login != PLACEHOLDER {
             n += 1;
         }
-        format!("{}{PLACEHOLDER}@", &c[1])
+        format!("{PLACEHOLDER}@")
     });
     let replaced = QUERY.replace_all(&replaced, |c: &regex::Captures<'_>| {
         if &c[2] != PLACEHOLDER {
@@ -330,10 +323,11 @@ fn address(word: &mut String) -> usize {
 mod tests {
     use super::*;
 
-    /// `line`'s words, split at spaces, as `known`'s arguments redacted.
-    fn args(line: &str, known: &[(&str, Takes)]) -> (String, usize) {
+    /// `line`'s words, split at spaces, as arguments of a tool whose
+    /// secret options are `options` redacted.
+    fn args(line: &str, options: &Options) -> (String, usize) {
         let mut words: Vec<String> = line.split(' ').map(String::from).collect();
-        let n = redact_words(&mut words, known);
+        let n = redact_words(&mut words, Some(options));
         (words.join(" "), n)
     }
 
@@ -344,17 +338,17 @@ mod tests {
         let want = "--username <redacted> --password=<redacted> -p<redacted> -u <redacted> \
                     --video-password <redacted> --ap-password=<redacted> -2 <redacted> \
                     --no-progress";
-        assert_eq!(args(given, YTDLP), (want.to_string(), 7));
+        assert_eq!(args(given, &YTDLP), (want.to_string(), 7));
         let given = "--add-header Cookie:session=1 --add-headers=Authorization:Bearer_x \
                      --cookies /home/someone/cookies.txt --netrc-cmd pass";
         let want = "--add-header Cookie:<redacted> --add-headers=Authorization:<redacted> \
                     --cookies /home/someone/cookies.txt --netrc-cmd pass";
-        assert_eq!(args(given, YTDLP), (want.to_string(), 2));
+        assert_eq!(args(given, &YTDLP), (want.to_string(), 2));
         let given = "--extractor-args youtube:po_token=xyz;skip=dash \
                      --extractor-args=youtube:player_skip=js";
         let want = "--extractor-args youtube:po_token=<redacted>;skip=dash \
                     --extractor-args=youtube:player_skip=js";
-        assert_eq!(args(given, YTDLP), (want.to_string(), 1));
+        assert_eq!(args(given, &YTDLP), (want.to_string(), 1));
         let mut text = "po_token=web.gvs+AAAA;player_client=web;visitor_data=CgtB".to_string();
         assert_eq!(extractor_args(&mut text), 2);
         assert_eq!(
@@ -371,7 +365,19 @@ mod tests {
         let want = "--http-user=<redacted> --http-passwd <redacted> --ftp-user <redacted> \
                     --ftp-passwd=<redacted> --rpc-secret=<redacted> --rpc-user <redacted> \
                     --rpc-passwd=<redacted> --header=X-Key:<redacted> --max-upload-limit=50K";
-        assert_eq!(args(given, ARIA2C), (want.to_string(), 8));
+        assert_eq!(args(given, &ARIA2C), (want.to_string(), 8));
+    }
+
+    #[test]
+    fn a_secret_option_given_in_part_is_redacted_as_the_tool_reads_it() {
+        let given = "--passw canary01 --usern=canary02 --add-head Authorization:canary03 \
+                     --video-p=canary04 --client-certificate /home/marlo/cert.pem";
+        let want = "--passw <redacted> --usern=<redacted> --add-head Authorization:<redacted> \
+                    --video-p=<redacted> --client-certificate /home/marlo/cert.pem";
+        assert_eq!(args(given, &YTDLP), (want.to_string(), 4));
+        let given = "--http-pass=canary05 --rpc-secr canary06 --bt-tracker-timeout=60";
+        let want = "--http-pass=<redacted> --rpc-secr <redacted> --bt-tracker-timeout=60";
+        assert_eq!(args(given, &ARIA2C), (want.to_string(), 2));
     }
 
     #[test]
@@ -379,7 +385,7 @@ mod tests {
         let given = "--proxy=socks5://marlo:pw@proxy.example:1080/x https://tunes.example/a@b";
         let want = "--proxy=socks5://<redacted>@proxy.example:1080/<redacted> \
                     https://tunes.example/a@b";
-        assert_eq!(args(given, YTDLP), (want.to_string(), 2));
+        assert_eq!(args(given, &YTDLP), (want.to_string(), 2));
     }
 
     /// A song list with a marked secret in each form a secret takes.
@@ -388,14 +394,14 @@ mod tests {
 args = ["--username", "canary01", "--password=canary02", "-pcanary03",
         "--proxy", "canary04:pw@proxy.example:3128", "--add-header", "X-Key:canary05",
         "--extractor-args", "youtube:po_token=canary06",
-        "--geo-verification-proxy=https://canary07@geo.example"]
+        "--geo-verification-proxy=https://canary07@geo.example", "--passw", "canary18"]
 extractor_args = { youtube = "data_sync_id=canary08;player_client=web" }
 
 [torrent]
 args = ["--bt-tracker=https://tracker.example/announce?passkey=canary09",
         "--bt-tracker", "https://tracker.example/canary10/announce",
         "--all-proxy=marlo:canary11@proxy.example:3128", "--http-passwd", "canary12",
-        "--http-proxy", "http://canary13:x@proxy.example"]
+        "--http-proxy", "http://canary13:x@proxy.example", "--http-pass=canary19"]
 
 [providers.acoustid]
 key = "canary14"
@@ -404,7 +410,7 @@ url = "https://aid.example/v2?client=canary15&format=json"
 [[hook]]
 on = "changed"
 run = ["curl", "https://hooks.example/ping?token=canary16",
-       "https://marlo:canary17@hooks.example/"]
+       "https://marlo:canary17@hooks.example/", "https://marlo:pa@canary20@hooks.example/"]
 "#;
 
     #[test]

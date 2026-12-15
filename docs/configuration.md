@@ -155,9 +155,9 @@ own that only you can read. yt-dlp reads that file before its command
 line, so where an argument sets what one of muman's own options sets,
 muman's wins; `format`, `sub_langs` and `concurrent_fragments` are
 where those are set. Of `[torrent] args`, a login, password, header,
-proxy or tracker (`--header`, `--http-passwd`, `--bt-tracker` and their
-like) reaches aria2c the same way, and the rest on its command line.
-`--verbose` shows each program's command with these values hidden.
+proxy or tracker (`--http-passwd`, or in part as aria2c takes it,
+`--http-pass`) reaches aria2c the same way, and the rest on its command
+line. `--verbose` shows each program's command with these values hidden.
 
 One aria2c run fetches a step's torrents, eight at a time unless
 `[torrent] args` sets `--max-concurrent-downloads`, so a torrent no

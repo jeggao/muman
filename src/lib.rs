@@ -88,6 +88,7 @@ pub mod review;
 pub use muman_config::settings;
 pub use muman_core::relpath;
 pub use muman_core::runner;
+pub use muman_core::secret;
 pub use muman_core::sites;
 pub use muman_core::source;
 pub use muman_core::store;

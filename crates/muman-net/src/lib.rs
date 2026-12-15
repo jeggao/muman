@@ -12,8 +12,8 @@
 #[cfg(test)]
 use muman_core::testing;
 use muman_core::{
-    atomic, fingerprint, given, http, progress, relpath, runner, sites, source, store, torrent, ui,
-    units,
+    atomic, fingerprint, given, http, progress, relpath, runner, secret, sites, source, store,
+    torrent, ui, units,
 };
 use muman_media::{clean, ffmpeg, info, picture, probe, record, similar};
 

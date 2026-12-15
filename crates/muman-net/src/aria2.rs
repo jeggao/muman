@@ -8,14 +8,18 @@
 //!
 //! The command line is any user's to see (`ps`), so an option of `args`
 //! that carries a login, a password, a header or an address that may
-//! hold them ([`crate::runner::ARIA2C_SECRET`]) goes to a config file of
+//! hold them ([`crate::secret::ARIA2C`]) goes to a config file of
 //! the run's own instead, its owner's alone ([`crate::atomic`]), named by `--conf-path`
 //! in place of `--no-conf`: aria2c then reads that file and no other. aria2c reads
 //! the file's options before the command line's, but muman sets none of
 //! these, and a `header` there adds to those given elsewhere, as on the
-//! command line. Its lines are `name=value`, the value trimmed at both
-//! ends, so a value holding a control character or a space at either
-//! end is refused. Every other option stays on the command line: which
+//! command line. Its lines are `name=value`, the name whole and the
+//! value trimmed at both ends, so a value holding a control character
+//! or a space at either end is refused, and an option given in part, as
+//! `--http-pass`, which aria2c takes for the one it begins, is named
+//! whole; one beginning several such options' names, which aria2c
+//! refuses, is refused before aria2c runs, its value on no command line.
+//! Every other option stays on the command line: which
 //! take a value of the next argument, and what each short option names,
 //! only aria2c's own table says.
 //!
@@ -136,7 +140,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::runner::{Line, Runner, aria2c_secret};
+use crate::runner::{Line, Runner};
 use crate::source::{SourceKey, TorrentKey};
 use crate::torrent::{File, Magnet, Metainfo};
 use crate::units::serde_as;
@@ -273,29 +277,47 @@ fn input_file(entries: &[Entry]) -> Result<Vec<u8>> {
     Ok(text)
 }
 
-/// The config file of a run's [`crate::runner::ARIA2C_SECRET`] options,
-/// beside its input file.
+/// The config file of a run's [`crate::secret::ARIA2C`] options, beside
+/// its input file.
 const CONF: &str = "aria2.conf";
 
+/// An option of `[torrent] args` that holds a secret, with its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Secret<'a> {
+    /// The option as given, as `--http-pass`.
+    given: &'a str,
+    /// Its name whole, as `http-passwd`; none when the one given begins
+    /// several's, which aria2c refuses.
+    name: Option<&'static str>,
+    value: &'a str,
+}
+
 /// `[torrent] args` apart: those for the command line, and each option
-/// of [`crate::runner::ARIA2C_SECRET`] with its value, as `--name=value`
-/// or `--name value` give it.
-fn secrets_apart(args: &[String]) -> (Vec<OsString>, Vec<(&str, &str)>) {
+/// of [`crate::secret::ARIA2C`] with its value, as `--name=value` or
+/// `--name value` give it, the name whole or in part.
+fn secrets_apart(args: &[String]) -> (Vec<OsString>, Vec<Secret<'_>>) {
     let (mut kept, mut secret) = (Vec::new(), Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let option = arg
-            .strip_prefix("--")
-            .map(|o| o.split_once('=').unwrap_or((o, "")));
-        match option {
-            Some((name, value)) if aria2c_secret(name) && arg.contains('=') => {
-                secret.push((name, value));
-            }
-            Some((name, _)) if aria2c_secret(name) => match args.next() {
-                Some(value) => secret.push((name, value.as_str())),
+        let Some(given) = crate::secret::ARIA2C.given(arg) else {
+            kept.push(arg.into());
+            continue;
+        };
+        let name = given.option.map(|o| o.trim_start_matches('-'));
+        match given.joined {
+            Some(at) => secret.push(Secret {
+                given: arg[..at].trim_end_matches('='),
+                name,
+                value: &arg[at..],
+            }),
+            None => match args.next() {
+                Some(value) => secret.push(Secret {
+                    given: arg,
+                    name,
+                    value,
+                }),
                 None => kept.push(arg.into()),
             },
-            _ => kept.push(arg.into()),
         }
     }
     (kept, secret)
@@ -304,9 +326,15 @@ fn secrets_apart(args: &[String]) -> (Vec<OsString>, Vec<(&str, &str)>) {
 /// The config file of `secret`, one `name=value` a line. aria2c reads a
 /// line break as the next option and trims the value's ends, so a value
 /// holding a control character or a space at either end is refused.
-fn conf_file(secret: &[(&str, &str)]) -> Result<Vec<u8>> {
+fn conf_file(secret: &[Secret<'_>]) -> Result<Vec<u8>> {
     let mut text = Vec::new();
-    for (name, value) in secret {
+    for Secret { given, name, value } in secret {
+        let Some(name) = name else {
+            bail!(
+                "[torrent] args: {given} begins the names of several of aria2c's options, which \
+                 aria2c refuses; write the one meant whole"
+            );
+        };
         let plain = !value.bytes().any(|b| b.is_ascii_control()) && value.trim() == *value;
         ensure!(
             plain,
@@ -612,14 +640,15 @@ fn error_of(line: &str) -> Option<String> {
 }
 
 /// `text`, each `scheme://` address in it cut to its scheme and host, its
-/// login, path and query, where a private tracker's passkey is, left out.
+/// login ([`crate::secret::credentials`]), path and query, where a
+/// private tracker's passkey is, left out.
 fn without_paths(text: &str) -> String {
     static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?#\s@]*@)?([^/?#\s]*)([/?#]\S*)?")
-            .expect("valid")
+        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s]*)([/?#]\S*)?").expect("valid")
     });
+    let text = crate::secret::credentials(text, |_| String::new());
     ADDRESS
-        .replace_all(text, |c: &regex::Captures<'_>| {
+        .replace_all(&text, |c: &regex::Captures<'_>| {
             let cut = if c.get(3).is_some() { "/…" } else { "" };
             format!("{}{}{cut}", &c[1], &c[2])
         })
@@ -1376,13 +1405,48 @@ mod tests {
              bt-tracker=https://tracker.example/0001/announce\n"
         );
         for read_otherwise in ["a\nrpc-secret=x", " padded", "padded "] {
-            assert!(
-                conf_file(&[("header", read_otherwise)]).is_err(),
-                "{read_otherwise:?}"
-            );
+            let secret = Secret {
+                given: "--header",
+                name: Some("header"),
+                value: read_otherwise,
+            };
+            assert!(conf_file(&[secret]).is_err(), "{read_otherwise:?}");
         }
         let alone = ["--header".to_string()];
         assert_eq!(secrets_apart(&alone), (vec!["--header".into()], Vec::new()));
+    }
+
+    #[test]
+    fn a_secret_option_given_in_part_goes_to_the_config_file_whole() {
+        let options = Torrent {
+            args: [
+                "--http-pass=canary01",
+                "--rpc-secr",
+                "canary02",
+                "--bt-tracker-timeout=60",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Torrent::default()
+        };
+        let places = Places {
+            store: Path::new("store"),
+            partial: Path::new("partial"),
+            options: &options,
+        };
+        let input = Path::new("scratch").join("input.txt");
+        let cmd = text(&fetch_command(&places, 1, &input));
+        assert!(!cmd.iter().any(|a| a.contains("canary")), "{cmd:?}");
+        assert!(cmd.contains(&"--bt-tracker-timeout=60".to_string()));
+        assert_eq!(
+            String::from_utf8(conf_file(&secrets_apart(&options.args).1).unwrap()).unwrap(),
+            "http-passwd=canary01\nrpc-secret=canary02\n"
+        );
+        let several = ["--http-proxy-=canary03".to_string()];
+        let (kept, secret) = secrets_apart(&several);
+        assert!(kept.is_empty(), "{kept:?}");
+        let e = conf_file(&secret).unwrap_err().to_string();
+        assert!(e.contains("--http-proxy-") && !e.contains("canary"), "{e}");
     }
 
     #[test]
@@ -1394,6 +1458,10 @@ mod tests {
             ),
             "Download aborted. URI=https://tracker.example:8443/… then udp://tracker.example:6969, \
              magnet:?xt=urn:btih:0123"
+        );
+        assert_eq!(
+            without_paths("Could not connect to http://marlo:pa@ss0001@proxy.example:3128"),
+            "Could not connect to http://proxy.example:3128"
         );
     }
 

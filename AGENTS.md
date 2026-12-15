@@ -110,7 +110,7 @@ crates/muman-core/src/   the lowest layer, which every other module builds on
   units.rs          sizes, bitrates, times, frequencies, shares (uom)
   new.toml          a new home's song list, the reference for every setting
   platform.rs, dirs.rs   default folders per OS, path identity; a run's folders
-  relpath.rs, runner.rs   recorded paths, written with / and in NFC; the subprocess seam
+  relpath.rs, runner.rs   recorded paths, with / and in NFC; the subprocess seam; secret.rs, what is a secret
   tools.rs          ffmpeg, ffprobe, yt-dlp and aria2c: where found, version, floor
   sites.rs          the song list's [sites]: how each site names and fetches
   torrent.rs        torrent metainfo and magnet links: what a torrent: key names
