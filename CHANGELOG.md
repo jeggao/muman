@@ -313,6 +313,455 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
   made of a few seconds repeated exactly had nothing to vote and came
   out different from itself and from its copies. When every half-word
   two prints share is that common, the rarest now vote.
+- **A bug during `sync` ends it instead of hanging it**: a panic while
+  measuring sources or saving what was written, in a run of more than 16
+  sources or songs per core, left `sync` waiting for ever with the
+  library locked, the panic's message its only trace. The run now stops
+  with the panic once the work under way ends.
+- **A panic reading a source fails that source alone**: a bug in muman,
+  or in a library it uses, met while reading one source stopped the
+  whole `sync`, and every `sync` after, until the file changed. The
+  panic is now said and recorded as that source's failure in every step
+  that reads one: measuring and analyzing it, analyzing a mix, reading
+  its tags or lyrics again, hashing it or its covers, comparing a song's
+  copies, measuring audio sizes, and rendering a song to fit `max_size`.
+  `check` lists it, `sync --retry` reads it again, and every other
+  source and song goes on, as a panic writing one song already fails
+  that song alone.
+- **A secret option given in part is hidden too**: yt-dlp and aria2c
+  take a long option given in part, as `--passw` for `--password` or
+  `--http-pass` for `--http-passwd`, but muman knew only whole names.
+  Such an option's password, user name or header went in clear into
+  `export --redact` and the trust listing, and stayed on aria2c's
+  command line, shown by `-v` and readable by any user of the machine.
+  Each option is now read as its tool reads it, and aria2c's goes to its
+  private config file under its full name. One that aria2c would refuse
+  as naming several options is refused before aria2c runs.
+- **No error shows an address's login**: a `[providers.*] url` holding a
+  user name and password, as `https://user:password@mirror.example`, had
+  both printed in every failed lookup's error and recorded in the state.
+  Lookup errors, and the last line a failing tool says, now name an
+  address without its login. `export --redact`, the trust listing and
+  aria2c's errors hide a password holding an `@` whole, where they kept
+  what followed its first `@`.
+- **A song list changed while a command runs runs nothing you did not
+  trust**: muman asked about the song list's hooks, programs, yt-dlp and
+  aria2c arguments, providers' servers and keys, and sites' fetch
+  addresses once, as a command began. It then read the list again at
+  each step and used whatever the list held at that moment. A `[[hook]]`
+  edited in, or synced in from another machine, while a `sync` ran was
+  run as you without being asked about, and a provider's server changed
+  meanwhile was sent lookups. Now the first read that finds a setting
+  you have not trusted stops the command with exit code 5 and names that
+  setting, before any of it runs; the next command asks about it. The
+  programs muman runs are those of the list it asked about.
+- **A song list Windows wrote is trusted as muman reads it**: a
+  multi-line value in a hook or another setting that runs a program was
+  recorded and shown with its carriage returns, though muman runs it
+  without them. Such a list is asked about once more.
+- **A source with long tags has its loudness and damage measured**: when
+  a source's tags ran past about 32 KB, as a FLAC whose comment holds a
+  rip log or long lyrics, muman held its whole decoded audio in memory
+  (hundreds of megabytes for a long track) and measured nothing. Its
+  song was written without ReplayGain, and with `mode = "audio"`
+  unlevelled, a cut-off copy went unnoticed, and `check` called it
+  undecodable while `check --decode` found no problems. The audio is now
+  measured without its tags. The next `sync` measures again, once, every
+  loudness, peak and damage measure that an earlier version found
+  nothing of, whole or mixed, and keeps everything else it measured.
+- **A file none of whose audio decodes is damaged and makes no song**: a
+  file whose header states its length but none of whose frames decode,
+  such as a FLAC whose frames were zeroed, was copied into the library
+  as whole, and `check` found no problems. It is now cut off at 0 s:
+  `sync`, `check` and `info` say so, and a downloaded one is fetched
+  again. A song with another source takes that one, and a song with none
+  fails, saying `decodes to no audio`, with exit code 4.
+- **`check --decode` names a source it cannot measure**: a source whose
+  audio decoded to nothing muman could read was reported as 'No problems
+  found'. It now counts as one that does not decode, and `sync` warns of
+  it when it measures it.
+- **Sources gone missing at once are looked for in linear time**: when a
+  folder of your own was moved or renamed so that every manual source
+  went missing together, `status`, `check`, `info` and `sync` took time
+  growing with the square of the songs, about a minute for 8,000 songs.
+  They now take time in step with the number of songs.
+- **Saving many changes to a large song list takes seconds, not
+  minutes**: a save looked for each changed song by reading every song's
+  keys again, so an `add` of a large folder, a `sync` recording what
+  each source held, a `remove`, `set` or `edit` of many songs, or a
+  `restore` of songs removed side by side took minutes on a list of
+  thousands of songs, holding the home's lock all the while. A save now
+  reads the list once.
+- **A source joined to a `sources` list laid out by hand keeps its
+  layout**: in a list written over several lines with no comma after its
+  last key, a joined source went after that key's comment, leaving the
+  comma alone on a line and `]` after the new key, and dropping that
+  last key lost its comment. The comment now stays on its key's line,
+  and `]` on a line of its own.
+- **A torrent of many files is read and checked in time linear in its
+  files**: reading a hybrid torrent's metainfo, which happens each time
+  the store is scanned, took time quadratic in its files. So did
+  checking every file of a fetched torrent and finding the files that
+  share a piece with those fetched. A hybrid torrent with twice the
+  files took over three times as long to read: one of 40,000 files took
+  about half a minute in a debug build.
+- **A folder of thousands of songs is read once, not once a song**:
+  where the manual folder or a torrent keeps its songs and their lyrics
+  side by side, finding what each song brings read the whole folder
+  again for each song. A `status` of 1,500 songs in one folder took
+  nearly four minutes, against six seconds with the same songs in
+  folders of ten, and each `sync` paid that cost many times over.
+  Telling `add`'s copies in `added/` apart from the user's own files
+  also searched every manual file for each copy. Each folder is now read
+  once, and each song's lyrics and pictures are looked up.
+- **A long fetched ID cut just before a dot is found again on Windows**:
+  an ID spelled longer than 200 bytes, as an archive.org file's path can
+  be, is kept in nested folders. A cut just before a `.` made a folder
+  whose name ended in that dot, and Windows drops a trailing dot. The
+  source was then read as another key's: it was fetched again on every
+  `sync`, and `status` named its file unused. Such a dot is now written
+  `%2E`. A source already kept under such a folder on Linux or macOS is
+  still read where it is: `sync` does not fetch it again, and `purge`
+  does not delete it while a song lists it. On Windows it is fetched
+  once more, and `purge` deletes the old file.
+- **A song list written by hand keeps its settings ahead of its songs**:
+  when a list had no `[lyrics]` or `[cover]` table, the `[[lyrics.out]]`
+  and `[[cover.out]]` muman wrote into it landed in among the `[[song]]`
+  tables, where a hand edit could put a song's line under them. Every
+  table muman fills in now goes before the songs.
+- **An old `[[trigger]]` with `from = []` no longer stops the song list
+  from being read**: it was rewritten as `skip = [""]`, and muman then
+  refused the whole list with an error about a `[providers.*] skip` the
+  file did not contain. A trigger from no provider never fired, so it is
+  now read that way. A provider that only such triggers found skips
+  every song, and the notice names those triggers.
+- **`undo` takes back a hand edit even when no earlier run is kept**:
+  once every kept run had been undone, or `[history] runs` had let go of
+  them, the next run treated the song list as it found it, hand edit
+  included, as its starting point. Undoing that run left the edit in the
+  song list, and the sync after applied it again, while `undo` said it
+  had put the library back. The song list the last run left is now kept
+  for the next run, and `export` also refuses a song list edited since
+  then.
+- **`undo` takes back the last run whatever the clock says**: runs were
+  ordered by the time each began. After the clock was set back, as after
+  it ran fast or a snapshot was restored, `undo` took back an earlier
+  run than the last, the next run began from an earlier song list, and
+  `[history] runs` could let go of the run that had just ended. Runs are
+  now numbered in the order they begin.
+- **Undoing a run that went on after a stopped one leaves no second copy
+  of a song**: when a run was killed after it rewrote a song's file and
+  the next run moved that song, as after a template change, `undo` put
+  the old file back but left the moved copy in the library, which
+  `check` then called not muman's. When the next run had moved another
+  song into the old path, `undo` wrote over that song. Each file is now
+  put back where it falls among the moves.
+- **An undo run again puts each file back once when the library is on
+  another drive than the home**: a file put back as a copy stayed in the
+  history, so an `undo` stopped partway and run again put it back a
+  second time, beside the song moved back from it.
+- **Undoing a run that moved a large library takes seconds**: planning
+  and making an undo took time that grew with the square of the number
+  of files the run moved, which meant minutes after a template change of
+  a library of thousands of songs.
+- **A folder reached through links is read once that way**: a folder
+  given to `add` whose links reach one folder by many paths, as a ladder
+  of folders each holding two links to the next, was walked once a path,
+  twice as often at each rung, so a few dozen links made `add` run for
+  hours and copy the same files into `sources/manual` until the disk
+  filled; `sync` read such links in `sources/manual` the same way. A
+  folder links reach is now read through them at the first path to it in
+  path order, and passed over at the others; it is still read at its own
+  path.
+- **A song list's programs run only once trusted, in every command**: a
+  plain `check`, which asks nothing, ran the ffprobe and ffmpeg named by
+  an untrusted list's `[tools.*] command`, as you and with no prompt, to
+  read a file renamed and retagged at once, while `status` and `sync`
+  refused that list with exit code 5. Until you trust the list's
+  `[tools.*] command`, a command runs each tool by its own name, or as
+  `MUMAN_FFPROBE` and `MUMAN_FFMPEG` name it.
+- **A sync fetching again a few files of a large torrent starts at
+  once**: before aria2c started, it matched each listed file to the
+  torrent's files by a pass over all of them, which took minutes for a
+  torrent of thousands of files.
+- **Thousands of a torrent's files fetched into one folder are placed in
+  seconds**: placing each fetched file read its whole folder again,
+  which took minutes for a torrent of thousands of songs in one folder,
+  in `add` and `sync` alike.
+- **A torrent's file left unfinished is kept when another of its files
+  arrives**: a fetch that finished, such as a `sync` fetching a listed
+  file again, deleted the torrent's whole folder in `partial/torrent`.
+  That included what an earlier `add` that stalled had fetched of
+  another file, so giving the torrent to `add` again fetched that file
+  from the start. A finished fetch now clears only what it wrote, and
+  keeps every file the unfinished ones share a piece with until
+  `[torrent] keep_partial` clears it.
+- **`undo` of an `add` never deletes a file of yours that matches a copy
+  it made**: once a copy `add` made was gone from its place (deleted by
+  hand, or deleted by an `undo` that was stopped partway and run again
+  to finish), `undo` could take a picture, `.lrc` or song file of yours
+  in `sources/manual` with the same bytes, such as the same cover in two
+  folders, for that copy moved elsewhere, and delete it outright rather
+  than move it to the trash. A copy you moved is now recognised by the
+  file itself, which a move keeps, and an `undo` run again looks only
+  where it first found each copy. A copy recorded by an earlier muman's
+  `add` is taken out only where it was copied.
+- **A suffix or folder cover name in the song list is checked as every
+  name is**: a `[[lyrics.out]]` or `[[cover.out]]` `suffix`, or a folder
+  `name`, written decomposed (as `cafe` and a combining accent) wrote a
+  file that the next `sync` took for one of the user's own. That sync
+  failed with exit 4, even with `--force`. One holding a character that
+  reverses text, as U+202E, put that character into library names. Such
+  a suffix or name is now refused when the song list is read, with the
+  character named, before anything is written.
+- **Names one file on a case-folding disk are told apart**: two songs
+  whose names only full case folding makes one, as `Straße` and `STRAẞE`
+  or `İstanbul` and `i̇stanbul`, were written side by side with no
+  suffix, though macOS may hold them as one file. The song later in the
+  list now gets its source's suffix, and a file already at that name is
+  moved to it.
+- **Folders that differ only in case are one folder**: songs that a
+  template puts in folders differing only in case, as genres `Dream
+  Pop`, `DREAM POP` and `dream pop`, made three folders on Linux and one
+  on Windows or macOS. They now share the folder spelled as the first
+  song's, on every system, and songs already in the other spellings move
+  there.
+- **Names drop zero-width characters**: a byte order mark, zero-width
+  space, word joiner or soft hyphen in a value set in the song list's
+  `tags` reached the library path, making a name that looks the same as
+  another but compares apart. Such characters are now left out of every
+  file and folder name, as characters that reverse text already were;
+  the tag keeps the value as set. A song whose name held one moves to
+  the name without it.
+- **A song named as another song's changed file keeps its own**: when a
+  song took the path of a file muman wrote and you changed since,
+  another song's or a removed song's, as when two songs trade titles
+  while a tagger had changed one, `sync` took that file for the song's
+  and removed the song's own file, and the next `sync` wrote the other
+  song a second time. The song now stays where it is, said `Left at`,
+  until the changed file moves on or `sync --force`.
+- **A song left where it is keeps its file's name**: a song left in
+  place for a file of yours in its way, or whose own file you changed,
+  kept its name from no other song, so a song retitled to that name, or
+  to it in other case, was written over its file by the `sync` that had
+  just said it left it there. That song is now told apart by its source
+  ID, as two songs of one path are.
+- **A song whose move fails writes over no other song's file**: when a
+  move could not be made, as of a file Windows holds open, the song
+  moving in behind it wrote over that file, or, where you had changed
+  it, took it for its own and had its own file removed. It now stays
+  where it is until the next `sync`, and the warning no longer says it
+  is written again.
+- **A `-v` in `[ytdlp] args`, or a video's title, is no longer taken for
+  muman's postprocessors failing**: yt-dlp's `[debug]` line naming the
+  plugin folder, or a title naming it, made any fetch that failed for
+  another reason say the postprocessors did not load and fetch every
+  address again without them. A `sync` fetching missing sources again
+  then said a source it had kept was `not kept`. Only the error yt-dlp
+  stops with counts now, and the run without the postprocessors fetches
+  only what the first run did not finish.
+- **A magnet link's name is no longer taken for aria2c's error**: a name
+  holding `[ERROR]` or `[WARN]` was shown as a warning and recorded as
+  the reason its metainfo did not arrive. Only aria2c's own error and
+  warning lines are read now.
+- **A `block_size` in the wrong unit is refused rather than stopping a
+  run**: with `[library] block_size = "8 EiB"`, summing the library's
+  files overflowed and `sync` and `info` stopped with a panic (exit
+  101). A `block_size` over 1 GiB is now refused as a setting that does
+  not read (exit 2), and sizes added up for `max_size` and `export
+  --max-size` stop at the largest number they can hold instead of
+  overflowing.
+- **`max_size` says what the whole library takes, and leaves out no song
+  that fits**: when songs had to be left out, `sync` could say that at
+  its lowest bitrates the library takes exactly `max_size`, which was
+  only what the songs it kept take, and it left out one song more than
+  needed when the rest fit the limit exactly. It now names what the
+  whole library takes, including the files of songs that failed, and
+  keeps every song that fits.
+- **A Vorbis bitrate libvorbis cannot take is refused**: `[audio]
+  vorbis_bitrate` below 45 or above 500 kb/s was accepted, and then
+  every song encoded to Vorbis, for example by `export --codec vorbis`,
+  failed with ffmpeg's `Nothing was written`, which did not name the
+  cause. The song list is now refused with a message naming the setting
+  and the range it takes, and exit code 2.
+- **A song list's path template cannot hang muman or make it abort**: a
+  `[library] template` that looped thousands of times inside another
+  loop kept `list` at full CPU without end as soon as the list was read.
+  One that joined a long list with itself asked for gigabytes of memory,
+  and `status` and `sync` aborted. Such a template is now refused as it
+  is read (exit 5), and `list` and `edit` still work. One that does too
+  much only for some songs fails those songs alone.
+- **A float source holding a sample that is no number, or one absurdly
+  loud, is now measured**: an infinite sample in an excerpt crashed
+  `add` and `sync`, and one of 1e10 made them abort asking for terabytes
+  of memory, on every run until the source was removed. Such a sample is
+  now read as silence, or past a million times full scale as that loud,
+  by every measure.
+- **A source whose samples are close to the largest number a float can
+  hold is measured once**: its true peak added up past what a float
+  holds, `state.db` could not keep the result, and every `sync` decoded
+  the whole source again. muman now refuses to save such a number and
+  says so, where before it dropped it without a word. Sources whose
+  quality or loudness counted such samples are measured again once.
+- **A file whose header states a huge sample rate no longer stalls
+  measuring**: an 8 MB WAVE stating 50 MHz took minutes to measure.
+  Above 384 kHz, an excerpt now runs no more frames than it would at 384
+  kHz, and channels are compared within the lag that rate allows. Audio
+  above 384 kHz is measured again once.
+- **A CAF file with a second `desc` chunk no longer stops `add`**: muman
+  read its last `desc` where ffmpeg reads the first, and a large frame
+  count could overflow and crash. WAVE and CAF files are now read by
+  their first `fmt` or `desc` chunk, as ffmpeg does, and a CAF stating
+  more frames than 64 bits hold states no length. Every source's
+  integrity is measured again once.
+- **A copy holding a sample that is no number no longer hangs `sync`**:
+  when that copy was compared first, `sync` stalled at Comparing
+  forever. Such a sample now counts as silence, and the copy everything
+  else is aligned to is chosen the same way whatever order the copies
+  come in. Each song's copies are compared again once.
+- **A lossless copy keeps winning once an identical copy of it is
+  gone**: a comparison is made once for each pair of audio, and the
+  lossy copy was held to the lossless one's bandwidth only through the
+  file that comparison was first made of. Once that file left the song,
+  as a FLAC deleted from `sources/manual` while a byte-identical copy
+  stayed, an Opus or MP3 copy that measured wider won and the song was
+  written again from it. A comparison now counts for every file holding
+  the audio it compared.
+- **A sync with nothing changed compares and mixes nothing again**: when
+  one file was fetched again or replaced with other audio, the
+  comparisons, the sample-by-sample comparison and the mixes of its old
+  audio were dropped, even where another file, in its song or another,
+  still held that audio. That sync picked those songs' audio without
+  them, and the next sync made them again.
+- **A title or artist spelled two ways no longer follows the order of
+  `sources`**: when files believed alike spelled one title or artist in
+  other letters, such as `Lantern Weather` and `Lantern Wether`, or an
+  artist with and without its `feat.` credit, the file listed first
+  decided which spelling was written. The song's folder was named for it
+  and moved whenever that order changed, even where more files spelled
+  it the other way, and neither `status` nor `check` said so. Now the
+  spelling most of a song's sources write wins in any order. Where as
+  many write each, `status` and `check` name the field as contested, so
+  you can set it by hand.
+- **A file with thousands of values in one tag no longer stalls `add`
+  and `sync`**: a source whose tags held one field tens of thousands of
+  times, as a damaged or crafted FLAC can, took about a minute per song
+  to read, since each value was compared with every value before it.
+  Every value was also written into the song, giving an ARTIST tag of
+  hundreds of kilobytes. A field now takes the first 64 values one
+  source offers, each once, and is read in a moment; the tags of every
+  source are read again once to apply this.
+- **A tag a WavPack file cannot hold is refused instead of silently
+  missing**: `set` accepted a tag name of one character, or `tag`,
+  `id3`, `oggs` or `mp+`, and reported it written, while every WavPack
+  song went without it and `check` found nothing. `set` now refuses such
+  a name, and also one players read as a picture, as `coverart`. A song
+  list that already holds one still reads, with the name left out and a
+  warning from `sync` and `check`. A tag a file's writer refuses anyway
+  is now reported as not held as written.
+- **`export` keeps the lyrics you changed**: an export under other
+  settings, as `--codec mp3`, made a song anew from its sources when you
+  had changed only its `.lrc` or cover file, so your change was missing
+  from the export and it exited 0. Such a song now goes in as the
+  library holds it, with every file beside it, the export says so and
+  exits with code 4, as for a song whose own file you changed.
+- **`remove` deletes the lyrics muman wrote beside a song you
+  retagged**: removing a song whose file you had changed left its
+  unchanged `.lrc` in place too, said `0 files deleted`, and `check`
+  then listed the `.lrc` as not muman's, so no command ever deleted it.
+  Each file of the song is now judged on its own: the file you changed
+  stays, yours, and the `.lrc` muman wrote goes, as any sync that drops
+  such a song does too.
+- **A moved or copied library keeps the lyrics beside a song you
+  retagged**: pointed at a copy of the library, muman let go of a song's
+  `.lrc` exactly as it wrote it when the song's file beside it had been
+  changed, counted it among the files let go of, and `check` found no
+  problem. The `.lrc` now stays muman's, and the song's file stays one
+  you changed since muman wrote it, as in the old folder.
+- **Hooks count files, as they say**: `{written}`, `{moved}` and
+  `{removed}` (`MUMAN_WRITTEN`, `MUMAN_MOVED`, `MUMAN_REMOVED`) counted
+  songs, so a song moved with its `.lrc` counted one file, and a `.lrc`
+  removed as its lyrics were taken off counted none. Each file written,
+  moved or removed, a song's and each beside it alike, now counts one,
+  as `undo` counts them.
+- **A FLAC download a server sent only part of is found cut off**: a
+  server that sent the first half of a FLAC and said that was all, by a
+  short `Content-Length` or none, had yt-dlp take the file as whole.
+  muman copied it into the library as a FLAC stating its whole length
+  while holding half, and `check --decode` found nothing. A FLAC stream
+  is now held to the length its STREAMINFO states in any container, to
+  the sample. Such a download is said to be cut off, encoded rather than
+  copied, fetched again, and named by `check` and `check --decode`.
+  Sources holding FLAC in another container are measured again once.
+- **Two files of one name on one site are two sources**: a file `add`
+  fetched from its own address was named by its file name alone, so
+  adding `https://files.example/disc2/01.mp3` after
+  `https://files.example/disc1/01.mp3` fetched it over the first song's
+  source, added nothing and said that source had changed, and `sync
+  --accept` then rebuilt the first song from the other file; given both
+  in one `add`, only the first was kept. Such a file is now named by its
+  address's path, as `files.example:disc1/01.mp3`, or by a digest where
+  the address has a port or a query; a key named the old way stays and
+  is fetched again from the address its song records.
+- **A `[sites]` kind whose `fetch` address is a file's own fetches it
+  again**: the file came back named `generic:<name>`, which `sync`
+  dropped as not asked for, so the song listing it never got its source
+  and `sync` failed every time; it is now named by the kind's key.
+- **Silence put into one copy of a song no longer marks a whole copy as
+  cut off**: when one of a song's copies had a long silence inside it,
+  such as an upload with a pause edited in, the copy beside it with
+  nothing missing was reported as lacking that many seconds at its
+  start. The song then took its audio from the copy with the hole, even
+  over a lossless release. Each end of a copy is now matched to the same
+  moment in the other copies, and only music they play before its start
+  or after its end counts as missing. Saved results of the
+  sample-by-sample comparison are thrown away, so every song's copies
+  are compared again.
+- **A box set of thousands of songs on one cover no longer slows every
+  plan**: grouping an album's covers by design took time growing with
+  the cube of its songs. Every `sync`, `status`, `list` and `check` of a
+  library holding a box set of a few thousand songs under one release
+  group spent seconds or more on it. Covers already found to be one
+  design are not compared again.
+- **A YouTube Music track kept in place of its upload takes what the
+  upload's other lookups found**: when a `sync` kept an upload's YouTube
+  Music track in the upload's place, and in the same round another
+  lookup of the upload found its lyrics, a MusicBrainz record or a
+  cover, that find was listed as a second song made of the upload. The
+  upload was kept and written to the library beside the track's song,
+  and a MusicBrainz record that should have replaced another was lost.
+  The find now joins the track's song, and the upload is deleted.
+- **A song listing a record first takes its other records' new IDs**:
+  when a record missing from the store came back under another ID, a
+  song whose first source was a record could keep the old ID, and every
+  `sync` fetched it again. This happened when that first record was also
+  listed by an earlier song, or came back under a new ID in the same
+  run.
+- **`check --decode` goes on past a source whose decoding panics**: one
+  such source stopped the whole check. Now it is listed as `Does not
+  decode`, with what the panic said, and every other source is decoded.
+- **A full scratch disk while measuring no longer costs a song its
+  cover**: when the temporary folder filled up, or a signal stopped
+  ffmpeg, as muman measured a source, each excerpt, picture, fingerprint
+  or digest it could not write was recorded as the file's own fault for
+  as long as the file stayed as it was. The song was written without its
+  cover, its audio ranked after every source with sound, it had no
+  fingerprint for `identify`, and neither a later `sync`, `sync --retry`
+  nor `check` said more. Such a source is now left unmeasured that run,
+  with a warning, and the next `sync` measures it again; a hash or a
+  picture's look caught up by chance is taken again the same way. A
+  picture ffmpeg cannot open, as an empty one, is still no cover and
+  said once.
+- **A song file you deleted beside a `.lrc` you changed is written
+  again**: the `.lrc` held the song back as a file not muman's. Its
+  record was let go of and the `.lrc` was said to be yours now, though
+  the song was still listed. From then on `sync` and `check` found
+  nothing wrong, and only `sync --force` wrote the song again. The song
+  is now written again, and the `.lrc` stays as it is, still yours.
+- **`max_size` counts a song whose `.lrc` you changed as it is**:
+  fitting could lower such a song, which the sync then left as it was.
+  The library could end up past the size that was fitted, and `status`
+  and `sync` counted songs as lowered that were not.
 
 ## [0.11.2] - 2026-11-27
 
