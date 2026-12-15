@@ -11,11 +11,13 @@
 //! A panic in code muman runs for one song, its own or a crate's it calls,
 //! is that song's error ([`caught`]): the song fails as on any other
 //! error, said and recorded for `check`, and every other song goes on.
+//! A panic reading one source's facts is that source's error the same way.
 //! A crate's bug is otherwise the whole run's, which exits 101 midway and
-//! leaves what it was writing behind. The panic is said once, in the song's
-//! failure: the hook that prints a panic stays quiet for one caught, so no
-//! raw message breaks into the progress lines. The release profile keeps
-//! unwinding (`panic = "abort"` would make every panic the run's again).
+//! leaves what it was writing behind. The panic is said once, in the
+//! song's or source's failure: the hook that prints a panic stays quiet
+//! for one caught, so no raw message breaks into the progress lines. The
+//! release profile keeps unwinding (`panic = "abort"` would make every
+//! panic the run's again).
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};

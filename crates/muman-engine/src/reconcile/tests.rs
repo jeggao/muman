@@ -1141,6 +1141,90 @@ fn a_panic_building_one_song_fails_that_song_alone() {
     );
 }
 
+/// A runner that panics probing the source at a path holding a fragment,
+/// as a crate's bug measuring it would, and runs every other command as
+/// `Fake` does.
+struct PanickingProbe<'a>(&'a Fake, &'a str);
+
+impl crate::runner::Runner for PanickingProbe<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        let probing =
+            cmd[0] == "ffprobe" && cmd.iter().any(|a| a.to_string_lossy().contains(self.1));
+        assert!(!probing, "a stream past its own end");
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn a_panic_measuring_one_source_fails_that_source_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    let mut out = Vec::new();
+    let runner = PanickingProbe(&fake, "bbbbbbbbbbb");
+    let ok = reconcile(
+        &runner,
+        &h.dirs,
+        Options::default(),
+        Recording::Test,
+        &mut out,
+    )
+    .unwrap()
+    .ok;
+    let text = String::from_utf8(out).unwrap();
+    h.holds(&text);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains(
+            "Could not read youtube.com:bbbbbbbbbbb: a stream past its own end (a panic at "
+        ),
+        "the panic is said in the source's failure: {text}"
+    );
+    assert!(
+        h.lib("Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.opus")
+            .exists(),
+        "{text}"
+    );
+    let failures = State::load(&h.dirs.home).unwrap().failures;
+    let failed = &failures[&SourceKey::youtube("bbbbbbbbbbb")];
+    assert!(
+        failed.step == Step::Measure && failed.error.contains("a stream past its own end"),
+        "check names the source: {failures:?}"
+    );
+    let retry = Options {
+        retry: true,
+        ..Options::default()
+    };
+    let (ok, text) = h.run_plain(&fake, retry);
+    assert!(ok && text.contains("Added: "), "--retry reads it: {text}");
+}
+
 /// A runner that, once it has made the file of the song at a path holding
 /// a fragment, puts a folder in the way of that song's file, as a player
 /// holding the file open on Windows keeps it from being replaced; and

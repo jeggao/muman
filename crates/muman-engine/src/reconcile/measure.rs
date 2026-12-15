@@ -19,6 +19,12 @@
 //! another did, the filters running over a copy as it streams; the
 //! allocator keeps some of what the threads free, so the process stands
 //! a few hundred megabytes higher while the gate runs.
+//!
+//! A panic reading a source's facts, in muman or a crate it calls, fails
+//! that source alone, as a file that does not read does
+//! ([`crate::errors::caught`]): it is said, recorded for `check`, and read
+//! again by `sync --retry`. Unwinding there is safe: reading a source
+//! writes nothing but the scratch folder it is given, which goes with it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
@@ -332,12 +338,14 @@ pub fn measure<R: Runner, W: Write>(
         parallel::builds(),
         |l| {
             let _working = (l.kind == Kind::Media).then(|| step.working(&progress::label(&l.path)));
-            facts::gather(
-                runner,
-                l,
-                Sub::new(scratch, "facts-")?.path(),
-                &how.analyses,
-            )
+            crate::errors::caught(|| {
+                facts::gather(
+                    runner,
+                    l,
+                    Sub::new(scratch, "facts-")?.path(),
+                    &how.analyses,
+                )
+            })
         },
         |chunk, measured| {
             for (located, result) in chunk.iter().zip(measured) {
