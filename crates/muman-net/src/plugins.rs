@@ -50,6 +50,10 @@ const FILES: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// The postprocessors among them, each by the name yt-dlp is asked for
+/// it by, its class's without `PP`.
+pub const POSTPROCESSORS: [&str; 2] = ["OriginalSubs", "AlbumArt"];
+
 /// The plugin folder under `cache`, written if missing, to hand yt-dlp
 /// as `--plugin-dirs`.
 pub fn folder(cache: &Path) -> Result<PathBuf> {
@@ -110,5 +114,16 @@ mod tests {
                 .contains("plugin_name=\"muman\"")
         );
         assert_eq!(folder(dir.path()).unwrap(), root);
+    }
+
+    #[test]
+    fn each_postprocessor_is_named_as_its_class_is() {
+        for name in POSTPROCESSORS {
+            assert!(
+                FILES.iter().any(|(kind, _, text)| *kind == "postprocessor"
+                    && text.contains(&format!("class {name}PP("))),
+                "{name}"
+            );
+        }
     }
 }

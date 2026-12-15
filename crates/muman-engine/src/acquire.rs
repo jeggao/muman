@@ -29,8 +29,8 @@ use crate::state::{self, Failure, Looked, Outcome};
 use crate::store::Store;
 use crate::ytdlp_log::Relay;
 
-/// yt-dlp runs into the store, each with its own list of the files it
-/// finished, one at a time, its lines relayed as they come.
+/// yt-dlp runs into the store, one at a time, their lines relayed as they
+/// come; the runs of one fetch share its list of the files they finished.
 #[derive(Debug)]
 pub struct Fetcher<'a> {
     /// The store's folder of what yt-dlp fetched, each file at its key's
@@ -65,7 +65,9 @@ impl Fetcher<'_> {
     }
 
     /// [`Self::fetch`], asking for `format` in place of `[ytdlp] format`
-    /// when given.
+    /// when given. Where muman's postprocessors did not load, the URLs no
+    /// file arrived from are fetched again without them, into the same
+    /// staging folder and list of finished files.
     // Writes what yt-dlp is handed, in scratch.
     #[expect(clippy::disallowed_methods)]
     pub fn fetch_as<R: Runner, W: Write>(
@@ -111,19 +113,29 @@ impl Fetcher<'_> {
             "Fetching",
             videos.then_some(urls.len() as u64).filter(|n| *n > 0),
         );
-        let urls = if long { &[][..] } else { urls };
-        let (mut ok, mut flags) = self.stream(runner, out, &step, &places, archive, urls)?;
-        if !ok && flags.plugins_failed && places.plugins.is_some() {
+        let handed = if long { &[][..] } else { urls };
+        let (mut ok, mut flags) = self.stream(runner, out, &step, &places, archive, handed)?;
+        let rest = if !ok && flags.plugins_failed && places.plugins.is_some() {
+            download::unfinished(urls, &std::fs::read_to_string(&done).unwrap_or_default())
+        } else {
+            Vec::new()
+        };
+        if !rest.is_empty() {
             crate::ui::warning(
                 out,
                 "muman's yt-dlp postprocessors did not load; fetching without them, so a track \
                  keeps its video's thumbnail and generated captions are not asked for",
             )?;
+            if long {
+                std::fs::write(&batch, rest.join("\n"))
+                    .with_context(|| format!("writing {}", batch.display()))?;
+            }
             let places = download::Places {
                 plugins: None,
                 ..places
             };
-            (ok, flags) = self.stream(runner, out, &step, &places, archive, urls)?;
+            let handed = if long { &[][..] } else { &rest[..] };
+            (ok, flags) = self.stream(runner, out, &step, &places, archive, handed)?;
         }
         if !ok && flags.stale {
             let version = runner

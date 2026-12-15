@@ -69,7 +69,7 @@
 //! each such `.mkv` is deleted ([`drop_cut_remuxes`]), and yt-dlp
 //! remuxes the original again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -331,7 +331,7 @@ pub fn ytdlp_command(
     if let Some(plugins) = plugins {
         cmd.extend(["--write-auto-subs", "--no-plugin-dirs", "--plugin-dirs"].map(OsString::from));
         cmd.push(plugins.as_os_str().to_os_string());
-        for pp in ["OriginalSubs", "AlbumArt"] {
+        for pp in crate::plugins::POSTPROCESSORS {
             cmd.push("--use-postprocessor".into());
             cmd.push(format!("{pp}:when=pre_process").into());
         }
@@ -434,29 +434,70 @@ pub struct Fetched {
     pub path: PathBuf,
 }
 
-/// The files in yt-dlp's `--print-to-file` output, one per line, keyed
-/// as `sites` names them. A line that does not parse is skipped rather
-/// than guessed at.
+/// One line of yt-dlp's `--print-to-file` output: a file it finished.
+struct Report<'a> {
+    extractor: &'a str,
+    id: String,
+    file: String,
+    webpage: Option<String>,
+    /// The address it was fetched from: the one yt-dlp was given, or, of
+    /// a playlist's file, the file's own.
+    original: Option<String>,
+}
+
+/// The lines of yt-dlp's `--print-to-file` output, as [`ytdlp_command`]
+/// asks for them. A line that does not parse is skipped rather than
+/// guessed at.
+fn reports(done: &str) -> impl Iterator<Item = Report<'_>> {
+    done.lines().filter_map(|line| {
+        let (extractor, rest) = line.trim().split_once(' ')?;
+        let mut quoted = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let (id, file) = (quoted.next()?.ok()?, quoted.next()?.ok()?);
+        // A field yt-dlp has no value for is written `NA`, unquoted; an
+        // address has no space.
+        let mut urls = rest[quoted.byte_offset()..]
+            .split_whitespace()
+            .map(|s| serde_json::from_str::<String>(s).ok());
+        let (webpage, original) = (urls.next().flatten(), urls.next().flatten());
+        Some(Report {
+            extractor,
+            id,
+            file,
+            webpage,
+            original,
+        })
+    })
+}
+
+/// The files in yt-dlp's `--print-to-file` output, keyed as `sites` names
+/// them, each once: yt-dlp reports a file it finds finished already
+/// again, as a second run over the same folder does.
 #[must_use]
 pub fn finished(done: &str, sites: &Sites) -> Vec<Fetched> {
-    done.lines()
-        .filter_map(|line| {
-            let (extractor, rest) = line.trim().split_once(' ')?;
-            let mut quoted = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-            let (id, file) = (quoted.next()?.ok()?, quoted.next()?.ok()?);
-            // A field yt-dlp has no value for is written `NA`, unquoted; an
-            // address has no space.
-            let mut urls = rest[quoted.byte_offset()..]
-                .split_whitespace()
-                .map(|s| serde_json::from_str::<String>(s).ok());
-            let (webpage, original) = (urls.next().flatten(), urls.next().flatten());
-            let page = crate::source::page(extractor, webpage.as_deref(), original.as_deref());
-            let key = sites.fetched(extractor, page, &id)?;
+    let mut seen = HashSet::new();
+    reports(done)
+        .filter_map(|r| {
+            let page =
+                crate::source::page(r.extractor, r.webpage.as_deref(), r.original.as_deref());
+            let key = sites.fetched(r.extractor, page, &r.id)?;
             Some(Fetched {
                 key,
-                path: PathBuf::from(file),
+                path: PathBuf::from(r.file),
             })
         })
+        .filter(|f| seen.insert(f.path.clone()))
+        .collect()
+}
+
+/// Each of `urls` that no file in yt-dlp's `--print-to-file` output
+/// `done` was fetched from: a playlist's address always, as its files
+/// name their own.
+#[must_use]
+pub fn unfinished(urls: &[String], done: &str) -> Vec<String> {
+    let reached: HashSet<String> = reports(done).filter_map(|r| r.original).collect();
+    urls.iter()
+        .filter(|u| !reached.contains(*u))
+        .cloned()
         .collect()
 }
 
@@ -873,6 +914,42 @@ mod tests {
             value_after(&cmd, "--compat-options"),
             vec![&OsString::from("no-keep-subs")]
         );
+    }
+
+    #[test]
+    fn a_file_reported_finished_twice_is_one_file() {
+        let line = "Youtube \"vid00000001\" \"/o/Youtube/vid00000001.mkv\" \
+                    \"https://www.youtube.com/watch?v=vid00000001\" \
+                    \"https://www.youtube.com/watch?v=vid00000001\"\n";
+        let other = "Youtube \"vid00000002\" \"/o/Youtube/vid00000002.mkv\" NA NA\n";
+        let done = format!("{line}{other}{line}");
+        let paths: Vec<PathBuf> = finished(&done, &Sites::default())
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/o/Youtube/vid00000001.mkv"),
+                PathBuf::from("/o/Youtube/vid00000002.mkv")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_url_a_file_was_fetched_from_is_finished_and_a_playlist_is_not() {
+        let done = "Youtube \"vid00000001\" \"/o/Youtube/vid00000001.mkv\" \
+                    \"https://list.example/p\" \"https://www.youtube.com/watch?v=vid00000001\"\n\
+                    Youtube \"vid00000003\" \"/o/Youtube/vid00000003.mkv\" \
+                    \"https://list.example/p\" NA\n";
+        let urls = [
+            "https://www.youtube.com/watch?v=vid00000001",
+            "https://www.youtube.com/watch?v=vid00000002",
+            "https://list.example/p",
+        ]
+        .map(String::from);
+        assert_eq!(unfinished(&urls, done), &urls[1..]);
+        assert_eq!(unfinished(&urls, ""), urls);
     }
 
     #[test]

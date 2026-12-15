@@ -26,7 +26,11 @@
 //! aria2c names the address an error concerns, a tracker's announce URL
 //! among them, and a private tracker's holds the user's passkey; an
 //! error is said and recorded in the state, so an address in one keeps
-//! its scheme and host alone (`error_of`).
+//! its scheme and host alone (`error_of`). An error is a line of
+//! aria2c's log alone, which begins with its date, time and level, as
+//! `12/15 13:07:58 [ERROR]`: a summary's `FILE:` line and a row of the
+//! results show a magnet link's `dn` as it is, `[ERROR]` and line breaks
+//! and all, but a name's `/` as `-`, so no line of a name begins so.
 //!
 //! A run fetches several torrents, as `add` fetches all it is given in
 //! one and a sync all it fetches again, each a download of its own in the
@@ -640,12 +644,15 @@ fn whole(readout: &str) -> String {
     }
 }
 
-/// What an error or warning line says, without aria2c's time and
-/// connection number, each address in it cut to its scheme and host.
+/// What an error or warning of aria2c's log says, without its date, time
+/// and connection number, each address in it cut to its scheme and host;
+/// none for a line of anything else.
 fn error_of(line: &str) -> Option<String> {
-    let at = line.find("[ERROR]").or_else(|| line.find("[WARN]"))?;
-    let rest = &line[at..];
-    let rest = rest.split_once(']').map_or(rest, |(_, r)| r).trim();
+    static LOGGED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \[(?:ERROR|WARN)\] (.*)$")
+            .expect("valid")
+    });
+    let rest = LOGGED.captures(line)?.get(1)?.as_str().trim();
     let rest = rest
         .strip_prefix("CUID#")
         .and_then(|r| r.split_once(" - "))
@@ -1538,6 +1545,41 @@ mod tests {
             without_paths("Could not connect to http://marlo:pa@ss0001@proxy.example:3128"),
             "Could not connect to http://proxy.example:3128"
         );
+    }
+
+    #[test]
+    fn only_a_line_of_aria2c_s_log_is_an_error_never_a_name_it_shows() {
+        // As aria2c 1.37 writes a magnet link whose name holds `[ERROR]`,
+        // then one whose name holds a line break, its `/` written as `-`.
+        let lines = [
+            "",
+            "12/15 13:07:58 [ERROR] CUID#13 - Download aborted. URI=http://tracker.example/announce?passkey=0123",
+            "Exception: [AbstractCommand.cc:856] errorCode=1 Failed to establish connection, cause: Connection refused",
+            " *** Download Progress Summary as of Tue Dec 15 13:07:59 2026 *** ",
+            "===============================================================================",
+            "[#000001 0B/0B CN:0 SD:0 DL:0B]",
+            "FILE: [MEMORY][METADATA]Paper Comets [ERROR] Rooms of Salt",
+            "FILE: [MEMORY][METADATA]Paper",
+            "12-15 13:07:58 [WARN] Glass",
+            "-------------------------------------------------------------------------------",
+            "Download Results:",
+            "gid   |stat|avg speed  |  %|path/URI",
+            "000001|INPR|       0B/s|  -|[MEMORY][METADATA]Paper Comets [ERROR] Rooms of Salt",
+            "12-15 13:07:58 [ERROR] Glass",
+        ];
+        let runner = crate::testing::Fake {
+            lines: lines.iter().map(ToString::to_string).collect(),
+            on_stream: Some(Box::new(|_: &[String]| false)),
+            ..crate::testing::Fake::default()
+        };
+        let step = crate::progress::step("Fetching metainfo", None);
+        let (ok, said) = stream(&runner, &[], &step, &["Paper Comets".to_string()]).unwrap();
+        assert!(!ok);
+        assert_eq!(
+            said.errors,
+            ["Download aborted. URI=http://tracker.example/…"]
+        );
+        assert_eq!(said.ended.get("000001"), Some(&Ended::Unfinished));
     }
 
     #[test]

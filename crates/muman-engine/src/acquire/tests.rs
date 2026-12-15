@@ -642,6 +642,16 @@ impl Runner for Failing {
 }
 
 fn fetch_with(s: &Setup, runner: &Failing, plugins: Option<&Path>) -> (bool, String) {
+    let (ok, _, text) = fetch_urls(s, runner, plugins, &["https://v"]);
+    (ok, text)
+}
+
+fn fetch_urls<R: Runner>(
+    s: &Setup,
+    runner: &R,
+    plugins: Option<&Path>,
+    urls: &[&str],
+) -> (bool, Vec<Fetched>, String) {
     let ytdlp = s.dirs.ytdlp();
     let temp = s.dir.path().join("temp");
     let fetcher = Fetcher {
@@ -656,10 +666,13 @@ fn fetch_with(s: &Setup, runner: &Failing, plugins: Option<&Path>) -> (bool, Str
         runs: Cell::new(0),
     };
     let mut out = Vec::new();
-    let (ok, _) = fetcher
-        .fetch(runner, &mut out, None, &["https://v".to_string()])
-        .unwrap();
-    (ok, crate::ui::plain(&String::from_utf8(out).unwrap()))
+    let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
+    let (ok, arrived) = fetcher.fetch(runner, &mut out, None, &urls).unwrap();
+    (
+        ok,
+        arrived,
+        crate::ui::plain(&String::from_utf8(out).unwrap()),
+    )
 }
 
 #[test]
@@ -681,6 +694,109 @@ fn postprocessors_that_do_not_load_are_left_out_of_a_second_run() {
             .iter()
             .any(|a| a == "--plugin-dirs" || a == "--use-postprocessor")
     );
+}
+
+#[test]
+fn a_debug_line_naming_the_plugin_folder_is_no_failure_to_load_it() {
+    let s = setup();
+    let runner = Failing {
+        runs: Mutex::new(Vec::new()),
+        line: "[debug] Plugin directories: /plugins/muman/yt_dlp_plugins",
+        bare_succeeds: false,
+    };
+    let (ok, text) = fetch_with(&s, &runner, Some(Path::new("/plugins")));
+    assert!(!ok);
+    assert!(!text.contains("postprocessors did not load"), "{text}");
+    assert_eq!(runner.runs.lock().unwrap().len(), 1, "no second run");
+}
+
+/// yt-dlp as a run that finished its first URL before muman's
+/// postprocessors failed, then a run without them, which finishes each
+/// URL it is given and says so again of the file it finds in place.
+#[derive(Default)]
+struct HalfDone {
+    runs: Mutex<Vec<Vec<String>>>,
+}
+
+impl Runner for HalfDone {
+    fn run(&self, _: &[OsString]) -> Result<()> {
+        anyhow::bail!("not in tests")
+    }
+
+    fn output(&self, cmd: &[OsString]) -> Result<Vec<u8>> {
+        assert_eq!(cmd[0], "ffprobe");
+        Ok(br#"{"streams": []}"#.to_vec())
+    }
+
+    fn stream(&self, cmd: &[OsString], on_line: &mut dyn FnMut(Line<'_>)) -> Result<bool> {
+        let args: Vec<String> = cmd
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        self.runs.lock().unwrap().push(args.clone());
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        let (store, done) = (
+            PathBuf::from(&args[at("--paths") + 1]),
+            PathBuf::from(&args[at("--print-to-file") + 2]),
+        );
+        let urls = &args[at("--") + 1..];
+        let plugins = args.iter().any(|a| a == "--plugin-dirs");
+        let first = "https://www.youtube.com/watch?v=vid00000001".to_string();
+        let finished = if plugins {
+            vec![&urls[0]]
+        } else {
+            std::iter::once(&first).chain(urls).collect()
+        };
+        let mut lines = std::fs::read_to_string(&done).unwrap_or_default();
+        for url in finished {
+            let id = url.rsplit("v=").next().unwrap();
+            let path = store.join("Youtube").join(format!("{id}.mkv"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if !path.exists() {
+                std::fs::write(&path, b"mkv").unwrap();
+            }
+            let url = serde_json::to_string(url).unwrap();
+            let path = serde_json::to_string(&path).unwrap();
+            let _ = writeln!(lines, "Youtube \"{id}\" {path} {url} {url}");
+        }
+        std::fs::write(&done, lines).unwrap();
+        if plugins {
+            on_line(Line::Err("KeyError: 'AlbumArtPP'"));
+        }
+        Ok(!plugins)
+    }
+}
+
+#[test]
+fn a_run_without_postprocessors_fetches_only_what_the_first_did_not() {
+    let s = setup();
+    let runner = HalfDone::default();
+    let urls = [
+        "https://www.youtube.com/watch?v=vid00000001",
+        "https://www.youtube.com/watch?v=vid00000002",
+    ];
+    let (ok, fetched, text) = fetch_urls(&s, &runner, Some(Path::new("/plugins")), &urls);
+    assert!(ok, "{text}");
+    assert!(text.contains("postprocessors did not load"), "{text}");
+    assert!(!text.contains("not kept"), "{text}");
+    let runs = runner.runs.lock().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(
+        runs[1].ends_with(&["--".to_string(), urls[1].to_string()]),
+        "{:?}",
+        runs[1]
+    );
+    let keys: Vec<SourceKey> = fetched.into_iter().map(|f| f.key).collect();
+    assert_eq!(
+        keys,
+        [
+            SourceKey::youtube("vid00000001"),
+            SourceKey::youtube("vid00000002")
+        ]
+    );
+    for key in &keys {
+        assert!(Store::scan(&s.dirs).unwrap().has(key), "{key}");
+    }
 }
 
 #[test]

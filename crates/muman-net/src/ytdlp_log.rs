@@ -16,6 +16,15 @@
 //! did not load, as a plugin folder yt-dlp refuses or a postprocessor
 //! it does not know: the fetch is run again without them, since album
 //! art and caption filtering are worth less than the download.
+//!
+//! Each is read only from the lines that report a failure, in the form
+//! yt-dlp writes them: the first from its `ERROR:` and `WARNING:` lines,
+//! the second from the last line of the traceback Python writes to
+//! stderr as yt-dlp stops before fetching anything, as
+//! `ValueError: Invalid plugin directory: <folder>` or
+//! `KeyError: 'AlbumArtPP'`. A progress line carries a title the uploader
+//! chose, and `-v` in `[ytdlp] args` names the plugin folder in a
+//! `[debug]` line, so a line that only mentions either says nothing.
 
 use std::io::Write;
 
@@ -69,13 +78,18 @@ pub struct Flags {
     pub plugins_failed: bool,
 }
 
-/// Whether a line says the postprocessors did not load: Python's
-/// traceback for a plugin folder refused or a postprocessor not found,
-/// as `KeyError: 'AlbumArtPP'`.
-fn plugins_failed(text: &str) -> bool {
-    text.contains("Invalid plugin directory")
-        || text.contains("yt_dlp_plugins")
-        || (text.starts_with("KeyError: '") && text.ends_with("PP'"))
+/// Whether a line says muman's postprocessors did not load: the last of
+/// the traceback Python writes to stderr as yt-dlp stops, for a plugin
+/// folder refused or one of [`crate::plugins::POSTPROCESSORS`] not found.
+fn plugins_failed(line: Line<'_>) -> bool {
+    let Line::Err(text) = line else {
+        return false;
+    };
+    let text = text.trim_end();
+    text.starts_with("ValueError: Invalid plugin directory: ")
+        || crate::plugins::POSTPROCESSORS
+            .iter()
+            .any(|pp| text == format!("KeyError: '{pp}PP'"))
 }
 
 /// The yt-dlp options that write progress as one parsable line each.
@@ -145,7 +159,7 @@ impl<'a, W: Write> Relay<'a, W> {
         if text.is_empty() {
             return;
         }
-        self.flags.plugins_failed |= plugins_failed(text);
+        self.flags.plugins_failed |= plugins_failed(line);
         if let Some(rest) = text.strip_prefix("ERROR:") {
             self.flags.stale |= STALE.iter().any(|s| rest.contains(s));
             self.settle();
@@ -288,6 +302,36 @@ mod tests {
         assert!(
             !flags(&[Line::Err("ERROR: [youtube] vid00000001: Video unavailable")]).plugins_failed
         );
+    }
+
+    #[test]
+    fn only_python_s_last_word_on_stderr_says_the_postprocessors_did_not_load() {
+        let failed = |line: Line<'_>| {
+            let mut out = Vec::new();
+            let mut r = Relay::new(&mut out, false);
+            r.line(line);
+            r.flags().plugins_failed
+        };
+        assert!(failed(Line::Err(
+            "ValueError: Invalid plugin directory: /cache/yt-dlp-plugins/0123"
+        )));
+        assert!(failed(Line::Err("KeyError: 'OriginalSubsPP'")));
+        let title = "Lantern Weather (yt_dlp_plugins) ValueError: Invalid plugin directory: x";
+        for told in [
+            Line::Err(
+                "[debug] Plugin directories: /cache/yt-dlp-plugins/0123/muman/yt_dlp_plugins",
+            ),
+            Line::Err(
+                "  File \"/cache/yt-dlp-plugins/0123/muman/yt_dlp_plugins/postprocessor/album_art.py\"",
+            ),
+            Line::Out(&format!("{PROGRESS}\t50%\t1MiB\t1MiB/s\t{title}")),
+            Line::Out(&format!("[download] {title}")),
+            Line::Out("ValueError: Invalid plugin directory: x"),
+            Line::Out("KeyError: 'AlbumArtPP'"),
+            Line::Err("KeyError: 'SomeoneElsesPP'"),
+        ] {
+            assert!(!failed(told), "{told:?}");
+        }
     }
 
     #[test]
