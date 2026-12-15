@@ -21,6 +21,16 @@
 //! stays where it is and is read by its ID; only what is fetched from now
 //! on is kept by its key.
 //!
+//! An ID spelled past [`PART_BYTES`] is cut into folders. A cut once
+//! kept a `.` just past it with the folder before, ending that folder's
+//! name in a dot, which Windows drops; such a dot is spelled `%2E` now,
+//! and where every system took the cut before, it is the cut still
+//! (`cut`). A spelling changed never costs a source kept under the one
+//! before: a file where the cut before put its key's (`former_path`)
+//! is read there while its key's place holds none, so no sync fetches it
+//! again and no purge deletes it while a song lists it, and the file a
+//! fetch of its key puts in its place replaces it ([`place`]).
+//!
 //! What each kind of kept record is, its folder, its files and what it
 //! offers, is said once, in [`KEPT`]: the store, `remove --purge`, the
 //! providers and `info` all read it there, so a provider added is one
@@ -88,29 +98,61 @@ pub const PART_BYTES: usize = 200;
 /// makes.
 #[must_use]
 pub fn fetched_path(root: &Path, key: &SourceKey, ext: &str) -> Option<PathBuf> {
+    let (site, name) = stored_name(key)?;
+    path_of(root, site, cut(&name), ext)
+}
+
+/// Where [`former_cut`] put the file of the fetched source `key`, of
+/// extension `ext`, where that is not [`fetched_path`]: in a folder
+/// whose name ends in a `.`, which Linux and macOS keep, or begins with
+/// one, which no scan reads.
+fn former_path(root: &Path, key: &SourceKey, ext: &str) -> Option<PathBuf> {
+    let (site, name) = stored_name(key)?;
+    let before = former_cut(&name);
+    if taken(&before) {
+        return None;
+    }
+    path_of(root, site, before, ext)
+}
+
+/// Every place a file of the fetched source `key`, of extension `ext`,
+/// is read at: [`fetched_path`], then [`former_path`], whose file is
+/// read only where the first holds none.
+fn places(root: &Path, key: &SourceKey, ext: &str) -> impl Iterator<Item = PathBuf> + use<> {
+    fetched_path(root, key, ext)
+        .into_iter()
+        .chain(former_path(root, key, ext))
+}
+
+/// The site of the fetched source `key` and its ID spelled for a name.
+fn stored_name(key: &SourceKey) -> Option<(&str, String)> {
     let SourceKey::Remote { site, id } = key else {
         return None;
     };
-    if kept(site).is_some() {
-        return None;
-    }
-    let mut parts = cut(&stored_id(id));
+    kept(site).is_none().then(|| (site.as_str(), stored_id(id)))
+}
+
+/// `<site>/<parts>.<ext>` in `root`, each part but the last a folder.
+fn path_of(root: &Path, site: &str, mut parts: Vec<String>, ext: &str) -> Option<PathBuf> {
     let last = parts.pop()?;
     let mut path = root.join(site);
     path.extend(parts);
     Some(path.join(format!("{last}.{ext}")))
 }
 
-/// `name` in parts of the most whole characters that fit in
-/// [`PART_BYTES`], the last holding the file. None begins with a `.`,
-/// which would hide it, and no folder ends in a `.` or a space, which
-/// Windows drops from a name, so that the folder would read back as
-/// another key's: such a character at a cut is spelled as [`stored_id`]
-/// spells one it refuses, a `.` as `%2E`, taking a part two bytes past
-/// [`PART_BYTES`] at most. Where no `.` meets a cut, the cuts are where
-/// they were when a `.` past the end stayed with the part before, so a
-/// source kept there stays.
+/// `name` in parts, the last holding the file: as [`former_cut`] cuts
+/// it wherever every system takes those parts ([`taken`]), so a source
+/// kept there stays. Elsewhere, in parts of the most whole characters
+/// that fit in [`PART_BYTES`], a `.` that would begin a part, or a `.`
+/// or a space that would end a folder, spelled as [`stored_id`] spells
+/// one it refuses, a `.` as `%2E`, taking a part two bytes past
+/// [`PART_BYTES`] at most: so no part is hidden, and no folder reads
+/// back on Windows as another key's.
 fn cut(name: &str) -> Vec<String> {
+    let before = former_cut(name);
+    if taken(&before) {
+        return before;
+    }
     let mut parts = vec![String::new()];
     for c in name.chars() {
         let len = parts.last().map_or(0, String::len);
@@ -136,6 +178,34 @@ fn cut(name: &str) -> Vec<String> {
         }
     }
     parts
+}
+
+/// `name` in parts as muman cut it before a `.` at a cut was spelled
+/// `%2E`: of [`PART_BYTES`] at most, whole characters each, but that a
+/// `.` past the end stays with the part before, up to 40 past it. A run
+/// of dots ending the name so stays in the file's name, before its
+/// extension; one that goes on ends a folder's.
+fn former_cut(name: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    for c in name.chars() {
+        let len = parts.last().map_or(0, String::len);
+        let full = len + c.len_utf8() > PART_BYTES;
+        if full && (c != '.' || len >= PART_BYTES + 40) {
+            parts.push(String::new());
+        }
+        if let Some(part) = parts.last_mut() {
+            part.push(c);
+        }
+    }
+    parts
+}
+
+/// Whether every system takes `parts` as a stored file's folders and,
+/// the last, its name: none begins with a `.`, which would hide it, and
+/// no folder ends in a `.` or a space, which Windows drops from a name.
+fn taken(parts: &[String]) -> bool {
+    let folders = parts.split_last().map_or(&[][..], |(_, f)| f);
+    !parts.iter().any(|p| p.starts_with('.')) && !folders.iter().any(|f| f.ends_with(['.', ' ']))
 }
 
 /// `c` written into `out` as `%` and each of its UTF-8 bytes in hex.
@@ -182,20 +252,18 @@ fn stored_id(id: &str) -> String {
     out
 }
 
-/// The ID a stored file's name spells, its parts joined, where
-/// [`stored_id`] spells it so and [`cut`] cuts it.
+/// The ID a stored file's name spells, its parts joined: only a file at
+/// one of that ID's [`places`] is read as its key's ([`key_at`]).
 fn id_of_stored(name: &str) -> Option<String> {
-    let id = name
-        .split('⧸')
+    name.split('⧸')
         .map(|part| {
             percent_encoding::percent_decode_str(part)
                 .decode_utf8()
                 .ok()
                 .map(std::borrow::Cow::into_owned)
         })
-        .collect::<Option<Vec<String>>>()?
-        .join("/");
-    (cut(&stored_id(&id)).concat() == name).then_some(id)
+        .collect::<Option<Vec<String>>>()
+        .map(|parts| parts.join("/"))
 }
 
 /// Where a torrent's metainfo is kept in `root`, the torrents' folder.
@@ -256,8 +324,7 @@ fn same_name(listed: &std::ffi::OsStr, name: &std::ffi::OsStr) -> bool {
         )
 }
 
-/// The key of a file at its key's place in `root`, as [`fetched_path`]
-/// names it.
+/// The key of a file at one of its key's [`places`] in `root`.
 fn key_at(root: &Path, file: &Path) -> Option<SourceKey> {
     let rel = file.strip_prefix(root).ok()?;
     let mut parts = rel.components().map(|c| c.as_os_str().to_str());
@@ -268,15 +335,15 @@ fn key_at(root: &Path, file: &Path) -> Option<SourceKey> {
     let id = id_of_stored(&format!("{}{stem}", name.concat()))?;
     let key = SourceKey::parse(&format!("{site}:{id}")).ok()?;
     let ext = last.extension()?.to_str()?;
-    // One place per key: a name cut where it need not be is none.
-    (fetched_path(root, &key, ext).as_deref() == Some(file)).then_some(key)
+    // A name cut where its key's places are not is none.
+    places(root, &key, ext).any(|p| p == file).then_some(key)
 }
 
 /// Move `from`, what yt-dlp fetched for `key`, to its key's place in
 /// `root`, replacing the key's file there and dropping one of another
-/// extension, so a key has one file. Refused where a filesystem that
-/// ignores case holds another key's file there, of an ID differing from
-/// this one's only in case.
+/// extension, or one where `former_path` puts it, so a key has one
+/// file. Refused where a filesystem that ignores case holds another
+/// key's file there, of an ID differing from this one's only in case.
 pub fn place(root: &Path, key: &SourceKey, from: &Path) -> Result<PathBuf> {
     let to = place_by(root, key, from, How::Move)?;
     Ok(to.unwrap_or_else(|| from.to_path_buf()))
@@ -353,6 +420,25 @@ fn place_by(root: &Path, key: &SourceKey, from: &Path, how: How) -> Result<Optio
         {
             crate::atomic::remove(&other)
                 .with_context(|| format!("deleting {}", other.display()))?;
+        }
+    }
+    if let Some(before) = former_path(root, key, ext) {
+        let folder = before.parent().unwrap_or(root);
+        let stem = before.file_stem().unwrap_or_default();
+        let others = match std::fs::read_dir(folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            listed => (listed.with_context(|| format!("reading {}", folder.display()))?)
+                .filter_map(|e| Some(e.ok()?.path()))
+                .collect(),
+        };
+        for other in others {
+            if other != from
+                && other.file_stem().is_some_and(|s| same_name(s, stem))
+                && kind_of(&other) == Some(Kind::Media)
+            {
+                crate::atomic::remove(&other)
+                    .with_context(|| format!("deleting {}", other.display()))?;
+            }
         }
     }
     Ok(Some(to))
@@ -598,7 +684,8 @@ pub fn stamp_of_rev(rev: &str) -> Option<(u64, u128)> {
 pub struct Store {
     manual_root: PathBuf,
     fetched_root: PathBuf,
-    /// What yt-dlp fetched, each at its key's place.
+    /// What yt-dlp fetched, each at its key's place, or where none is
+    /// there, where [`former_path`] puts it.
     fetched: BTreeMap<SourceKey, PathBuf>,
     /// What yt-dlp fetched in the layout before, by the ID its name
     /// holds, a `.mkv` first.
@@ -657,7 +744,11 @@ impl Store {
             match store.fetched.remove(&key) {
                 Some(have) => {
                     let mut both = [have, file];
-                    both.sort_by(mkv_first);
+                    let away = |p: &PathBuf| {
+                        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                        fetched_path(&root, &key, ext).as_ref() != Some(p)
+                    };
+                    both.sort_by(|a, b| away(a).cmp(&away(b)).then_with(|| mkv_first(a, b)));
                     let [keep, extra] = both;
                     store.leftovers.push(extra);
                     store.fetched.insert(key, keep);
@@ -840,8 +931,8 @@ impl Store {
             .is_some_and(|file| crate::torrent::checks(&meta, file, at))
     }
 
-    /// The file of the fetched source `key`: at its place, else in the
-    /// layout before, by its ID.
+    /// The file of the fetched source `key`: at its place, else where
+    /// [`former_path`] puts it, else in the layout before, by its ID.
     fn fetched_file(&self, key: &SourceKey) -> Option<&PathBuf> {
         self.fetched.get(key).or_else(|| {
             let id = key.id()?;
@@ -917,7 +1008,8 @@ impl Store {
     }
 
     /// Every file yt-dlp fetched for `key`: its file, and what it left
-    /// beside it, as a subtitle or a file of another extension.
+    /// beside it at either of its `places`, as a subtitle or a file of
+    /// another extension.
     #[must_use]
     pub fn fetched_files(&self, key: &SourceKey) -> Vec<PathBuf> {
         let Some(id) = key.id() else {
@@ -925,18 +1017,21 @@ impl Store {
         };
         let bare = id.rsplit('/').next().unwrap_or(id);
         let mut files: Vec<PathBuf> = self.fetched_file(key).into_iter().cloned().collect();
-        let place = fetched_path(&self.fetched_root, key, "mkv");
-        let stem = place.as_deref().and_then(Path::file_stem);
+        let places: Vec<PathBuf> = places(&self.fetched_root, key, "mkv").collect();
         let tagged = format!("[{bare}]");
         files.extend(
             self.leftovers
                 .iter()
                 .filter(|p| {
-                    let at_place = place.as_deref().and_then(Path::parent) == p.parent()
-                        && p.file_name().zip(stem).is_some_and(|(name, stem)| {
-                            name.to_string_lossy()
-                                .starts_with(&format!("{}.", stem.to_string_lossy()))
-                        });
+                    let at_place = places.iter().any(|place| {
+                        place.parent() == p.parent()
+                            && p.file_name()
+                                .zip(place.file_stem())
+                                .is_some_and(|(name, stem)| {
+                                    name.to_string_lossy()
+                                        .starts_with(&format!("{}.", stem.to_string_lossy()))
+                                })
+                    });
                     let named = p
                         .file_name()
                         .is_some_and(|n| n.to_string_lossy().contains(&tagged));
@@ -1511,6 +1606,12 @@ mod tests {
         path
     }
 
+    /// A file at `path`, and the folders it is in.
+    fn put(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "fetched").unwrap();
+    }
+
     fn dirs(root: &Path) -> Dirs {
         Dirs {
             home: root.to_path_buf(),
@@ -1826,30 +1927,24 @@ mod tests {
         }
     }
 
-    /// [`cut`] as it was before a `.` at a cut was spelled `%2E`.
-    fn cut_before(name: &str) -> Vec<String> {
-        let mut parts = vec![String::new()];
-        for c in name.chars() {
-            let len = parts.last().map_or(0, String::len);
-            let full = len + c.len_utf8() > PART_BYTES;
-            if full && (c != '.' || len >= PART_BYTES + 40) {
-                parts.push(String::new());
-            }
-            parts.last_mut().unwrap().push(c);
-        }
-        parts
-    }
-
     #[test]
     fn an_id_whose_folders_every_system_took_keeps_its_place() {
         let mut ids = ids_cut_near_a_dot();
         ids.push(format!("item-1/{}.mp3", "%E6%97%85".repeat(60)));
         ids.push(format!("item-1/{}", "夜の歌 ".repeat(60)));
         ids.push(format!("item-1/{}.", "a".repeat(600)));
+        // A run of dots ending the name, from just before a cut to past it.
+        for before in 195..=205 {
+            for run in 1..=45 {
+                let a = "a".repeat(before - 11);
+                ids.push(format!("item0001/{a}{}", ".".repeat(run)));
+                ids.push(format!("item0001/{a}{a}{}", ".".repeat(run)));
+            }
+        }
         let mut kept = 0;
         for id in ids {
             let name = stored_id(&id);
-            let before = cut_before(&name);
+            let before = former_cut(&name);
             let (last, folders) = before.split_last().unwrap();
             let safe = !folders.iter().any(|p| p.ends_with(['.', ' ']))
                 && !folders.iter().chain([last]).any(|p| p.starts_with('.'));
@@ -1859,6 +1954,131 @@ mod tests {
             }
         }
         assert!(kept > 100, "{kept}");
+    }
+
+    /// The key of an ID whose spelling's 200th byte is a `.` and goes on:
+    /// the cut before put it in a folder ending in that dot.
+    fn key_cut_after_a_dot() -> SourceKey {
+        // `item0001⧸` takes 11 bytes of the name.
+        SourceKey::parse(&format!("archive.org:item0001/{}.b", "a".repeat(188))).unwrap()
+    }
+
+    /// Where the cut before put the file of [`key_cut_after_a_dot`].
+    fn where_cut_after_a_dot_was(root: &Path, ext: &str) -> PathBuf {
+        let folder = format!("item0001\u{29f8}{}.", "a".repeat(188));
+        root.join("archive.org")
+            .join(folder)
+            .join(format!("b.{ext}"))
+    }
+
+    /// Whether the folder `file` is in keeps the name it was made with,
+    /// as Windows does not where it ends in a `.`.
+    fn folder_kept_its_name(file: &Path) -> bool {
+        let folder = file.parent().unwrap();
+        std::fs::read_dir(folder.parent().unwrap())
+            .unwrap()
+            .any(|e| Some(e.unwrap().file_name().as_os_str()) == folder.file_name())
+    }
+
+    #[test]
+    fn a_source_kept_where_the_cut_before_put_it_is_read_there_and_never_purged_while_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let root = d.ytdlp();
+        let a = "a".repeat(189);
+        let trailing = SourceKey::parse(&format!("archive.org:item0001/{a}.")).unwrap();
+        let one_part = root
+            .join("archive.org")
+            .join(format!("item0001\u{29f8}{a}..flac"));
+        put(&one_part);
+        let mid = key_cut_after_a_dot();
+        let in_folder = where_cut_after_a_dot_was(&root, "flac");
+        put(&in_folder);
+        let mut kept = vec![(trailing, one_part)];
+        if folder_kept_its_name(&in_folder) {
+            kept.push((mid, in_folder));
+        } else {
+            std::fs::remove_dir_all(in_folder.parent().unwrap()).unwrap();
+        }
+        let store = Store::scan(&d).unwrap();
+        let listed: BTreeSet<SourceKey> = kept.iter().map(|(k, _)| k.clone()).collect();
+        for (key, file) in &kept {
+            assert_eq!(
+                store.locate(key).map(|l| l.path).as_ref(),
+                Some(file),
+                "{key}"
+            );
+            assert!(!store.leftovers().contains(file), "{}", file.display());
+            assert_eq!(store.fetched_files_at(file), std::slice::from_ref(file));
+        }
+        assert!(store.unused(&listed).is_empty());
+        assert!(store.purgeable(&d, &listed, &BTreeMap::new()).is_empty());
+        let files: Vec<PathBuf> = kept.iter().map(|(_, f)| f.clone()).collect();
+        assert!(store.with_their_files(&d, &listed, &files).is_empty());
+        let mut unlisted = files.clone();
+        unlisted.sort();
+        assert_eq!(
+            store.purgeable(&d, &BTreeSet::new(), &BTreeMap::new()),
+            unlisted,
+            "a source no song lists is purged at either place"
+        );
+    }
+
+    #[test]
+    fn a_source_fetched_again_takes_the_place_of_its_file_where_the_cut_before_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let root = d.ytdlp();
+        let key = key_cut_after_a_dot();
+        let before = where_cut_after_a_dot_was(&root, "webm");
+        put(&before);
+        if !folder_kept_its_name(&before) {
+            return;
+        }
+        let staged = touch(dir.path(), "sources/yt-dlp/.incoming/ArchiveOrg/b.mkv");
+        let placed = place(&root, &key, &staged).unwrap();
+        assert_eq!(placed, fetched_path(&root, &key, "mkv").unwrap());
+        assert_ne!(placed, where_cut_after_a_dot_was(&root, "mkv"));
+        assert!(!before.exists(), "a key has one file");
+        let store = Store::scan(&d).unwrap();
+        assert_eq!(store.locate(&key).unwrap().path, placed);
+        assert!(store.leftovers().is_empty(), "{:?}", store.leftovers());
+    }
+
+    #[test]
+    fn a_key_s_file_at_its_place_is_read_before_one_where_the_cut_before_put_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let root = d.ytdlp();
+        let key = key_cut_after_a_dot();
+        let before = where_cut_after_a_dot_was(&root, "mkv");
+        put(&before);
+        if !folder_kept_its_name(&before) {
+            return;
+        }
+        let now = fetched_path(&root, &key, "webm").unwrap();
+        put(&now);
+        let store = Store::scan(&d).unwrap();
+        assert_eq!(store.locate(&key).unwrap().path, now);
+        assert_eq!(
+            store.leftovers(),
+            std::slice::from_ref(&before),
+            "a second file of the key"
+        );
+        assert_eq!(store.fetched_files(&key), {
+            let mut both = vec![before.clone(), now.clone()];
+            both.sort();
+            both
+        });
+        let listed = BTreeSet::from([key]);
+        assert_eq!(
+            store.purgeable(&d, &listed, &BTreeMap::new()),
+            std::slice::from_ref(&before)
+        );
+        assert_eq!(
+            store.with_their_files(&d, &listed, std::slice::from_ref(&before)),
+            [before]
+        );
     }
 
     #[test]
