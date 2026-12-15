@@ -15,6 +15,14 @@
 //! starts no more items, and is raised again with what it said once those
 //! under way end: neither side is left waiting for what the other will
 //! never do, so a bug ends the run rather than hanging it.
+//!
+//! Work that is each item's own, as reading one source, goes through
+//! [`each`]: a panic in one item, in muman or a crate it calls, is that
+//! item's error ([`crate::errors::caught`]), and every other item goes
+//! on. A worker started inside a `caught`, as an item's own work spread
+//! over the cores, runs as inside it ([`crate::errors::as_caught`]), and
+//! [`map`] raises a worker's panic again with what it said, so a panic
+//! there is its item's error too, said once.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,7 +38,8 @@ pub fn builds() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
-/// `f` over every item, `workers` at a time, results in item order.
+/// `f` over every item, `workers` at a time, results in item order; a
+/// panic in `f` is raised again with what it said once every worker ends.
 pub fn map<T: Sync, U: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     let workers = workers.clamp(1, items.len().max(1));
     if workers == 1 {
@@ -38,24 +47,45 @@ pub fn map<T: Sync, U: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> U + 
     }
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<U>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let catching = crate::errors::catching();
     std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(i) else { break };
-                    let result = f(item);
-                    if let Ok(mut slot) = slots[i].lock() {
-                        *slot = Some(result);
-                    }
-                }
-            });
+        let running: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    crate::errors::as_caught(catching, || {
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            let result = f(item);
+                            if let Ok(mut slot) = slots[i].lock() {
+                                *slot = Some(result);
+                            }
+                        }
+                    });
+                })
+            })
+            .collect();
+        for worker in running {
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
+            }
         }
     });
     slots
         .into_iter()
         .filter_map(|slot| slot.into_inner().ok().flatten())
         .collect()
+}
+
+/// [`map`] over work that is each item's own, as reading one source: a
+/// panic in `f` for an item, in muman or a crate it calls, is that item's
+/// error ([`crate::errors::caught`]), and every other item goes on.
+pub fn each<T: Sync, U: Send>(
+    items: &[T],
+    workers: usize,
+    f: impl Fn(&T) -> anyhow::Result<U> + Sync,
+) -> Vec<anyhow::Result<U>> {
+    map(items, workers, |item| crate::errors::caught(|| f(item)))
 }
 
 /// `f` over `items` in chunks of a few per worker, `workers` at a time,
@@ -80,6 +110,7 @@ pub fn chunked<T: Sync, U: Send, E>(
     }
     let next = AtomicUsize::new(0);
     let gate = Gate::new(2 * size);
+    let catching = crate::errors::catching();
     std::thread::scope(|scope| {
         let _panicking = gate.stops_on_panic();
         let (sent, received) = std::sync::mpsc::channel();
@@ -89,13 +120,15 @@ pub fn chunked<T: Sync, U: Send, E>(
                 let (next, gate, f) = (&next, &gate, &f);
                 scope.spawn(move || {
                     let _panicking = gate.stops_on_panic();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        if !gate.wait_for(i) || sent.send((i, f(item))).is_err() {
-                            break;
+                    crate::errors::as_caught(catching, || {
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            if !gate.wait_for(i) || sent.send((i, f(item))).is_err() {
+                                break;
+                            }
                         }
-                    }
+                    });
                 })
             })
             .collect();
@@ -310,6 +343,67 @@ mod tests {
             );
         });
         assert_eq!(said.as_deref(), Some("the first chunk could not be kept"));
+    }
+
+    #[test]
+    fn a_task_of_map_that_panics_ends_the_run_with_its_panic() {
+        let said = panic_of(|| {
+            let items: Vec<u64> = (0..20).collect();
+            map(&items, 4, |&n| assert!(n != 3, "the fourth item gave up"));
+        });
+        assert_eq!(said.as_deref(), Some("the fourth item gave up"));
+    }
+
+    #[test]
+    fn a_panic_in_one_item_of_each_is_its_error_alone() {
+        let items: Vec<u64> = (0..20).collect();
+        let read = each(&items, 4, |&n| {
+            assert!(n != 7, "the eighth item gave up");
+            Ok(n * 2)
+        });
+        for (n, result) in items.iter().zip(&read) {
+            match result {
+                Ok(doubled) => assert_eq!(*doubled, n * 2),
+                Err(e) => {
+                    let said = format!("{e:#}");
+                    assert!(*n == 7 && e.is::<crate::errors::Panicked>(), "{n}: {said}");
+                    assert!(
+                        said.starts_with("the eighth item gave up (a panic at "),
+                        "{said}"
+                    );
+                }
+            }
+        }
+        assert_eq!(read.iter().filter(|r| r.is_err()).count(), 1);
+    }
+
+    #[test]
+    fn a_panic_on_a_thread_an_item_of_each_starts_is_its_error_as_it_said() {
+        let items: Vec<u64> = (0..4).collect();
+        let read = each(&items, 2, |&n| {
+            let parts: Vec<u64> = (0..8).collect();
+            let summed: u64 = map(&parts, 4, |&p| {
+                assert!(n != 1 || p != 5, "a part past its own end");
+                p
+            })
+            .into_iter()
+            .sum();
+            Ok(summed)
+        });
+        let said: Vec<String> = read
+            .iter()
+            .map(|r| {
+                r.as_ref()
+                    .map_or_else(|e| format!("{e:#}"), ToString::to_string)
+            })
+            .collect();
+        assert_eq!(said[0], "28");
+        assert!(
+            said[1].starts_with("a part past its own end (a panic at ")
+                && said[1].contains("parallel.rs"),
+            "the panic's own words and place: {said:?}"
+        );
+        assert_eq!(said[2..], ["28", "28"]);
     }
 
     #[test]

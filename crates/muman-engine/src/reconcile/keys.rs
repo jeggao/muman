@@ -31,7 +31,9 @@
 //! file the digest of its audio's packets, which no retag touches, so a
 //! file a tagger renamed as it retagged it is still found; for a lyrics
 //! file, a picture or a tag file its bytes. One recording in two files
-//! of another encoding is two audios.
+//! of another encoding is two audios. A song file whose audio does not
+//! read, as one whose reading panics in muman or a crate it calls, has no
+//! audio to be found by ([`hearing`]).
 //!
 //! The files gone are matched to those that may be them: the files no
 //! song or removed song names, and the named files whose size or time
@@ -1025,14 +1027,18 @@ pub fn not_back(
 }
 
 /// [`moved`]'s `hear`: the audio a song file holds, read by `runner`,
-/// its files written below `scratch`.
+/// its files written below `scratch`; none for one that does not read,
+/// as one whose read panics ([`crate::errors::caught`]).
 pub fn hearing<'a, R: Runner>(
     runner: &'a R,
     scratch: &'a Path,
 ) -> impl FnMut(&Located) -> Option<String> + 'a {
     move |at| {
         let sub = super::Sub::new(scratch, "heard-").ok()?;
-        crate::facts::hash(runner, at, sub.path()).ok()?.0.audio
+        crate::errors::caught(|| crate::facts::hash(runner, at, sub.path()))
+            .ok()?
+            .0
+            .audio
     }
 }
 

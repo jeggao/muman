@@ -476,7 +476,8 @@ impl Learnt {
     /// Learn the real sizes of the `unknown` rungs, by ladder and rung:
     /// from `state.sizes` where kept, else by rendering them, or, where
     /// `at` renders nothing, at their estimate; one that does not render
-    /// stays unknown.
+    /// stays unknown, and one whose render panics, in muman or a crate it
+    /// calls, is said ([`crate::errors::passed_over`]).
     // Each argument borrows a different part of the run; one struct would borrow it all at once.
     #[expect(clippy::too_many_arguments)]
     fn measure<R: Runner, W: Write>(
@@ -514,7 +515,7 @@ impl Learnt {
                 due.len()
             ),
         )?;
-        let results = parallel::map(&due, parallel::builds(), |(i, c)| {
+        let results = parallel::each(&due, parallel::builds(), |(i, c)| {
             let (n, r) = &planned[*i];
             let plan = r.plan.with_format(ladders[*i].rungs[*c].format);
             let folder = at.scratch.join(format!("{n}-{c}"));
@@ -530,12 +531,16 @@ impl Learnt {
                     claim: &[],
                     stale: &[],
                 },
-            );
-            (folder.join("library"), done)
+            )?;
+            Ok((folder.join("library"), done))
         });
-        for ((i, c), (folder, result)) in due.into_iter().zip(results) {
+        for ((i, c), result) in due.into_iter().zip(results) {
             let key = ladders[i].rungs[c].plan_key.clone();
-            let Ok(done) = result else {
+            let what = || {
+                let stem = crate::relpath::show(&planned[i].1.stem);
+                format!("Could not render {stem} to measure it for max_size")
+            };
+            let Some((folder, done)) = crate::errors::passed_over(result, what, out)? else {
                 continue;
             };
             self.rendered += 1;

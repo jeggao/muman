@@ -1232,6 +1232,231 @@ fn a_panic_measuring_one_source_fails_that_source_alone() {
     assert!(ok && text.contains("Added: "), "--retry reads it: {text}");
 }
 
+/// A runner that panics running a command `.1` says so of, as a bug in
+/// what reads or writes it would, and runs every command as `Fake` does.
+struct Panics<'a>(&'a Fake, fn(&[String]) -> bool);
+
+impl Panics<'_> {
+    fn reading(&self, cmd: &[std::ffi::OsString]) {
+        let args: Vec<String> = cmd
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!(self.1)(&args), "a frame past its own end");
+    }
+}
+
+impl crate::runner::Runner for Panics<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.reading(cmd);
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.reading(cmd);
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        self.reading(cmd);
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+/// Whether `args` hold an argument that is `is` and one holding `of`.
+fn naming(args: &[String], is: &str, of: &str) -> bool {
+    args.iter().any(|a| a == is) && args.iter().any(|a| a.contains(of))
+}
+
+#[test]
+fn a_panic_analyzing_a_source_again_fails_that_source_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run_plain(&fake, Options::default()).0);
+    // Its facts hold, but its integrity is unmeasured, as after an upgrade.
+    let key = SourceKey::youtube("bbbbbbbbbbb");
+    let mut state = State::load(&h.dirs.home).unwrap();
+    let audio = state.facts.get_mut(&key).unwrap().audio.as_mut().unwrap();
+    audio.analysis.integrity = None;
+    state.save(&h.dirs.home).unwrap();
+    let decoding = |args: &[String]| naming(args, crate::ffmpeg::PIPE, "bbbbbbbbbbb");
+    let text = synced(&h, &Panics(&fake, decoding));
+    assert!(
+        text.contains(
+            "Could not analyze youtube.com:bbbbbbbbbbb: a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    let analysis = &state.facts[&key].audio.as_ref().unwrap().analysis;
+    assert!(analysis.integrity.is_some(), "kept as failed: {analysis:?}");
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("Analyzing"), "not read again: {text}");
+}
+
+#[test]
+fn a_panic_reading_a_source_s_tags_again_fails_that_source_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run_plain(&fake, Options::default()).0);
+    let mut state = State::load(&h.dirs.home).unwrap();
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {
+        let facts = state.facts.get_mut(&SourceKey::youtube(id)).unwrap();
+        facts.tags_method = String::new();
+    }
+    state.save(&h.dirs.home).unwrap();
+    let probing = |args: &[String]| naming(args, "ffprobe", "bbbbbbbbbbb");
+    let text = synced(&h, &Panics(&fake, probing));
+    assert!(
+        text.contains(
+            "Could not read youtube.com:bbbbbbbbbbb: a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    assert!(
+        state.facts[&SourceKey::youtube("aaaaaaaaaaa")].tags_hold(crate::store::Kind::Media),
+        "the other read: {text}"
+    );
+}
+
+#[test]
+fn a_panic_analyzing_a_mix_fails_that_mix_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[audio]\nlayouts = [\"stereo\"]\n[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let surround = crate::testing::ORIGINAL.replace(
+        r#""channels": 2, "sample_rate": "48000""#,
+        r#""channels": 6, "channel_layout": "5.1", "sample_rate": "48000""#,
+    );
+    let mut fake = infos(&["aaaaaaaaaaa"]).probe("aaaaaaaaaaa", &surround);
+    fake.wavs = vec![("aaaaaaaaaaa".into(), tone(0.4))];
+    let mixing = |args: &[String]| {
+        args.iter().any(|a| a == crate::ffmpeg::PIPE)
+            && args.iter().any(|a| a.starts_with("aresample=ochl="))
+    };
+    let text = synced(&h, &Panics(&fake, mixing));
+    assert!(
+        text.contains(
+            "Could not analyze the mix of youtube.com:aaaaaaaaaaa: \
+             a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    assert!(
+        h.lib("Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.opus")
+            .exists(),
+        "{text}"
+    );
+    assert_eq!(State::load(&h.dirs.home).unwrap().mixes.len(), 1, "{text}");
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("mix(es)"), "not read again: {text}");
+}
+
+#[test]
+fn a_panic_decoding_a_copy_to_compare_it_fails_that_comparison_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    let fake = Fake {
+        hashes: vec![("aaaaaaaaaaa".into(), 1), ("bbbbbbbbbbb".into(), 2)],
+        pcm: vec![
+            ("aaaaaaaaaaa".into(), pcm(&levels(600, 1))),
+            ("bbbbbbbbbbb".into(), pcm(&levels(600, 2))),
+        ],
+        ..infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"])
+    };
+    h.songs(TWO);
+    assert!(h.run_plain(&fake, Options::default()).0);
+    h.songs(COPIES);
+    let decoding = |args: &[String]| naming(args, "s16le", "bbbbbbbbbbb");
+    let text = synced(&h, &Panics(&fake, decoding));
+    assert!(
+        text.contains(
+            "Could not read youtube.com:bbbbbbbbbbb to compare it: \
+             a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    assert!(State::load(&h.dirs.home).unwrap().alignments.is_empty());
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Comparing 1 pair(s)"), "{text}");
+}
+
+#[test]
+fn a_panic_decoding_a_copy_for_the_gate_fails_that_song_s_comparison_alone() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run_plain(&fake, Options::default()).0);
+    h.songs(COPIES);
+    let decoding = |args: &[String]| naming(args, "f32le", "bbbbbbbbbbb");
+    let text = synced(&h, &Panics(&fake, decoding));
+    assert!(
+        text.contains(
+            "Could not compare the audio of youtube.com:aaaaaaaaaaa, youtube.com:bbbbbbbbbbb \
+             sample by sample: a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    assert!(
+        matches!(&state.gates[..], [gated] if gated.gate.is_none()),
+        "kept as not compared: {:?}",
+        state.gates
+    );
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && !text.contains("sample by sample"), "{text}");
+}
+
+#[test]
+fn a_panic_rendering_a_song_to_fit_it_fails_that_rung_alone() {
+    let h = flac_home("[library]\nmax_size = \"10 MB\"\n");
+    let fake = big_flac();
+    let lowering = |args: &[String]| args.iter().any(|a| a == "256k");
+    let text = synced(&h, &Panics(&fake, lowering));
+    assert!(
+        text.contains(
+            "Could not render Artist/Record/02 Song to measure it for max_size: \
+             a frame past its own end (a panic at "
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("a frame past its own end").count(),
+        1,
+        "said once: {text}"
+    );
+    assert!(
+        text.contains("Added: Artist/Record/02 Song.opus"),
+        "written at a rung that renders: {text}"
+    );
+}
+
 /// A runner that, once it has made the file of the song at a path holding
 /// a fragment, puts a folder in the way of that song's file, as a player
 /// holding the file open on Windows keeps it from being replaced; and
@@ -4384,7 +4609,7 @@ impl crate::runner::Runner for Stopped<'_> {
 }
 
 /// One sync run by `runner`, and what it said.
-fn synced(h: &Home, runner: &Stopped<'_>) -> String {
+fn synced(h: &Home, runner: &impl crate::runner::Runner) -> String {
     let mut out = Vec::new();
     let _ = reconcile(
         runner,

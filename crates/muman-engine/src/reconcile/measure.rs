@@ -20,18 +20,29 @@
 //! allocator keeps some of what the threads free, so the process stands
 //! a few hundred megabytes higher while the gate runs.
 //!
-//! A panic reading a source's facts, in muman or a crate it calls, fails
-//! that source alone, as a file that does not read does
-//! ([`crate::errors::caught`]): it is said, recorded for `check`, and read
-//! again by `sync --retry`. Unwinding there is safe: reading a source
-//! writes nothing but the scratch folder it is given, which goes with it.
+//! A panic reading a source, in muman or a crate it calls, is that
+//! source's error in every step here, and the rest go on: each reads its
+//! sources through [`parallel::each`], and measuring through
+//! [`crate::errors::caught`] itself. Measuring, it fails the source as a
+//! file that does not read does: said, recorded for `check`, and read
+//! again by `sync --retry`. Catching up on an analysis, of the source or
+//! of a mix, it is said, and the analysis kept as one that read nothing,
+//! as of audio that does not decode, so no sync reads it again until the
+//! file changes; reading tags or lyrics again, hashing, or looking at
+//! pictures, it is said as any failure there is. A step that passes over
+//! audio that does not decode unsaid, comparing copies or measuring
+//! sizes, says a panic all the same ([`crate::errors::passed_over`]), and
+//! the gate keeps a song it could not compare for one as not compared, as
+//! one a copy of which does not decode. Unwinding there is safe: reading a
+//! source writes nothing but the scratch folder it is given, which goes
+//! with it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use crate::align;
 use crate::facts::{self, Facts};
@@ -487,7 +498,7 @@ pub(super) fn retag<R: Runner, W: Write>(
         return Ok(false);
     }
     crate::ui::info(out, &format!("Reading the tags of {} source(s)", due.len()))?;
-    let read = parallel::map(&due, parallel::builds(), |l| {
+    let read = parallel::each(&due, parallel::builds(), |l| {
         facts::retag(runner, l, Sub::new(scratch, "tags-")?.path())
     });
     for (located, result) in due.iter().zip(read) {
@@ -536,7 +547,7 @@ pub(super) fn relyric<R: Runner, W: Write>(
         out,
         &format!("Reading the lyrics of {} source(s)", due.len()),
     )?;
-    let read = parallel::map(&due, parallel::builds(), |(l, at)| {
+    let read = parallel::each(&due, parallel::builds(), |(l, at)| {
         facts::relyric(runner, l, at, Sub::new(scratch, "lyrics-")?.path())
     });
     for ((located, asked), result) in due.iter().zip(read) {
@@ -574,7 +585,7 @@ pub(super) fn hash<R: Runner, W: Write>(
     }
     crate::ui::info(out, &format!("Hashing {} source(s)", due.len()))?;
     let step = progress::step("Hashing", Some(due.len() as u64));
-    let read = parallel::map(&due, parallel::builds(), |l| {
+    let read = parallel::each(&due, parallel::builds(), |l| {
         let _working = step.working(&progress::label(&l.path));
         facts::hash(runner, l, Sub::new(scratch, "hash-")?.path())
     });
@@ -628,7 +639,7 @@ pub fn look<R: Runner, W: Write>(
         &format!("Hashing the covers of {} source(s)", due.len()),
     )?;
     let step = progress::step("Hashing covers", Some(due.len() as u64));
-    let read = parallel::map(&due, parallel::builds(), |l| {
+    let read = parallel::each(&due, parallel::builds(), |l| {
         let _working = step.working(&progress::label(&l.path));
         facts::look(runner, l, Sub::new(scratch, "look-")?.path())
     });
@@ -675,14 +686,13 @@ pub(super) fn analyze<R: Runner, W: Write>(
     crate::ui::info(out, &format!("Analyzing {} source(s)", due.len()))?;
     let step = progress::step("Analyzing", Some(due.len() as u64));
     let facts = &state.facts;
-    let read = parallel::map(&due, parallel::builds(), |(l, kinds)| {
+    let read = parallel::each(&due, parallel::builds(), |(l, kinds)| {
         let _working = step.working(&progress::label(&l.path));
-        let audio = facts.get(&l.key).and_then(|f| f.audio.as_ref())?;
-        let scratch = match Sub::new(scratch, "analyze-") {
-            Ok(s) => s,
-            Err(e) => return Some(Err(e)),
+        let Some(audio) = facts.get(&l.key).and_then(|f| f.audio.as_ref()) else {
+            return Ok(None);
         };
-        Some(facts::analyze(runner, l, audio, kinds, scratch.path()))
+        let scratch = Sub::new(scratch, "analyze-")?;
+        facts::analyze(runner, l, audio, kinds, scratch.path()).map(Some)
     });
     for ((located, kinds), result) in due.iter().zip(read) {
         let Some(audio) = state
@@ -693,14 +703,14 @@ pub(super) fn analyze<R: Runner, W: Write>(
             continue;
         };
         let analysis = match result {
-            Some(Ok(a)) => {
+            Ok(Some(a)) => {
                 if kinds.contains(&crate::analysis::Kind::Integrity) && a.integrity().is_none() {
                     crate::ui::warning(out, &unread_warning(&located.key))?;
                 }
                 a
             }
             // No fault of the source's: recorded, it would not be tried again.
-            Some(Err(e)) if crate::runner::by_chance(&e) => {
+            Err(e) if crate::runner::by_chance(&e) => {
                 crate::ui::warning(
                     out,
                     &format!(
@@ -710,12 +720,12 @@ pub(super) fn analyze<R: Runner, W: Write>(
                 )?;
                 continue;
             }
-            Some(Err(e)) => {
+            Err(e) => {
                 crate::ui::warning(out, &format!("Could not analyze {}: {e:#}", located.key))?;
                 crate::analysis::Pass::new(kinds.clone())
                     .finish(&crate::integrity::Found::default())
             }
-            None => continue,
+            Ok(None) => continue,
         };
         audio.analysis.merge(analysis);
     }
@@ -742,15 +752,15 @@ pub fn analyze_mixes<R: Runner, W: Write>(
     }
     crate::ui::info(out, &format!("Analyzing {} mix(es)", due.len()))?;
     let step = progress::step("Analyzing mixes", Some(due.len() as u64));
-    let read = parallel::map(&due, parallel::builds(), |(l, audio, _, layout)| {
+    let read = parallel::each(&due, parallel::builds(), |(l, audio, _, layout)| {
         let _working = step.working(&progress::label(&l.path));
         facts::analyze_mix(runner, l, audio, crate::codec::mix_filter(*layout), &wanted)
     });
     for ((located, _, rev, layout), analysis) in due.into_iter().zip(read) {
         let analysis = match analysis {
             Ok(a) => a,
-            // Only a decode stopped by chance fails: its mix is due again.
-            Err(e) => {
+            // A decode stopped by chance: its mix is due again.
+            Err(e) if crate::runner::by_chance(&e) => {
                 crate::ui::warning(
                     out,
                     &format!(
@@ -760,6 +770,14 @@ pub fn analyze_mixes<R: Runner, W: Write>(
                     ),
                 )?;
                 continue;
+            }
+            Err(e) => {
+                crate::ui::warning(
+                    out,
+                    &format!("Could not analyze the mix of {}: {e:#}", located.key),
+                )?;
+                crate::analysis::Pass::new(wanted.clone())
+                    .finish(&crate::integrity::Found::default())
             }
         };
         state.record_mix(state::Mix {
@@ -801,24 +819,27 @@ pub fn compare<R: Runner, W: Write>(
         ),
     )?;
     let step = progress::step("Comparing", Some(keys.len() as u64));
-    let envelopes: HashMap<SourceKey, align::Envelope> = keys
-        .iter()
-        .zip(parallel::map(&keys, parallel::builds(), |k| {
-            let path = store.locate(k)?.path;
-            let _working = step.working(&progress::label(&path));
-            runner
-                .output(&align::pcm_command(&path))
-                .ok()
-                .map(|pcm| align::envelope(&pcm))
-        }))
-        .filter_map(|(k, e)| Some((k.clone(), e?)))
-        .collect();
+    let decoded = parallel::each(&keys, parallel::builds(), |k| {
+        let path = store.locate(k).context("not in the store")?.path;
+        let _working = step.working(&progress::label(&path));
+        let pcm = runner.output(&align::pcm_command(&path))?;
+        Ok(align::envelope(&pcm))
+    });
+    let mut envelopes: HashMap<SourceKey, align::Envelope> = HashMap::new();
+    for (k, decoded) in keys.iter().zip(decoded) {
+        let to_compare = || format!("Could not read {k} to compare it");
+        if let Some(envelope) = crate::errors::passed_over(decoded, to_compare, out)? {
+            envelopes.insert(k.clone(), envelope);
+        }
+    }
     let lost = |k: &SourceKey| {
         let damage = state.facts.get(k).and_then(Facts::damage);
         damage.map_or(0, |d| d.lost_ms())
     };
-    let compared = parallel::map(&due, parallel::builds(), |(a, b, revs)| {
-        let (ea, eb) = (envelopes.get(a)?, envelopes.get(b)?);
+    let compared = parallel::each(&due, parallel::builds(), |(a, b, revs)| {
+        let (Some(ea), Some(eb)) = (envelopes.get(a), envelopes.get(b)) else {
+            return Ok(None);
+        };
         let lost = align::Lost {
             upload_ms: lost(a),
             track_ms: lost(b),
@@ -831,7 +852,7 @@ pub fn compare<R: Runner, W: Write>(
             coverage: 0.0,
         });
         let outside = align::outside(ea, eb, &found);
-        Some(Aligned {
+        Ok(Some(Aligned {
             method: align::METHOD.to_string(),
             revs: revs.clone(),
             offset_ms: found.offset_ms,
@@ -843,10 +864,13 @@ pub fn compare<R: Runner, W: Write>(
             a_extra_ms: outside.extra_ms,
             a_lacks_ms: outside.lacks_ms,
             b_lacks_ms: outside.track_lacks_ms,
-        })
+        }))
     });
-    for aligned in compared.into_iter().flatten() {
-        state.record_alignment(aligned);
+    for ((a, b, _), aligned) in due.iter().zip(compared) {
+        let what = || format!("Could not compare {a} with {b}");
+        if let Some(aligned) = crate::errors::passed_over(aligned, what, out)?.flatten() {
+            state.record_alignment(aligned);
+        }
     }
     Ok(true)
 }
@@ -925,24 +949,41 @@ pub fn gate_copies<R: Runner, W: Write>(
     };
     let (alone, together): (Vec<_>, Vec<_>) =
         (due.into_iter()).partition(|(keys, _)| seconds(keys) > GATE_MOST_S / GATE_SONGS as f64);
-    let compare = |(keys, revs): &(Vec<SourceKey>, Vec<String>)| {
-        let xs = parallel::map(keys, keys.len(), |k| {
-            let path = store.locate(k)?.path;
-            let _working = step.working(&progress::label(&path));
-            decode(&path)
-        })
-        .into_iter()
-        .collect::<Option<Vec<_>>>();
-        Gated {
+    let compare = |(keys, _): &(Vec<SourceKey>, Vec<String>)| {
+        let decoded = parallel::each(keys, keys.len(), |k| {
+            Ok(store.locate(k).and_then(|l| {
+                let _working = step.working(&progress::label(&l.path));
+                decode(&l.path)
+            }))
+        });
+        let xs = (decoded.into_iter().collect::<Result<Vec<_>>>()?)
+            .into_iter()
+            .collect::<Option<Vec<_>>>();
+        Ok(xs.map(crate::gate::analyze))
+    };
+    let mut found = parallel::each(&together, GATE_SONGS, compare);
+    found.extend(parallel::each(&alone, 1, compare));
+    for ((keys, revs), gate) in together.iter().chain(&alone).zip(found) {
+        // As a copy that does not decode, kept as not compared.
+        let gate = match gate {
+            Ok(gate) => gate,
+            Err(e) => {
+                let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                crate::ui::warning(
+                    out,
+                    &format!(
+                        "Could not compare the audio of {} sample by sample: {e:#}",
+                        keys.join(", ")
+                    ),
+                )?;
+                None
+            }
+        };
+        state.record_gate(Gated {
             revs: revs.clone(),
             version: crate::gate::VERSION,
-            gate: xs.map(crate::gate::analyze),
-        }
-    };
-    let mut found = parallel::map(&together, GATE_SONGS, compare);
-    found.extend(parallel::map(&alone, 1, compare));
-    for gated in found {
-        state.record_gate(gated);
+            gate,
+        });
     }
     Ok(true)
 }
@@ -1000,16 +1041,12 @@ pub(super) fn sizes<R: Runner, W: Write>(
         &format!("Measuring the audio size of {} source(s)", due.len()),
     )?;
     let due: Vec<(SourceKey, Sizing)> = due.into_iter().collect();
-    let measured = parallel::map(&due, parallel::builds(), |(_, Sizing(index, located))| {
-        facts::audio_bytes(
-            runner,
-            located,
-            *index,
-            Sub::new(scratch, "size-").ok()?.path(),
-        )
-        .ok()
+    let measured = parallel::each(&due, parallel::builds(), |(_, Sizing(index, located))| {
+        facts::audio_bytes(runner, located, *index, Sub::new(scratch, "size-")?.path())
     });
     for ((key, _), bytes) in due.iter().zip(measured) {
+        let what = || format!("Could not measure the audio size of {key}");
+        let bytes = crate::errors::passed_over(bytes, what, out)?;
         if let Some(audio) = state.facts.get_mut(key).and_then(|f| f.audio.as_mut()) {
             audio.bytes = bytes;
         }

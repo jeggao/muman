@@ -5,7 +5,9 @@
 //! it was, which no sync measures again, and
 //! `--decode` measures it afresh for every listed source, as files can
 //! change on disk unseen, a source whose audio decodes to no stream it
-//! can measure being one that does not decode, and
+//! can measure being one that does not decode, as is one whose decode
+//! panics, in muman or a crate it calls, the rest decoded all the same,
+//! and
 //! `--upstream` asks each site whether it still serves each fetched
 //! source as its song records, downloading nothing: of a source a site
 //! re-encoded or took down, the copy in the store is the one to keep.
@@ -88,7 +90,7 @@ pub fn check<R: Runner, W: Write, D: Write>(
         let scratch = crate::atomic::Scratch::new()?;
         let step = crate::progress::step("Decoding", Some(media.len() as u64));
         let numbered: Vec<(usize, &store::Located)> = media.iter().enumerate().collect();
-        let measured = parallel::map(&numbered, parallel::builds(), |(n, l)| {
+        let measured = parallel::each(&numbered, parallel::builds(), |(n, l)| {
             let _working = step.working(&crate::progress::label(&l.path));
             crate::facts::integrity(runner, l, &scratch.path().join(format!("decode-{n}")))
         });

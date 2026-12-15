@@ -6570,6 +6570,71 @@ fn audio_that_reads_as_no_stream_is_said_when_measured_and_by_check_decode() {
     );
 }
 
+/// The fake, but decoding the audio of a path holding `.1` panics, as a
+/// bug in what reads it would.
+struct PanicsDecoding<'a>(&'a Fake, &'a str);
+
+impl Runner for PanicsDecoding<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        let decoding = cmd.iter().any(|a| a.to_string_lossy().contains(self.1));
+        assert!(!decoding, "a frame past its own end");
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn check_decode_says_a_panic_decoding_one_source_and_decodes_the_rest() {
+    let s = Setup::new();
+    s.file("home/sources/manual/Lantern Weather.flac");
+    s.file("home/sources/manual/Paper Comets.flac");
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    let fake = flacs();
+    let mut report = Vec::new();
+    let clean = run_with(
+        &s.job(&["check", "--decode"]),
+        &PanicsDecoding(&fake, "Paper Comets"),
+        &Server::default(),
+        None,
+        &mut Vec::new(),
+        &mut report,
+    )
+    .unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(!clean, "{report}");
+    assert!(
+        report.contains(
+            "Does not decode: manual:Paper Comets.flac: a frame past its own end (a panic at "
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("Lantern Weather"), "{report}");
+}
+
 #[test]
 fn restore_onto_an_album_no_longer_listed_is_refused_before_it_says_anything() {
     let s = Setup::new();
