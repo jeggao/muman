@@ -11711,7 +11711,25 @@ fn an_undo_of_an_add_killed_anywhere_and_run_again_leaves_a_file_of_yours_alike(
         }));
         drop(kill);
         assert!(stopped.is_err(), "not stopped at step {at} of {steps}");
-        let (_, text) = s.run(&flacs(), &["undo", "-y"]);
+        let text = if at < steps {
+            s.run(&flacs(), &["undo", "-y"]).1
+        } else {
+            // Its last step comes once the undo has let go of the run.
+            let e = run_with(
+                &s.job(&["undo", "-y"]),
+                &flacs(),
+                &Server::default(),
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+            assert!(
+                e.downcast_ref::<crate::errors::Refused>().is_some(),
+                "{e:#}"
+            );
+            String::new()
+        };
         assert!(mine.is_file(), "step {at} of {steps}: {text}");
         assert!(!copy.exists(), "step {at} of {steps}: {text}");
     }
