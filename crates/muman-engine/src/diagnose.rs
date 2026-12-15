@@ -43,7 +43,6 @@ use anyhow::Result;
 
 use crate::dirs::Dirs;
 use crate::manifest::Manifest;
-use crate::reconcile::Pruned;
 use crate::resolve::Doubt;
 use crate::runner::Runner;
 use crate::source::SourceKey;
@@ -187,8 +186,7 @@ pub fn diagnose<R: Runner>(runner: &R, dirs: &Dirs, settling: Duration) -> Resul
                 crate::relpath::show(path)
             ))?;
         }
-        let changed = (*fate == Pruned::LeftChanged).then_some(path);
-        for file in changed.into_iter().chain(fate.left()) {
+        for file in fate.left() {
             said.info(format!(
                 "Changed since muman wrote it, and no song listed has it: `sync` leaves it \
                  in place, yours: {}",

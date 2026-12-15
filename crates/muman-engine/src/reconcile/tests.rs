@@ -377,11 +377,18 @@ fn a_dry_run_says_what_a_sync_would_remove_keep_or_write_again() {
         text.contains("(a file beside it written again)"),
         "lyrics gone: {text}"
     );
-    assert!(!text.contains("Would remove"), "{text}");
     assert!(
-        text.contains("Would leave in place, changed since muman wrote it"),
+        text.contains(
+            "Would leave in place, changed since muman wrote it: \
+             Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.opus"
+        ),
         "{text}"
     );
+    assert!(
+        text.contains("Would remove: Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.lrc"),
+        "{text}"
+    );
+    assert!(!text.contains("Would remove: Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.opus"));
 }
 
 #[test]
@@ -2856,6 +2863,46 @@ fn pruning_keeps_lyrics_a_case_blind_filesystem_takes_for_a_new_songs() {
 }
 
 #[test]
+fn pruning_a_song_retagged_by_hand_removes_the_lyrics_beside_it_as_written() {
+    let h = home();
+    std::fs::create_dir_all(h.lib("A")).unwrap();
+    for file in ["A/kite.opus", "A/kite.lrc"] {
+        std::fs::write(h.lib(file), "as written").unwrap();
+    }
+    // A stamp no file has: the song's file reads as changed since written.
+    let old = BTreeMap::from([(
+        PathBuf::from("A/kite.opus"),
+        Written {
+            sources: vec![SourceKey::parse("manual:kite.flac").unwrap()],
+            sidecars: vec![crate::state::Sidecar::vouched(
+                &h.dirs.library,
+                "A/kite.lrc".into(),
+            )],
+            plan: None,
+            stamp: Some("0 0".to_string()),
+            digest: None,
+        },
+    )]);
+    let plan = prune_plan(
+        &h.dirs.library,
+        &old,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        false,
+    );
+    assert_eq!(
+        plan,
+        [(
+            PathBuf::from("A/kite.opus"),
+            Pruned::Removed {
+                gone: vec![PathBuf::from("A/kite.lrc")],
+                left: vec![PathBuf::from("A/kite.opus")],
+            }
+        )]
+    );
+}
+
+#[test]
 fn a_forced_sync_leaves_a_changed_file_whose_song_shared_only_a_picture() {
     let h = home();
     std::fs::create_dir_all(h.lib("A")).unwrap();
@@ -2888,7 +2935,13 @@ fn a_forced_sync_leaves_a_changed_file_whose_song_shared_only_a_picture() {
     let forced = prune_plan(&h.dirs.library, &old, &now, &BTreeSet::new(), true);
     assert_eq!(
         forced,
-        [(PathBuf::from("A/kite.opus"), Pruned::LeftChanged)]
+        [(
+            PathBuf::from("A/kite.opus"),
+            Pruned::Removed {
+                gone: Vec::new(),
+                left: vec![PathBuf::from("A/kite.opus")],
+            }
+        )]
     );
     // Its own source written elsewhere, the song's file it changed goes.
     now.insert(

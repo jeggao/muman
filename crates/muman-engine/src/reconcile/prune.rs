@@ -6,11 +6,12 @@
 //! ([`Intent::pruned`](super::Intent::pruned)), and every message about it is
 //! made from that decision: `status` says it, `remove` lists it before
 //! asking, `check` reads it, and the sync's freeing and pruning carry it
-//! out and say what they did. A file there that is muman's goes; one
-//! beside the song the user changed since muman wrote it stays, theirs,
-//! said so; one not there, or one a song kept or written has, as a
-//! folder's file the next song of its folder takes, is only let go of,
-//! said by no one.
+//! out and say what they did. Each file is judged on its own
+//! ([`edited_files`]): one there that is muman's goes, and one the user
+//! changed since muman wrote it, the song's own or one beside it, stays,
+//! theirs, said so, while the others of its song go; one not there, or one
+//! a song kept or written has, as a folder's file the next song of its
+//! folder takes, is only let go of, said by no one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -22,30 +23,28 @@ use crate::library::{Ledger, Owned, Removal};
 use crate::source::SourceKey;
 use crate::state::Written;
 
-use super::owned::{edited_since_written, sidecar_unchanged};
+use super::owned::edited_files;
 
 /// What becomes of an output no song keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pruned {
-    /// Its files there go, `gone`, but each beside it the user changed
-    /// since muman wrote it, `left` in place as theirs.
+    /// Its files there go, `gone`, but each the user changed since muman
+    /// wrote it, its own or one beside it, `left` in place as theirs.
     Removed {
         gone: Vec<PathBuf>,
         left: Vec<PathBuf>,
     },
     /// Kept, as a song it came from failed this run.
     KeptForFailed,
-    /// Left in place and no longer muman's: changed since written.
-    LeftChanged,
 }
 
 impl Pruned {
-    /// The files beside it it leaves in place as the user's.
+    /// The files it leaves in place as the user's.
     #[must_use]
     pub fn left(&self) -> &[PathBuf] {
         match self {
             Self::Removed { left, .. } => left,
-            _ => &[],
+            Self::KeptForFailed => &[],
         }
     }
 
@@ -54,16 +53,16 @@ impl Pruned {
     pub fn gone(&self) -> &[PathBuf] {
         match self {
             Self::Removed { gone, .. } => gone,
-            _ => &[],
+            Self::KeptForFailed => &[],
         }
     }
 }
 
 /// What removing `written`, the output at `path`, does with each of its
-/// files, its own not changed since written: each there goes, but one
-/// beside it the user changed since, which stays theirs unless
-/// `rewritten`, its song written again elsewhere by a forced run, and
-/// one `kept`, which another output takes.
+/// files: each there goes, but one the user changed since muman wrote it,
+/// its own or one beside it, which stays theirs unless `rewritten`, its
+/// song written again elsewhere by a forced run, and one `kept`, which
+/// another output takes.
 pub(super) fn removal(
     library: &Path,
     (path, written): (&Path, &Written),
@@ -71,27 +70,27 @@ pub(super) fn removal(
     kept: impl Fn(&Path) -> bool,
 ) -> Pruned {
     let there = |file: &Path| std::fs::symlink_metadata(library.join(file)).is_ok();
-    let mut gone = Vec::new();
-    let mut left = Vec::new();
-    if there(path) && !kept(path) {
-        gone.push(path.to_path_buf());
+    let edited: Vec<&Path> = if rewritten {
+        Vec::new()
+    } else {
+        edited_files(library, (path, written)).collect()
+    };
+    let (left, gone) = (written.files(path))
+        .filter(|f| there(f) && !kept(f))
+        .partition(|f| edited.contains(f));
+    let owned = |files: Vec<&Path>| files.into_iter().map(Path::to_path_buf).collect();
+    Pruned::Removed {
+        gone: owned(gone),
+        left: owned(left),
     }
-    for sidecar in (written.sidecars.iter()).filter(|s| there(&s.path) && !kept(&s.path)) {
-        if rewritten || sidecar_unchanged(library, sidecar) {
-            gone.push(sidecar.path.clone());
-        } else {
-            left.push(sidecar.path.clone());
-        }
-    }
-    Pruned::Removed { gone, left }
 }
 
 /// What pruning `old` against `outputs` does to each file, deciding
-/// alone, for a sync to carry out and a dry run to show. A `forced` run
-/// wrote every song again, so a changed file of a song now written
-/// elsewhere goes, kept for `undo` as any file written over is: a song
-/// written from one of its own sources, as [`files_of`] tells a song's
-/// file, never one it only shares with others, as a picture of the
+/// alone ([`removal`]), for a sync to carry out and a dry run to show. A
+/// `forced` run wrote every song again, so a changed file of a song now
+/// written elsewhere goes, kept for `undo` as any file written over is: a
+/// song written from one of its own sources, as [`files_of`] tells a
+/// song's file, never one it only shares with others, as a picture of the
 /// user's given to an album.
 ///
 /// [`files_of`]: super::decide::files_of
@@ -134,8 +133,6 @@ pub(super) fn prune_plan(
             });
         let fate = if written.sources.iter().any(|k| failed.contains(k)) {
             Pruned::KeptForFailed
-        } else if edited_since_written(library, old, path) && !rewritten {
-            Pruned::LeftChanged
         } else {
             removal(library, (path, written), rewritten, taken)
         };
@@ -145,9 +142,9 @@ pub(super) fn prune_plan(
 }
 
 /// Say what pruning or freeing as `fate` did, by `removal`: each file
-/// that went, each beside it the user changed left in place, and each
-/// that could not go, why. Whether the output is let go of: not while one
-/// of its files is held open, which the next sync removes.
+/// that went, each the user changed left in place, and each that could
+/// not go, why. Whether the output is let go of: not while one of its
+/// files is held open, which the next sync removes.
 fn say<W: Write>(fate: &Pruned, removal: &Removal, out: &mut W) -> Result<bool> {
     let stuck: Vec<&(PathBuf, String)> = (removal.held.iter())
         .filter(|(f, _)| fate.gone().contains(f))
@@ -185,14 +182,14 @@ fn say<W: Write>(fate: &Pruned, removal: &Removal, out: &mut W) -> Result<bool> 
 /// ([`Ledger::free`]), each said, and the output let go of. A file beside
 /// it the user changed stays, theirs; a folder's file of `handed` stays
 /// too, recorded beside the output it names, whose song writes it over.
-/// Returns each file that could not go, held open, where no move may
-/// land.
+/// Returns what went, and each file that could not go, held open, where
+/// no move may land.
 pub(super) fn free<W: Write>(
     ledger: &mut Ledger<'_>,
     (freed, handed): (&[PathBuf], &BTreeMap<PathBuf, PathBuf>),
     outputs: &mut BTreeMap<PathBuf, Written>,
     out: &mut W,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Removal> {
     let root = ledger.root();
     let handing: BTreeMap<&Path, &PathBuf> = (handed.iter())
         .filter(|(_, to)| outputs.contains_key(*to))
@@ -225,15 +222,14 @@ pub(super) fn free<W: Write>(
             outputs.remove(*path);
         }
     }
-    Ok(removal.held.into_iter().map(|(f, _)| f).collect())
+    Ok(removal)
 }
 
 /// Delete every file `old` lists that `outputs` does not, through the
 /// ledger, which keeps each first, unless a song that failed this run
 /// made it, which keeps it. A file changed since it was written is left,
 /// and no longer muman's. Each file that goes is said, the files beside a
-/// song with it, and each beside it left as the user's. Returns what
-/// went.
+/// song with it, and each left as the user's. Returns what went.
 pub(super) fn prune<W: Write>(
     ledger: &mut Ledger<'_>,
     old: &BTreeMap<PathBuf, Written>,
@@ -253,13 +249,6 @@ pub(super) fn prune<W: Write>(
             Pruned::KeptForFailed => {
                 outputs.insert(path.clone(), old[&path].clone());
             }
-            Pruned::LeftChanged => crate::ui::warning(
-                out,
-                &format!(
-                    "Left in place, changed since muman wrote it: {}; it is yours now",
-                    crate::relpath::show(&path)
-                ),
-            )?,
             Pruned::Removed { .. } => {
                 if !say(&fate, &removal, out)? {
                     outputs.insert(path.clone(), old[&path].clone());

@@ -559,6 +559,36 @@ fn lyrics_changed_by_hand_are_neither_written_over_nor_removed() {
 }
 
 #[test]
+fn removing_a_song_retagged_by_hand_deletes_the_lyrics_muman_wrote_beside_it() {
+    let s = Setup::new();
+    s.file("home/sources/manual/Song.flac");
+    s.written("home/sources/manual/Song.lrc", "[00:01.00]Paper comets\n");
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    let song = s.dir.path().join("lib/Artist/Record/02 Song.flac");
+    let mut retagged = std::fs::read(&song).unwrap();
+    retagged.extend(b"retagged");
+    std::fs::write(&song, &retagged).unwrap();
+
+    let (ok, text) = s.run(&flacs(), &["remove", "-y", "manual:Song.flac"]);
+    assert!(ok, "{text}");
+    for said in [
+        "    deletes Artist/Record/02 Song.lrc\n",
+        "    leaves in place, changed since muman wrote it, Artist/Record/02 Song.flac\n",
+        "1 file deleted",
+        "Removed: Artist/Record/02 Song.lrc",
+        "Left in place, changed since muman wrote it: Artist/Record/02 Song.flac; it is yours now",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(
+        library_of(&s),
+        BTreeMap::from([(PathBuf::from("Artist/Record/02 Song.flac"), retagged)]),
+        "{text}"
+    );
+}
+
+#[test]
 fn lyrics_copied_with_new_times_are_still_muman_s() {
     let s = Setup::new();
     s.file("home/sources/manual/Song.flac");
@@ -8122,6 +8152,67 @@ fn the_changed_hook_runs_after_a_run_that_only_put_back_or_moved_files() {
 }
 
 #[test]
+fn the_changed_hook_counts_the_files_beside_a_song_as_files() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    s.written("home/sources/manual/a.lrc", "[00:01.00]Paper comets\n");
+    let songs = s.dir.path().join("home/songs.toml");
+    let hook = "[[hook]]\non = \"changed\"\n\
+                run = [\"mpc\", \"update\", \"{written}\", \"{moved}\", \"{removed}\"]\n";
+    std::fs::write(&songs, format!("version = 1\n{hook}")).unwrap();
+    let hooked = |args: &[&str]| {
+        let fake = flacs();
+        let mut out = Vec::new();
+        run_with(
+            &s.job(args),
+            &fake,
+            &Server::default(),
+            None,
+            &mut out,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let ran: Vec<Vec<String>> = fake
+            .calls()
+            .into_iter()
+            .filter(|c| c.first().is_some_and(|p| p == "mpc"))
+            .collect();
+        (ran, String::from_utf8(out).unwrap())
+    };
+    let (ran, text) = hooked(&["--trust", "sync"]);
+    assert!(text.contains("Added: Artist/Record/02 Song.flac"), "{text}");
+    assert_eq!(ran, [["mpc", "update", "2", "0", "0"]], "{text}");
+    let listed = std::fs::read_to_string(&songs).unwrap();
+    let default = format!("template = \"{}\"", crate::settings::DEFAULT_TEMPLATE);
+    std::fs::write(
+        &songs,
+        listed.replace(&default, "template = \"{{ title }}\""),
+    )
+    .unwrap();
+    let (ran, text) = hooked(&["sync"]);
+    assert!(text.contains("Moved:"), "{text}");
+    assert_eq!(ran, [["mpc", "update", "0", "2", "0"]], "{text}");
+    let (ran, text) = hooked(&["undo", "-y"]);
+    assert_eq!(ran, [["mpc", "update", "0", "2", "0"]], "{text}");
+    let (ran, text) = hooked(&["set", "-y", "manual:a.flac", "lyrics=false"]);
+    assert!(
+        text.contains("Removed: Artist/Record/02 Song.lrc"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Song.flac"),
+        "its file is not written: {text}"
+    );
+    assert_eq!(ran, [["mpc", "update", "0", "0", "1"]], "{text}");
+    let (ran, text) = hooked(&["remove", "-y", "manual:a.flac"]);
+    assert!(
+        text.contains("Removed: Artist/Record/02 Song.flac"),
+        "{text}"
+    );
+    assert_eq!(ran, [["mpc", "update", "0", "0", "1"]], "{text}");
+}
+
+#[test]
 fn a_hook_refused_disables_itself_alone() {
     let s = Setup::new();
     s.file("home/sources/manual/a.flac");
@@ -9138,6 +9229,34 @@ fn export_keeps_a_song_changed_by_hand_as_the_library_holds_it() {
         "{text}"
     );
     assert_eq!(unzip(&zip)["library/Artist/Record/02 Song.flac"], edited);
+}
+
+#[test]
+fn export_keeps_a_song_whose_lyrics_were_changed_by_hand_as_the_library_holds_it() {
+    let (s, fake) = exported_home("0.05");
+    let lrc = s.dir.path().join("lib/Artist/Record/02 Song.lrc");
+    let mended = "[00:01.00]Paper comets, mended\n";
+    std::fs::write(&lrc, mended).unwrap();
+    let zip = s.dir.path().join("out.zip");
+    let (ok, text) = s.run(
+        &fake,
+        &["export", "-o", &zip.to_string_lossy(), "--codec", "opus"],
+    );
+    assert!(
+        !ok && text.contains("1 song(s) changed since muman wrote them"),
+        "{text}"
+    );
+    let zipped = unzip(&zip);
+    assert_eq!(
+        zipped["library/Artist/Record/02 Song.lrc"],
+        mended.as_bytes(),
+        "{text}"
+    );
+    assert!(
+        zipped.contains_key("library/Artist/Record/02 Song.flac"),
+        "{:?}",
+        zipped.keys()
+    );
 }
 
 #[test]
@@ -10516,6 +10635,62 @@ fn a_library_moved_or_copied_elsewhere_keeps_the_files_muman_wrote() {
         "{text}"
     );
     assert!(text.contains("Left alone, not muman's"), "{text}");
+}
+
+#[test]
+fn a_library_copied_with_a_song_retagged_keeps_the_lyrics_muman_wrote_beside_it() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    s.written("home/sources/manual/a.lrc", "[00:01.00]Words\n");
+    let (ok, text) = s.run(&flacs(), &["sync"]);
+    assert!(ok, "{text}");
+    let lib = s.dir.path().join("lib");
+    let copied = s.dir.path().join("elsewhere");
+    for file in crate::store::files_below(&lib, usize::MAX, |_| true).unwrap() {
+        let at = copied.join(file.strip_prefix(&lib).unwrap());
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mut bytes = std::fs::read(&file).unwrap();
+        if at.extension().is_some_and(|e| e == "flac") {
+            bytes.extend(b"retagged");
+        }
+        std::fs::write(&at, bytes).unwrap();
+    }
+    let run_in = |args: &[&str]| {
+        let mut job = s.job(args);
+        job.dirs.library.clone_from(&copied);
+        let (mut out, mut report) = (Vec::new(), Vec::new());
+        let ok = run_with(
+            &job,
+            &flacs(),
+            &Server::default(),
+            None,
+            &mut out,
+            &mut report,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap() + &String::from_utf8(report).unwrap();
+        (ok, text)
+    };
+    let (_, text) = run_in(&["sync"]);
+    assert!(
+        text.contains("1 file(s) here as muman wrote them stay its, 0 others are let go of"),
+        "{text}"
+    );
+    let (ok, text) = run_in(&["check"]);
+    assert!(
+        !ok && text
+            .contains("Changed since muman wrote it, so left alone: Artist/Record/02 Song.flac"),
+        "{text}"
+    );
+    assert!(!text.contains("Not muman's"), "{text}");
+    let (ok, text) = run_in(&["remove", "-y", "manual:a.flac"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("Removed: Artist/Record/02 Song.lrc"),
+        "{text}"
+    );
+    assert!(!copied.join("Artist/Record/02 Song.lrc").exists(), "{text}");
+    assert!(copied.join("Artist/Record/02 Song.flac").exists(), "{text}");
 }
 
 #[test]

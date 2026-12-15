@@ -17,6 +17,13 @@
 //! found anew by the next run, copies re-stamped and a folder named anew
 //! taken again, they would leave each file it moved no longer muman's.
 //!
+//! A song's files, its own and each beside it, as its `.lrc` and cover,
+//! are recorded as one output but judged each on its own
+//! ([`changed_files`], [`edited_files`]): one the user changed is
+//! theirs, and leaves every other as muman wrote it muman's, to remove,
+//! export, keep or count as any. No step takes a song's own file changed
+//! for its files changed, nor a `.lrc` changed for its song's.
+//!
 //! The records of a library folder muman was pointed away from are kept
 //! while it is not there, as a drive unplugged or a share not mounted, so
 //! pointed back at it, its files as muman wrote them are muman's again
@@ -220,13 +227,7 @@ pub fn changed_since_written(
     old: &BTreeMap<PathBuf, Written>,
     path: &Path,
 ) -> bool {
-    if emptied(&library.join(path)) {
-        return false;
-    }
-    old.get(path)
-        .and_then(|w| w.stamp.as_ref())
-        .zip(store::stamp_text(&library.join(path)))
-        .is_some_and(|(was, now)| *was != now)
+    old.get(path).is_some_and(|w| own_changed(library, path, w))
 }
 
 /// [`changed_since_written`], or, its size and time as written, its
@@ -236,16 +237,83 @@ pub fn changed_since_written(
 /// sync reads no file it leaves as it is.
 #[must_use]
 pub fn edited_since_written(library: &Path, old: &BTreeMap<PathBuf, Written>, path: &Path) -> bool {
-    if changed_since_written(library, old, path) {
+    old.get(path).is_some_and(|w| own_edited(library, path, w))
+}
+
+/// [`changed_since_written`] of the output `written` records at `path`.
+fn own_changed(library: &Path, path: &Path, written: &Written) -> bool {
+    let file = library.join(path);
+    !emptied(&file)
+        && (written.stamp.as_ref())
+            .zip(store::stamp_text(&file))
+            .is_some_and(|(was, now)| *was != now)
+}
+
+/// [`edited_since_written`] of the output `written` records at `path`.
+fn own_edited(library: &Path, path: &Path, written: &Written) -> bool {
+    if own_changed(library, path, written) {
         return true;
     }
     let file = library.join(path);
-    let Some(written) = old.get(path).filter(|w| w.stamp.is_some()) else {
-        return false;
-    };
-    written.digest.as_ref().is_some_and(|was| {
-        !emptied(&file) && crate::hash::digest_file(&file).is_some_and(|now| now != *was)
-    })
+    written.stamp.is_some()
+        && written.digest.as_ref().is_some_and(|was| {
+            !emptied(&file) && crate::hash::digest_file(&file).is_some_and(|now| now != *was)
+        })
+}
+
+/// The files of the output `written` records at `path`, its own first and
+/// then each beside it, that are there and that the user changed since
+/// muman wrote them, by their size and time, as `check` reads them
+/// ([`changed_since_written`], [`sidecar_as_written`]). Each is judged on
+/// its own: a song's own file retagged leaves each file beside it that is
+/// as written muman's, to remove, copy or keep as any of its files, and a
+/// `.lrc` changed beside it leaves the song's own file so.
+pub fn changed_files<'a>(
+    library: &'a Path,
+    (path, written): (&'a Path, &'a Written),
+) -> impl Iterator<Item = &'a Path> + 'a {
+    judged(
+        library,
+        (path, written),
+        (own_changed, |l, s| !sidecar_as_written(l, s)),
+    )
+}
+
+/// [`changed_files`], and those whose size and time are as written but
+/// whose bytes are not ([`edited_since_written`], [`sidecar_unchanged`]):
+/// for the files of an output about to be removed, which alone are read.
+pub fn edited_files<'a>(
+    library: &'a Path,
+    (path, written): (&'a Path, &'a Written),
+) -> impl Iterator<Item = &'a Path> + 'a {
+    judged(
+        library,
+        (path, written),
+        (own_edited, |l, s| !sidecar_unchanged(l, s)),
+    )
+}
+
+/// How a song's own file is judged changed, and how each file beside it is.
+type Judges = (
+    fn(&Path, &Path, &Written) -> bool,
+    fn(&Path, &Sidecar) -> bool,
+);
+
+/// The files of the output `written` records at `path` that are there and
+/// changed, its own as `own` judges it and each beside it as `beside` does.
+fn judged<'a>(
+    library: &'a Path,
+    (path, written): (&'a Path, &'a Written),
+    (own, beside): Judges,
+) -> impl Iterator<Item = &'a Path> + 'a {
+    std::iter::once(path)
+        .filter(move |p| own(library, p, written))
+        .chain(
+            (written.sidecars.iter())
+                .filter(move |s| beside(library, s))
+                .map(|s| s.path.as_path()),
+        )
+        .filter(move |f| std::fs::symlink_metadata(library.join(f)).is_ok())
 }
 
 /// Take each output whose size or time changed since it was written,
@@ -341,10 +409,15 @@ fn stamped(file: &Path, stamp: Option<&String>, digest: Option<&String>) -> AsWr
 /// its place in `library` as one of them says muman wrote it, moved there,
 /// copied or left there, stays muman's, re-stamped where a copy gave it
 /// new times: by the record under which all its song's files are as
-/// written, else the first under which its own file is. The rest are let
-/// go of, to be written anew, or left alone where another file is in the
-/// way. How many files, a song's and those beside it, were kept and let
-/// go of.
+/// written, else the first under which its own file is, else the first
+/// under which a file beside it is. Each file is judged on its own, so a
+/// song's own file the user changed since, beside a file found as written,
+/// stays on its record as changed, as it was where muman wrote it: muman
+/// leaves it alone and `check` says so. The rest are let go of, to be
+/// written anew, or left alone where another file is in the way; a song's
+/// own file changed with no file beside it as written is too, as a file of
+/// the user's at a song's path is. How many files, a song's and those
+/// beside it, were kept as written and let go of.
 pub fn rehome(
     outputs: &mut BTreeMap<PathBuf, Written>,
     earlier: BTreeMap<PathBuf, Written>,
@@ -358,49 +431,78 @@ pub fn rehome(
     let (mut kept, mut gone) = (0, 0);
     for (path, candidates) in records {
         let named = candidates.first().map_or(0, files);
-        let mut held: Vec<(Written, bool, usize)> = candidates
+        let mut found: Vec<(Written, Held, usize)> = candidates
             .into_iter()
             .filter_map(|w| {
                 let all = files(&w);
-                found_at(library, &path, w).map(|(w, whole)| (w, whole, all))
+                found_at(library, &path, w).map(|(w, held)| (w, held, all))
             })
             .collect();
-        let whole = held.iter().position(|(_, whole, _)| *whole).unwrap_or(0);
-        if held.is_empty() {
-            gone += named;
-        } else {
-            let (written, _, all) = held.swap_remove(whole);
-            kept += files(&written);
-            gone += all - files(&written);
-            outputs.insert(path, written);
+        let best = found.iter().map(|(_, held, _)| *held).max();
+        match found.iter().position(|(_, held, _)| Some(*held) == best) {
+            None => gone += named,
+            Some(at) => {
+                let (written, held, all) = found.swap_remove(at);
+                kept += files(&written) - usize::from(held == Held::Beside);
+                gone += all - files(&written);
+                outputs.insert(path, written);
+            }
         }
     }
     (kept, gone)
 }
 
+/// How much of an output a library folder named anew holds as its record
+/// says muman wrote it, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    /// A file beside it, its own file changed since.
+    Beside,
+    /// Its own file.
+    Own,
+    /// Every one of its files.
+    Whole,
+}
+
 /// `written`, the record of the output at `path` in `library`, re-stamped
-/// as each of its files is found there, and whether all of them are as
-/// written; none when the output's own file is not, and without each
-/// file beside it that is not.
-fn found_at(library: &Path, path: &Path, mut written: Written) -> Option<(Written, bool)> {
-    match as_written(&library.join(path), &written) {
-        AsWritten::Copied(now) => written.stamp = Some(now),
-        AsWritten::Same => {}
-        AsWritten::Not => return None,
-    }
+/// as each of its files is found there, without each file beside it that
+/// is not as written, and how much of it is as written ([`Held`]); none
+/// when its own file is not there, or is changed and no file beside it is
+/// as written, as one an earlier version recorded by its place alone says
+/// nothing of.
+fn found_at(library: &Path, path: &Path, mut written: Written) -> Option<(Written, Held)> {
+    let file = library.join(path);
+    let own = match as_written(&file, &written) {
+        AsWritten::Copied(now) => {
+            written.stamp = Some(now);
+            true
+        }
+        AsWritten::Same => true,
+        AsWritten::Not => false,
+    };
     let before = written.sidecars.len();
+    let mut beside = false;
     written
         .sidecars
         .retain_mut(|s| match sidecar_written(library, s) {
             AsWritten::Copied(now) => {
                 s.stamp = Some(now);
+                beside = true;
                 true
             }
-            AsWritten::Same => true,
+            AsWritten::Same => {
+                beside = true;
+                true
+            }
             AsWritten::Not => s.stamp.is_none(),
         });
-    let whole = written.sidecars.len() == before;
-    Some((written, whole))
+    let changed = written.stamp.is_some() && store::stamp_text(&file).is_some();
+    match (own, written.sidecars.len() == before) {
+        (true, true) => Some((written, Held::Whole)),
+        (true, false) => Some((written, Held::Own)),
+        (false, _) if beside && changed => Some((written, Held::Beside)),
+        (false, _) => None,
+    }
 }
 
 /// The records `state` keeps of the outputs muman wrote into `library`

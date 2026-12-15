@@ -25,8 +25,10 @@
 //! So the library is a cache of the export. A song's file is the one
 //! `reconcile::files_of` gives it, as a sync decides.
 //!
-//! A song changed since muman wrote it is copied as the library holds it:
-//! the file is the user's. So is one whose sources are gone, or that the
+//! A song changed since muman wrote it, its own file or one beside it as
+//! its `.lrc` ([`reconcile::changed_files`]), is copied as the library
+//! holds it, with every file beside it: the change is the user's, and a
+//! song made anew would drop it. So is one whose sources are gone, or that the
 //! export's settings resolve to no plan, as its file is the only one there
 //! is, and one a sync leaves as built ([`reconcile::Foreseen::held`]): a
 //! source fetched again holding otherwise, not yet accepted, or one whose
@@ -779,7 +781,9 @@ fn songs<W: Write>(
             missing += 1;
             continue;
         }
-        let changed = reconcile::changed_since_written(&dirs.library, &state.outputs, path);
+        let changed = reconcile::changed_files(&dirs.library, (path, written))
+            .next()
+            .is_some();
         let n = owners.get(path).copied();
         let as_built = n.is_some_and(|n| held.contains(&n));
         let mut song = Song {

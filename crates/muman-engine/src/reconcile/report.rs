@@ -447,7 +447,7 @@ pub(super) fn status<W: Write>(
     if showing.matched.is_some() {
         return Ok(());
     }
-    for (path, fate) in intent.removals() {
+    for (_, fate) in intent.removals() {
         let leaving = |file: &PathBuf| {
             format!(
                 "Would leave in place, changed since muman wrote it: {}",
@@ -466,7 +466,6 @@ pub(super) fn status<W: Write>(
                     crate::ui::warning(out, &leaving(file))?;
                 }
             }
-            Pruned::LeftChanged => crate::ui::warning(out, &leaving(path))?,
             Pruned::KeptForFailed => {}
         }
     }

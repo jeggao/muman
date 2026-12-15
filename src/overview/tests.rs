@@ -142,32 +142,47 @@ fn a_library_moved_counts_as_a_sync_would_take_it() {
     );
     assert_eq!(value(&text, "Up to date"), "2", "{text}");
     assert_eq!(value(&text, "Not muman's"), "0", "{text}");
-    // One file changed by another program is left alone, as a sync leaves it.
+    let dry_run = || {
+        let mut said = Vec::new();
+        let options = Options {
+            dry_run: true,
+            ..Options::default()
+        };
+        let _ = reconcile(
+            &fake(),
+            &moved,
+            options,
+            crate::history::Recording::DryRun,
+            &mut said,
+        )
+        .unwrap();
+        crate::ui::plain(&String::from_utf8(said).unwrap())
+    };
+    let changed = |file: &Path| {
+        let mut bytes = std::fs::read(file).unwrap();
+        bytes.extend(b"tagged elsewhere");
+        std::fs::write(file, bytes).unwrap();
+    };
+    // A song's file changed by another program beside its lyrics as muman
+    // wrote them stays muman's, changed, as where muman wrote it.
     let file = crate::store::walk(&moved.library, usize::MAX)
         .unwrap()
         .into_iter()
         .find(|f| f.extension().is_some_and(|e| e == "opus"))
         .unwrap();
-    let mut bytes = std::fs::read(&file).unwrap();
-    bytes.extend(b"tagged elsewhere");
-    std::fs::write(&file, bytes).unwrap();
+    changed(&file);
+    let text = info_text(&moved, false);
+    assert_eq!(value(&text, "Up to date"), "2", "{text}");
+    assert_eq!(value(&text, "Not muman's"), "0", "{text}");
+    let said = dry_run();
+    assert!(said.contains("2 up to date"), "{said}");
+    // Its lyrics changed too, nothing of it is muman's: it is left alone,
+    // as a sync leaves it.
+    changed(&file.with_extension("lrc"));
     let text = info_text(&moved, false);
     assert_eq!(value(&text, "Up to date"), "1", "{text}");
     assert_eq!(value(&text, "Left alone"), "1", "{text}");
-    let mut said = Vec::new();
-    let options = Options {
-        dry_run: true,
-        ..Options::default()
-    };
-    let _ = reconcile(
-        &fake(),
-        &moved,
-        options,
-        crate::history::Recording::DryRun,
-        &mut said,
-    )
-    .unwrap();
-    let said = crate::ui::plain(&String::from_utf8(said).unwrap());
+    let said = dry_run();
     assert!(said.contains("1 left alone, 1 up to date"), "{said}");
 }
 

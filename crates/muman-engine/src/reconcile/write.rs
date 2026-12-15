@@ -140,15 +140,16 @@ pub(super) fn changes(old: &Plan, new: &Plan) -> Vec<&'static str> {
 /// the user changed stays in its folder ([`stays`](super::owned::stays)),
 /// unless a new template alone moves every song of its folder.
 /// The ledger records each move before it is made. Returns the paths
-/// moved to.
+/// moved to, and how many files moved, a song's and each beside it.
 pub(super) fn relocate<W: Write>(
     moves: Vec<Relocation>,
     state: &mut State,
     ledger: &mut Ledger<'_>,
     out: &mut W,
-) -> Result<BTreeSet<PathBuf>> {
+) -> Result<(BTreeSet<PathBuf>, usize)> {
     let results = ledger.relocate(&moves, out)?;
     let mut done = BTreeSet::new();
+    let mut files = 0;
     for (m, result) in moves.into_iter().zip(results) {
         if let Err(e) = result {
             crate::ui::warning(
@@ -157,6 +158,7 @@ pub(super) fn relocate<W: Write>(
             )?;
             continue;
         }
+        files += m.files().count();
         let Some(written) = state.outputs.remove(m.from()) else {
             continue;
         };
@@ -165,7 +167,7 @@ pub(super) fn relocate<W: Write>(
             .outputs
             .insert(m.to().clone(), moved_to(written, m.beside()));
     }
-    Ok(done)
+    Ok((done, files))
 }
 
 /// Set a folder's time to now, so players that rescan by it notice: a
@@ -198,6 +200,8 @@ pub(super) struct Writing<'a, R: Runner> {
 pub(super) struct Applied {
     /// Whether every song was written.
     pub ok: bool,
+    /// How many files it wrote, moved and removed, a song's own and each
+    /// beside it alike, for the `changed` hook.
     pub written: usize,
     pub moved: usize,
     pub removed: usize,
@@ -225,12 +229,13 @@ pub(super) fn apply<R: Runner, W: Write>(
     out: &mut W,
 ) -> Result<Applied> {
     let library = &job.dirs.library;
-    let stuck = free(
+    let freed = free(
         ledger,
         (&intent.freed, &intent.handed),
         &mut state.outputs,
         out,
     )?;
+    let stuck: Vec<&PathBuf> = freed.held.iter().map(|(f, _)| f).collect();
     // What could not be freed stays recorded as it is, for the next sync
     // to free, and no song lands on it: a song meant to move there stays
     // where it is, as its file is, rather than be written where it cannot be.
@@ -242,7 +247,7 @@ pub(super) fn apply<R: Runner, W: Write>(
             unfreed.insert(path.clone(), written.clone());
         }
     }
-    let lands_stuck = |m: &Relocation| m.files().any(|(_, to)| stuck.contains(to));
+    let lands_stuck = |m: &Relocation| m.files().any(|(_, to)| stuck.contains(&to));
     let staying: BTreeSet<PathBuf> = (intent.moves.iter())
         .filter(|m| lands_stuck(m))
         .map(|m| m.from().clone())
@@ -251,7 +256,7 @@ pub(super) fn apply<R: Runner, W: Write>(
     let moves: Vec<Relocation> = (intent.moves.into_iter())
         .filter(|m| !lands_stuck(m))
         .collect();
-    let arrived = relocate(moves, state, ledger, out)?;
+    let (arrived, moved_files) = relocate(moves, state, ledger, out)?;
     let departed = !unfreed.is_empty() || arrived.len() != meant;
     if !arrived.is_empty() {
         // The files are already at their new paths; a failure before the
@@ -317,8 +322,8 @@ pub(super) fn apply<R: Runner, W: Write>(
     Ok(Applied {
         ok: wrote.failed_at.is_empty(),
         written: wrote.written,
-        moved: arrived.len(),
-        removed: removed.len(),
+        moved: moved_files,
+        removed: freed.gone.len() + wrote.removed + removed.len(),
         learned: wrote.learned,
         songs_failed: wrote.songs_failed,
     })
@@ -373,7 +378,10 @@ fn arrived_as(
 pub(super) struct Wrote {
     /// Each file written, as muman vouches for it.
     pub outputs: BTreeMap<PathBuf, Written>,
+    /// How many files it wrote and cleared, a song's own and each beside
+    /// it alike.
     pub written: usize,
+    pub removed: usize,
     pub learned: Vec<(String, state::Measured)>,
     /// The sources of each song that failed.
     pub failed: BTreeSet<SourceKey>,
@@ -630,6 +638,7 @@ fn render_due<R: Runner, W: Write>(
     let mut wrote = Wrote {
         outputs: BTreeMap::new(),
         written: 0,
+        removed: 0,
         learned: Vec::new(),
         failed: BTreeSet::new(),
         failed_at: Vec::new(),
@@ -674,9 +683,10 @@ fn render_due<R: Runner, W: Write>(
             let name = name_of(song, Some(r), facts);
             match result {
                 Ok(done) => {
-                    let (vouched, learned) =
+                    let (vouched, learned, count) =
                         vouch(job, (song, r), (&done, *retag, &anew[n]), old, out)?;
-                    wrote.written += 1;
+                    wrote.written += count.written;
+                    wrote.removed += count.removed;
                     wrote.learned.extend(learned);
                     if let Some(pending) = pending.as_deref_mut() {
                         pending.outputs.insert(done.audio.clone(), vouched.clone());
@@ -710,6 +720,15 @@ fn render_due<R: Runner, W: Write>(
     Ok(wrote)
 }
 
+/// How many files writing a song wrote and cleared, its own and each
+/// beside it alike, as [`say_written`] says them: a song whose `.lrc`
+/// alone was written again counts one file written.
+#[derive(Debug, Clone, Copy)]
+struct Count {
+    written: usize,
+    removed: usize,
+}
+
 /// Say which files writing a song wrote, `verb` saying what became of
 /// the song `before` recorded: its own file where it was written, else
 /// each file beside it written in its place, so a song whose `.lrc` alone
@@ -719,18 +738,23 @@ fn render_due<R: Runner, W: Write>(
 /// has none of now is said removed, or left in place where the user
 /// changed it: a song whose lyrics were taken off is said by its `.lrc`
 /// removed. Its own file is named unwritten only where nothing else is.
+/// How many files it wrote and removed.
 fn say_written<W: Write>(
     (before, verb): (Option<&Written>, &str),
     (done, rewrite): (&render::Rendered, &Rewrite),
     as_recorded: bool,
     library: &Path,
     out: &mut W,
-) -> Result<()> {
+) -> Result<Count> {
     let had = |path: &Path| before.is_some_and(|w| w.sidecars.iter().any(|s| s.path == path));
     let wrote: Vec<&PathBuf> = (done.beside.iter())
         .map(|(path, _)| path)
         .filter(|path| !as_recorded && !rewrite.kept.contains(path))
         .collect();
+    let mut count = Count {
+        written: usize::from(rewrite.audio) + wrote.len(),
+        removed: 0,
+    };
     let own = rewrite.audio || (wrote.is_empty() && rewrite.stale.is_empty());
     if own {
         crate::ui::success(
@@ -753,6 +777,7 @@ fn say_written<W: Write>(
     }
     for path in &rewrite.stale {
         if std::fs::symlink_metadata(library.join(path)).is_err() {
+            count.removed += 1;
             crate::ui::info(out, &format!("Removed: {}", crate::relpath::show(path)))?;
         } else if !as_recorded {
             crate::ui::warning(
@@ -764,21 +789,26 @@ fn say_written<W: Write>(
             )?;
         }
     }
-    Ok(())
+    Ok(count)
 }
+
+/// A song written, vouched for: its record, what its plan rendered to
+/// when fitting asks, and how many files it wrote and cleared.
+type Vouched = (Written, Option<(String, state::Measured)>, Count);
 
 /// Say what writing `done` did to its song, by the files it wrote and
 /// cleared as `rewrite` judged them, and vouch for it and each file
 /// beside it as written, those of a song only `retag`ged as they were,
 /// and all of them as recorded where the retag wrote none of them; with
-/// what its plan rendered to, when fitting asks.
+/// what its plan rendered to, when fitting asks, and how many files it
+/// wrote and cleared.
 fn vouch<R: Runner, W: Write>(
     job: &Writing<'_, R>,
     (song, r): (&Song, &Resolved),
     (done, retag, rewrite): (&render::Rendered, bool, &Rewrite),
     old: &BTreeMap<PathBuf, Written>,
     out: &mut W,
-) -> Result<(Written, Option<(String, state::Measured)>)> {
+) -> Result<Vouched> {
     let library = &job.dirs.library;
     let as_recorded = retag && !rewrite.beside;
     // A new format writes the song beside its old file, under another
@@ -799,7 +829,7 @@ fn vouch<R: Runner, W: Write>(
         (Some(_), _) => "Written again".to_string(),
         (None, _) => "Added".to_string(),
     };
-    say_written((before, &verb), (done, rewrite), as_recorded, library, out)?;
+    let count = say_written((before, &verb), (done, rewrite), as_recorded, library, out)?;
     for problem in done.problems.iter().chain(&r.why.chapters) {
         crate::ui::warning(out, &format!("  {problem}"))?;
     }
@@ -833,5 +863,5 @@ fn vouch<R: Runner, W: Write>(
         stamp: store::stamp_text(&library.join(&done.audio)),
         digest: crate::hash::digest_file(&library.join(&done.audio)),
     };
-    Ok((vouched, learned))
+    Ok((vouched, learned, count))
 }

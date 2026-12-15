@@ -463,15 +463,11 @@ impl Leaving {
             let Some(fate) = self.fates.get(&path) else {
                 continue;
             };
-            let left: &[PathBuf] = match fate {
-                Pruned::LeftChanged => std::slice::from_ref(&path),
-                _ => fate.left(),
-            };
             for file in fate.gone() {
                 deleted += 1;
                 crate::ui::line(out, &format!("    deletes {}", relpath::show(file)))?;
             }
-            for file in left {
+            for file in fate.left() {
                 crate::ui::line(
                     out,
                     &format!(
