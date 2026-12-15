@@ -1960,3 +1960,359 @@ fn each_key_finds_the_songs_naming_it_as_going_over_them_finds_them() {
     );
     assert_eq!(by.held(&key("b.flac")), None);
 }
+
+thread_local! {
+    /// How many keys this thread read, as [`spelled`] writes them or to
+    /// name a song by [`id_of`]: a test holds what a save reads to the
+    /// size of the list.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One more key read on this thread.
+pub(super) fn read_one() {
+    READ.set(READ.get() + 1);
+}
+
+/// How many keys `run` reads, as [`spelled`] writes them or to name a
+/// song.
+fn keys_read(run: impl FnOnce()) -> usize {
+    let before = READ.get();
+    run();
+    READ.get() - before
+}
+
+/// A file of song `n` of a list made up for its size.
+fn numbered_file(n: usize, extension: &str) -> SourceKey {
+    SourceKey::Manual(
+        format!("Marlo Venn/Lantern Weather {n:04}.{extension}")
+            .as_str()
+            .into(),
+    )
+}
+
+/// The `[[song]]` tables of `songs` songs, each listing its file.
+fn numbered_songs(songs: usize) -> String {
+    use std::fmt::Write as _;
+    (0..songs).fold(String::new(), |mut body, n| {
+        let _ = write!(
+            body,
+            "\n[[song]]\nsources = [\"{}\"]\n",
+            numbered_file(n, "flac")
+        );
+        body
+    })
+}
+
+/// The keys two saves read over `songs` songs: one adding each, then one
+/// giving each every edit that finds a song by a key it lists.
+fn keys_read_editing(songs: usize) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "");
+    let mut m = Manifest::load(dir.path()).unwrap();
+    for n in 0..songs {
+        m.edit(Edit::Add {
+            sources: vec![numbered_file(n, "flac")],
+            album: None,
+        });
+    }
+    let mut read = keys_read(|| m.save(&mut Unrecorded).unwrap());
+    let held = crate::held::Held {
+        audio: Some("7c1cfa040b3b82c0".into()),
+        ..crate::held::Held::default()
+    };
+    for n in 0..songs {
+        let (audio, lyrics) = (numbered_file(n, "flac"), numbered_file(n, "lrc"));
+        m.edit(Edit::Add {
+            sources: vec![audio.clone(), numbered_file(n, "txt")],
+            album: None,
+        });
+        m.edit(Edit::Rename {
+            from: numbered_file(n, "txt"),
+            to: lyrics.clone(),
+        });
+        m.edit(Edit::Hold {
+            song: audio.clone(),
+            key: audio.clone(),
+            held: held.clone(),
+        });
+        m.edit(Edit::Tag {
+            key: audio.clone(),
+            tags: vec![("genre".to_string(), vec!["Folk".to_string()])],
+        });
+        m.edit(Edit::Release {
+            key: audio.clone(),
+            release: Some("00000000-0000-0000-0000-000000000001".into()),
+        });
+        m.edit(Edit::Unhold(audio.clone()));
+        m.edit(Edit::Supersede {
+            song: audio.clone(),
+            old: lyrics.clone(),
+            new: Some(numbered_file(n, "srt")),
+        });
+        m.edit(Edit::Drop(numbered_file(n, "srt")));
+    }
+    read += keys_read(|| m.save(&mut Unrecorded).unwrap());
+    assert_eq!(m.songs.len(), songs);
+    for (n, song) in m.songs.iter().enumerate() {
+        assert_eq!(song.sources, [numbered_file(n, "flac")]);
+        assert_eq!(song.tags, [("genre".to_string(), vec!["Folk".to_string()])]);
+        assert!(song.release.is_some() && song.held.is_empty());
+    }
+    read
+}
+
+#[test]
+fn a_save_reads_each_song_s_keys_a_few_times_however_many_edits_find_it() {
+    let (few, more) = (keys_read_editing(100), keys_read_editing(200));
+    assert!(
+        more <= few * 5 / 2,
+        "{few} keys read for 100 songs, {more} for 200: each edit read every song"
+    );
+}
+
+/// The keys two saves read over a list of `songs` songs: one removing
+/// the first half, one by one, then one restoring them.
+fn keys_read_removing_and_restoring(songs: usize) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &numbered_songs(songs));
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.save(&mut Unrecorded).unwrap();
+    let before = m.songs.clone();
+    for n in 0..songs / 2 {
+        m.edit(Edit::Remove {
+            key: numbered_file(n, "flac"),
+            note: "Lantern Weather".into(),
+        });
+    }
+    let mut read = keys_read(|| m.save(&mut Unrecorded).unwrap());
+    assert_eq!(m.removed.len(), songs / 2);
+    for n in 0..songs / 2 {
+        m.edit(Edit::Restore(numbered_file(n, "flac")));
+    }
+    read += keys_read(|| m.save(&mut Unrecorded).unwrap());
+    assert_eq!(m.songs, before, "each song back where it stood");
+    read
+}
+
+#[test]
+fn restoring_songs_removed_side_by_side_reads_each_key_a_few_times() {
+    let (few, more) = (
+        keys_read_removing_and_restoring(100),
+        keys_read_removing_and_restoring(200),
+    );
+    assert!(
+        more <= few * 5 / 2,
+        "{few} keys read for 100 songs, {more} for 200: each restore walked every removed song"
+    );
+}
+
+#[test]
+fn a_source_joined_to_or_dropped_from_a_list_with_no_last_comma_keeps_its_layout() {
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let join = || Edit::Add {
+        sources: vec![key("manual:a.flac"), key("manual:c.flac")],
+        album: None,
+    };
+    for (list, edit, written) in [
+        (
+            "sources = [\n  \"manual:a.flac\" # first\n]\n",
+            join(),
+            "sources = [\n  \"manual:a.flac\", # first\n  \"manual:c.flac\"\n]\n",
+        ),
+        (
+            "sources = [\n  \"manual:a.flac\", # first\n  \"manual:b.flac\" # second\n]\n",
+            join(),
+            "sources = [\n  \"manual:a.flac\", # first\n  \"manual:b.flac\", # second\n  \
+             \"manual:c.flac\"\n]\n",
+        ),
+        (
+            "sources = [\n  \"manual:a.flac\"\n]\n",
+            join(),
+            "sources = [\n  \"manual:a.flac\",\n  \"manual:c.flac\"\n]\n",
+        ),
+        (
+            "sources = [\n  \"manual:a.flac\", # first\n  \"manual:b.flac\" # second\n]\n",
+            Edit::Drop(key("manual:b.flac")),
+            "sources = [\n  \"manual:a.flac\" # first\n  # second\n]\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &format!("\n[[song]]\n{list}"));
+        let mut m = Manifest::load(dir.path()).unwrap();
+        m.edit(edit);
+        m.save(&mut Unrecorded).unwrap();
+        let t = text(dir.path());
+        assert!(t.contains(&format!("[[song]]\n{written}")), "{list}{t}");
+    }
+}
+
+/// An edit of every kind that finds or changes a song or a removed song,
+/// in an order that takes each through what it may do to the lists.
+fn every_kind_of_edit() -> Vec<Edit> {
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let table = |body: &str| {
+        let doc: DocumentMut = format!("[[song]]\n{body}").parse().unwrap();
+        SongTable(
+            doc["song"]
+                .as_array_of_tables()
+                .unwrap()
+                .get(0)
+                .unwrap()
+                .clone(),
+        )
+    };
+    let held = crate::held::Held {
+        audio: Some("7c1cfa040b3b82c0".into()),
+        ..crate::held::Held::default()
+    };
+    vec![
+        Edit::Add {
+            sources: vec![key("manual:e.flac")],
+            album: None,
+        },
+        Edit::Add {
+            sources: vec![key("manual:a.flac"), key("manual:a.lrc")],
+            album: None,
+        },
+        Edit::Add {
+            sources: vec![key("manual:s.flac")],
+            album: None,
+        },
+        Edit::Rename {
+            from: key("manual:a.lrc"),
+            to: key("manual:a.txt"),
+        },
+        Edit::Supersede {
+            song: key("manual:a.flac"),
+            old: key("manual:a.txt"),
+            new: Some(key("manual:a.srt")),
+        },
+        Edit::Drop(key("manual:a.srt")),
+        Edit::Hold {
+            song: key("manual:a.flac"),
+            key: key("lrclib:7"),
+            held,
+        },
+        Edit::Unhold(key("lrclib:7")),
+        Edit::Tag {
+            key: key("manual:b.flac"),
+            tags: vec![("genre".to_string(), vec!["Folk".to_string()])],
+        },
+        Edit::Release {
+            key: key("manual:b.flac"),
+            release: Some("00000000-0000-0000-0000-000000000001".into()),
+        },
+        Edit::Remove {
+            key: key("manual:b.flac"),
+            note: "Paper Comets".into(),
+        },
+        Edit::Remove {
+            key: key("manual:c.flac"),
+            note: "Tidal".into(),
+        },
+        Edit::KeptOut {
+            with: key("manual:c.flac"),
+            key: key("manual:c.ogg"),
+        },
+        Edit::Trashed {
+            key: key("manual:c.flac"),
+            files: vec![key("manual:c.flac")],
+        },
+        Edit::Tombstone {
+            key: key("manual:t.flac"),
+            note: "Lantern Weather".into(),
+        },
+        Edit::Add {
+            sources: vec![key("manual:t.flac")],
+            album: None,
+        },
+        Edit::Restore(key("manual:b.flac")),
+        Edit::Restore(key("manual:r.flac")),
+        Edit::Rewrite {
+            songs: vec![
+                (
+                    key("manual:d.flac"),
+                    Rewritten::Table(table("sources = [\"manual:d.flac\", \"manual:d.lrc\"]")),
+                ),
+                (
+                    key("manual:e.flac"),
+                    Rewritten::Removed("Copper Moth".into()),
+                ),
+            ],
+            new: vec![table("sources = [\"manual:f.flac\"]")],
+        },
+        Edit::Respell {
+            from: key("manual:f.flac"),
+            to: key("manual:g.flac"),
+        },
+        Edit::Moved([(key("manual:g.flac"), key("manual:h.flac"))].into()),
+        Edit::Restore(key("manual:c.flac")),
+    ]
+}
+
+#[test]
+fn every_edit_leaves_the_index_as_the_list_it_left_reads() {
+    let mut doc: DocumentMut = "version = 1\n\n\
+        [[song]]\nsources = [\"manual:a.flac\", \"lrclib:7\"]\naudio = \"manual:a.flac\"\n\n\
+        [[song]]\nsources = [\"manual:b.flac\", \"lrclib:7\"]\n\n\
+        [[song]]\nsources = [\"manual:c.flac\"]\n\n\
+        [[song]]\nsources = [\"manual:d.flac\"]\n\n\
+        [[removed]]\nnote = \"Copper Moth\"\nsources = [\"manual:r.flac\", \"manual:s.flac\"]\n\
+        next = \"manual:c.flac\"\nprev = \"manual:b.flac\"\n"
+        .parse()
+        .unwrap();
+    let mut index = Index::read(&doc);
+    for edit in &every_kind_of_edit() {
+        apply(&mut doc, &mut index, edit).unwrap();
+        assert_eq!(index, Index::read(&doc), "after {edit:?}:\n{doc}");
+    }
+    let firsts: Vec<&str> = (0..index.song.len())
+        .filter_map(|at| index.song.first_key(at).map(String::as_str))
+        .collect();
+    assert_eq!(
+        firsts,
+        [
+            "manual:a.flac",
+            "manual:b.flac",
+            "manual:r.flac",
+            "manual:c.flac",
+            "manual:d.flac",
+            "manual:s.flac",
+            "manual:t.flac",
+            "manual:h.flac"
+        ],
+        "each restored song back between the songs it stood between: {doc}"
+    );
+}
+
+/// The keys a save of a tag for each of `songs` songs reads, refused
+/// were any of them changed meanwhile.
+fn keys_read_saving_unless_changed(songs: usize) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &numbered_songs(songs));
+    let mut m = Manifest::load(dir.path()).unwrap();
+    let seen = m.songs.clone();
+    for n in 0..songs {
+        m.edit(Edit::Tag {
+            key: numbered_file(n, "flac"),
+            tags: vec![("genre".to_string(), vec!["Folk".to_string()])],
+        });
+    }
+    let mut changed = Vec::new();
+    let read = keys_read(|| changed = m.save_if_unchanged(&seen, &mut Unrecorded).unwrap());
+    assert_eq!(changed, [] as [SourceKey; 0]);
+    assert!(m.songs.iter().all(|s| !s.tags.is_empty()));
+    read
+}
+
+#[test]
+fn a_save_finds_each_song_it_expects_unchanged_by_its_name_alone() {
+    let (few, more) = (
+        keys_read_saving_unless_changed(100),
+        keys_read_saving_unless_changed(200),
+    );
+    assert!(
+        more <= few * 5 / 2,
+        "{few} keys read for 100 songs, {more} for 200: each song expected was sought among all"
+    );
+}

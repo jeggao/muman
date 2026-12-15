@@ -34,6 +34,15 @@
 //! still listed as it was: a song changed meanwhile, by hand or by
 //! another run, refuses the save and nothing is written.
 //!
+//! A save reads the keys of every song and removed song once, into an
+//! index of their tables by key, which each edit keeps in step as it
+//! adds, takes or changes a table. An edit finds its song there by a
+//! lookup, and a removed song the place it goes back to by following its
+//! neighbours from one lookup to the next; a song expected unchanged is
+//! found by its name. So a save of many edits, as an `add` of a folder of
+//! new files or a `sync` recording what each source held, reads the list
+//! once rather than once an edit.
+//!
 //! Every save takes a [`Recorder`], so `undo` can take it back: the run
 //! the save is part of, begun before it, told of the list once it is
 //! written. The engine's run is that recorder, and as a run records
@@ -126,6 +135,8 @@ fn is_picture(key: &SourceKey) -> bool {
 /// else the first.
 #[must_use]
 pub fn id_of(keys: &[SourceKey]) -> Option<&SourceKey> {
+    #[cfg(test)]
+    tests::read_one();
     keys.iter().find(|k| !shareable(k)).or_else(|| keys.first())
 }
 
@@ -1029,15 +1040,17 @@ impl Manifest {
         }
         let (mut doc, _, form) = read_text(&self.dir)?;
         let now = parse(&doc)?;
+        let mut by_id: BTreeMap<&SourceKey, &Song> = BTreeMap::new();
+        for song in &now.songs {
+            if let Some(id) = song.id() {
+                by_id.entry(id).or_insert(song);
+            }
+        }
         let changed: Vec<SourceKey> = expected
             .iter()
-            .filter(|e| {
-                !now.songs
-                    .iter()
-                    .find(|s| s.id().is_some() && s.id() == e.id())
-                    .is_some_and(|s| s == *e)
-            })
-            .filter_map(|e| e.id().cloned())
+            .filter_map(|e| Some((e, e.id()?)))
+            .filter(|(e, id)| by_id.get(id).is_none_or(|s| s != e))
+            .map(|(_, id)| id.clone())
             .chain(
                 (albums.iter())
                     .filter(|e| !now.albums.iter().any(|a| a == *e))
@@ -1049,9 +1062,7 @@ impl Manifest {
         }
         crate::migrate::rename_all(&mut doc, &crate::migrate::EDITIONS)?;
         respell(&mut doc, &spelled_now);
-        for edit in &self.edits {
-            apply(&mut doc, edit)?;
-        }
+        apply_all(&mut doc, &self.edits)?;
         normalize(&mut doc);
         let parsed = parse(&doc)?;
         let version = needed_version(&parsed);
@@ -1099,9 +1110,7 @@ impl Manifest {
     /// file as it is now; nothing is written.
     pub fn trial(&self, edits: &[Edit]) -> Result<()> {
         let mut doc = read(&self.dir)?;
-        for edit in edits {
-            apply(&mut doc, edit)?;
-        }
+        apply_all(&mut doc, edits)?;
         normalize(&mut doc);
         let parsed = parse(&doc)?;
         // What the file held before is left out as it reads; a value the
@@ -1156,7 +1165,7 @@ pub fn moved_in(text: &str, moved: &BTreeMap<SourceKey, SourceKey>) -> String {
     let Ok(mut doc) = text.parse::<DocumentMut>() else {
         return text.to_string();
     };
-    if moved.is_empty() || apply(&mut doc, &Edit::Moved(moved.clone())).is_err() {
+    if moved.is_empty() || apply_all(&mut doc, &[Edit::Moved(moved.clone())]).is_err() {
         return text.to_string();
     }
     doc.to_string()
@@ -1819,6 +1828,8 @@ pub(crate) fn listed_keys(t: &Table) -> Vec<String> {
 /// by any spelling of a key it lists, as a path with `//` or in NFD;
 /// `text` as it is when it does not parse.
 pub(crate) fn spelled(text: &str) -> String {
+    #[cfg(test)]
+    tests::read_one();
     SourceKey::parse(text).map_or_else(|_| text.to_string(), |k| k.to_string())
 }
 
@@ -1833,7 +1844,11 @@ fn names_key(t: &Table, name: &str, key: &str) -> bool {
 /// list stay: each key it lists becomes the key `each` makes of its
 /// [`spelled`] form, or goes for none, and `added` follow it. A key kept
 /// stays as written; one renamed takes its place; one added takes the
-/// last one's indent. A list on one line with no comment is written anew.
+/// last one's indent, after a comment on that one's line. A list on one
+/// line with no comment is written anew. What follows the last key of a
+/// list with no comma after it, a comment on its line and the line break
+/// before `]`, is the list's end rather than that key's, so it stays at
+/// the end whichever key comes last.
 fn edit_sources(song: &mut Table, each: &dyn Fn(&str) -> Option<String>, added: &[String]) {
     let Some(old) = song.get_mut("sources").and_then(Item::as_array_mut) else {
         return;
@@ -1849,6 +1864,12 @@ fn edit_sources(song: &mut Table, each: &dyn Fn(&str) -> Option<String>, added: 
             .any(|r| r.as_str().is_some_and(|s| s.contains(['\n', '#'])))
     };
     let mut trailing = old.trailing().as_str().unwrap_or("").to_string();
+    if !old.trailing_comma()
+        && let Some(last) = old.iter_mut().last()
+    {
+        trailing = format!("{}{trailing}", decor_suffix(last.decor()));
+        last.decor_mut().set_suffix("");
+    }
     if !old.iter().any(|v| laid_out(v.decor())) && !trailing.contains(['\n', '#']) {
         let mut new: Array = (old.iter())
             .filter_map(|v| each(&spelled(v.as_str()?)))
@@ -1923,9 +1944,18 @@ fn joined(gone: &str, next: &str) -> String {
     }
 }
 
+/// `edits` applied to `doc` in order, over one [`Index`] of it.
+fn apply_all(doc: &mut DocumentMut, edits: &[Edit]) -> Result<()> {
+    let mut index = Index::read(doc);
+    for edit in edits {
+        apply(doc, &mut index, edit)?;
+    }
+    Ok(())
+}
+
 // One match over every kind of edit.
 #[expect(clippy::too_many_lines)]
-fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
+fn apply(doc: &mut DocumentMut, index: &mut Index, edit: &Edit) -> Result<()> {
     match edit {
         Edit::Add { sources, album } => {
             let wanted: Vec<String> = sources.iter().map(ToString::to_string).collect();
@@ -1936,17 +1966,10 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 .filter(|k| !shareable(k))
                 .map(ToString::to_string)
                 .collect();
-            lift(doc, &own);
-            let list = doc
-                .entry("song")
-                .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
-                .as_array_of_tables_mut()
-                .context("`song` is not a list of tables")?;
-            let found = list
-                .iter_mut()
-                .find(|t| listed_keys(t).iter().any(|k| own.contains(k)));
-            let song = if let Some(song) = found {
-                let mut keys = listed_keys(song);
+            lift(doc, index, &own);
+            let found = own.iter().filter_map(|k| index.song.first(k)).min();
+            let at = if let Some(at) = found {
+                let mut keys = index.song.keys(at).to_vec();
                 let mut added = Vec::new();
                 for k in &wanted {
                     if !keys.contains(k) {
@@ -1954,19 +1977,22 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                         added.push(k.clone());
                     }
                 }
-                edit_sources(song, &|k| Some(k.to_string()), &added);
-                song
+                change(doc, index, List::Song, at, |song| {
+                    edit_sources(song, &|k| Some(k.to_string()), &added);
+                });
+                at
             } else {
                 let mut song = Table::new();
                 song.insert("sources", key_array(sources));
-                list.push(song);
-                list.iter_mut().last().context("a song was just added")?
+                put(doc, index, List::Song, None, song)?
             };
-            if let Some((key, track)) = album
-                && song.get("album").is_none()
-            {
-                song.insert("album", value(key.to_string()));
-                song.insert("track", value(i64::from(*track)));
+            if let Some((key, track)) = album {
+                change(doc, index, List::Song, at, |song| {
+                    if song.get("album").is_none() {
+                        song.insert("album", value(key.to_string()));
+                        song.insert("track", value(i64::from(*track)));
+                    }
+                });
             }
         }
         Edit::AddTorrent { hash, torrent } => {
@@ -2025,57 +2051,50 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
         }
         Edit::Rename { from, to } => {
             let (from, to) = (from.to_string(), to.to_string());
-            if let Some(list) = doc.get_mut("song").and_then(Item::as_array_of_tables_mut) {
-                for song in list.iter_mut() {
-                    if listed_keys(song).contains(&from) {
-                        let renamed = |k: &str| Some(if k == from { &to } else { k }.to_string());
-                        edit_sources(song, &renamed, &[]);
-                        for pin in ["audio", "cover", "lyrics"] {
-                            if names_key(song, pin, &from) {
-                                song.insert(pin, value(to.clone()));
-                            }
-                        }
-                        if let Ok(from) = SourceKey::parse(&from) {
-                            crate::held::unset(song, &from);
+            let renamed = |k: &str| Some(if k == from { &to } else { k }.to_string());
+            for at in index.song.listing(&from).to_vec() {
+                change(doc, index, List::Song, at, |song| {
+                    edit_sources(song, &renamed, &[]);
+                    for pin in ["audio", "cover", "lyrics"] {
+                        if names_key(song, pin, &from) {
+                            song.insert(pin, value(to.clone()));
                         }
                     }
-                }
+                    if let Ok(from) = SourceKey::parse(&from) {
+                        crate::held::unset(song, &from);
+                    }
+                });
             }
         }
         Edit::Drop(key) => {
             let text = key.to_string();
-            if let Some(list) = doc.get_mut("song").and_then(Item::as_array_of_tables_mut) {
-                for song in list.iter_mut() {
-                    if listed_keys(song).contains(&text) {
-                        edit_sources(song, &|k| (k != text).then(|| k.to_string()), &[]);
-                        for pin in ["audio", "cover", "lyrics"] {
-                            if names_key(song, pin, &text) {
-                                song.remove(pin);
-                            }
+            for at in index.song.listing(&text).to_vec() {
+                change(doc, index, List::Song, at, |song| {
+                    edit_sources(song, &|k| (k != text).then(|| k.to_string()), &[]);
+                    for pin in ["audio", "cover", "lyrics"] {
+                        if names_key(song, pin, &text) {
+                            song.remove(pin);
                         }
-                        crate::held::unset(song, key);
                     }
-                }
+                    crate::held::unset(song, key);
+                });
             }
         }
         Edit::Supersede { song, old, new } => {
             let (text, old_text) = (song.to_string(), old.to_string());
             let new_text = new.as_ref().map(ToString::to_string);
-            let song = doc
-                .get_mut("song")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|list| list.iter_mut().find(|t| listed_keys(t).contains(&text)));
-            if let Some(song) = song {
-                let keys = listed_keys(song);
-                if keys.contains(&old_text) {
-                    let new_text = new_text.filter(|n| !keys.contains(n));
-                    let each = |k: &str| {
-                        if k == old_text {
-                            new_text.clone()
-                        } else {
-                            Some(k.to_string())
-                        }
-                    };
+            if let Some(at) = index.song.first(&text)
+                && index.song.keys(at).contains(&old_text)
+            {
+                let new_text = new_text.filter(|n| !index.song.keys(at).contains(n));
+                let each = |k: &str| {
+                    if k == old_text {
+                        new_text.clone()
+                    } else {
+                        Some(k.to_string())
+                    }
+                };
+                change(doc, index, List::Song, at, |song| {
                     edit_sources(song, &each, &[]);
                     for pin in ["audio", "cover", "lyrics"] {
                         if names_key(song, pin, &old_text) {
@@ -2083,34 +2102,25 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                         }
                     }
                     crate::held::unset(song, old);
-                }
+                });
             }
         }
         Edit::Tag { key, tags } => {
-            let text = key.to_string();
-            let song = doc
-                .get_mut("song")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|list| list.iter_mut().find(|t| listed_keys(t).contains(&text)));
-            if let Some(song) = song {
-                set_tags(song, tags);
+            if let Some(at) = index.song.first(&key.to_string()) {
+                change(doc, index, List::Song, at, |song| set_tags(song, tags));
             }
         }
         Edit::Release { key, release } => {
             let text = key.to_string();
-            let song = doc
-                .get_mut("song")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|list| list.iter_mut().find(|t| listed_keys(t).contains(&text)))
-                .with_context(|| format!("no song lists {text}"))?;
-            match release {
+            let at = (index.song.first(&text)).with_context(|| format!("no song lists {text}"))?;
+            change(doc, index, List::Song, at, |song| match release {
                 Some(id) => {
                     song.insert("release", value(id.as_str()));
                 }
                 None => {
                     song.remove("release");
                 }
-            }
+            });
         }
         Edit::TagsFrom {
             torrent,
@@ -2127,48 +2137,53 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             set_tags(album, tags);
         }
         Edit::Remove { key, note } => {
-            let at = tables(doc, "song").position(|t| listed_keys(t).contains(&key.to_string()));
-            let near = at.map(|at| neighbours(doc, at)).unwrap_or_default();
-            let Some(song) = take(doc, "song", key) else {
+            let Some(at) = index.song.first(&key.to_string()) else {
                 return Ok(());
             };
-            tables_mut(doc, "removed")?.push(tombstone(song, note, near));
+            let near = neighbours(index, at);
+            let Some(song) = take(doc, index, List::Song, at) else {
+                return Ok(());
+            };
+            put(doc, index, List::Removed, None, tombstone(song, note, near))?;
         }
         Edit::Trashed { key, files } => {
-            let text = key.to_string();
-            if let Some(gone) = doc
-                .get_mut("removed")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|l| l.iter_mut().find(|t| listed_keys(t).contains(&text)))
-                .filter(|_| !files.is_empty())
+            if let Some(at) = index.removed.first(&key.to_string())
+                && !files.is_empty()
             {
-                gone.insert("trashed", key_array(files));
+                change(doc, index, List::Removed, at, |gone| {
+                    gone.insert("trashed", key_array(files));
+                });
             }
         }
         Edit::KeptOut { with, key } => {
             let (with, key) = (with.to_string(), key.to_string());
-            let sources = doc
-                .get_mut("removed")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|l| l.iter_mut().find(|t| listed_keys(t).contains(&with)))
-                .and_then(|t| t.get_mut("sources"))
-                .and_then(Item::as_array_mut)
+            let at = (index.removed.first(&with))
                 .with_context(|| format!("no removed song lists {with}"))?;
-            if !sources
-                .iter()
-                .any(|v| v.as_str().is_some_and(|v| spelled(v) == key))
-            {
-                sources.push(key.as_str());
+            if !index.removed.keys(at).contains(&key) {
+                change(doc, index, List::Removed, at, |gone| {
+                    if let Some(sources) = gone.get_mut("sources").and_then(Item::as_array_mut) {
+                        sources.push(key.as_str());
+                    }
+                });
             }
         }
         Edit::Tombstone { key, note } => {
             let mut song = Table::new();
             song.insert("sources", key_array(std::slice::from_ref(key)));
             let note = Note::from(note.as_str());
-            tables_mut(doc, "removed")?.push(tombstone(song, &note, Near::default()));
+            put(
+                doc,
+                index,
+                List::Removed,
+                None,
+                tombstone(song, &note, Near::default()),
+            )?;
         }
         Edit::Restore(key) => {
-            let Some(mut song) = take(doc, "removed", key) else {
+            let Some(at) = index.removed.first(&key.to_string()) else {
+                return Ok(());
+            };
+            let Some(mut song) = take(doc, index, List::Removed, at) else {
                 return Ok(());
             };
             let removed = song.clone();
@@ -2177,20 +2192,16 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
             }
             song.remove("trashed");
             unplace(&mut song);
-            let listed: BTreeSet<String> = tables(doc, "song").flat_map(listed_keys).collect();
-            let taken =
-                |k: &str| listed.contains(k) && SourceKey::parse(k).is_ok_and(|k| !shareable(&k));
+            let listed = |k: &str| !index.song.listing(k).is_empty();
+            let taken = |k: &str| listed(k) && SourceKey::parse(k).is_ok_and(|k| !shareable(&k));
             let keys: Vec<SourceKey> = listed_keys(&song)
                 .iter()
                 .filter(|k| !taken(k))
                 .filter_map(|k| SourceKey::parse(k).ok())
                 .collect();
-            let shared = |k: &SourceKey| {
-                tables(doc, "song").any(|t| listed_keys(t).contains(&k.to_string()))
-            };
-            if keys.is_empty() || keys.iter().all(|k| shareable(k) && shared(k)) {
+            if keys.is_empty() || keys.iter().all(|k| shareable(k) && listed(&k.to_string())) {
                 // Every source of it is another song's now: nothing to list.
-                tables_mut(doc, "removed")?.push(removed);
+                put(doc, index, List::Removed, None, removed)?;
                 return Ok(());
             }
             edit_sources(&mut song, &|k| (!taken(k)).then(|| k.to_string()), &[]);
@@ -2201,61 +2212,54 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                     song.remove(pin);
                 }
             }
-            let at = place(doc, &removed);
-            for near in ["next", "prev"] {
-                song.remove(near);
+            let at = place(index, &removed);
+            for side in Side::BOTH {
+                song.remove(side.field());
             }
-            let list = tables_mut(doc, "song")?;
-            match at {
-                Some(at) => list.insert(at, song),
-                None => list.push(song),
-            }
+            put(doc, index, List::Song, at, song)?;
         }
         Edit::Rewrite { songs, new } => {
             let list = tables_mut(doc, "song")?;
-            let found: Vec<(usize, &Rewritten)> = songs
+            let places = &mut index.song;
+            let found: Vec<(usize, &Rewritten, Near)> = songs
                 .iter()
                 .filter_map(|(key, to)| {
-                    let text = key.to_string();
-                    let at = list.iter().position(|t| listed_keys(t).contains(&text))?;
-                    Some((at, to))
+                    let at = places.first(&key.to_string())?;
+                    Some((at, to, neighbours_in(places, at)))
                 })
                 .collect();
             let mut gone = Vec::new();
-            let near: Vec<Near> = (0..list.len()).map(|at| neighbours_in(list, at)).collect();
-            for (at, to) in &found {
-                let Some(song) = list.get_mut(*at) else {
-                    continue;
-                };
+            for (at, to, near) in &found {
                 match to {
                     Rewritten::Table(table) => {
-                        let (decor, at) = (song.decor().clone(), song.position());
-                        *song = table.0.clone();
-                        unplace(song);
-                        song.set_position(at);
-                        *song.decor_mut() = decor;
+                        change_in(list, places, *at, |song| {
+                            let (decor, at) = (song.decor().clone(), song.position());
+                            *song = table.0.clone();
+                            unplace(song);
+                            song.set_position(at);
+                            *song.decor_mut() = decor;
+                        });
                     }
-                    Rewritten::Removed(note) => gone.push((*at, note.clone())),
+                    Rewritten::Removed(note) => gone.push((*at, note.clone(), near.clone())),
                 }
             }
-            gone.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+            gone.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
             let mut removed = Vec::new();
-            for (at, note) in gone {
-                if let Some(song) = list.get(at).cloned() {
-                    list.remove(at);
-                    removed.push(tombstone(song, &note, near[at].clone()));
+            for (at, note, near) in gone {
+                if let Some(song) = take_from(list, places, at) {
+                    removed.push(tombstone(song, &note, near));
                 }
             }
             for table in new {
                 let mut table = table.0.clone();
                 table.decor_mut().clear();
                 unplace(&mut table);
-                list.push(table);
+                put_in(list, places, None, table);
             }
             if !removed.is_empty() {
                 let list = tables_mut(doc, "removed")?;
                 for t in removed.into_iter().rev() {
-                    list.push(t);
+                    put_in(list, &mut index.removed, None, t);
                 }
             }
         }
@@ -2265,6 +2269,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
         Edit::Respell { from, to } => {
             let (from, to) = (from.to_string(), to.to_string());
             respell(doc, &|k| (spelled(k) == from).then(|| to.clone()));
+            *index = Index::read(doc);
         }
         Edit::Moved(moved) => {
             let mut with = moved.clone();
@@ -2279,34 +2284,25 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
                 .map(|(from, to)| (from.to_string(), to.to_string()))
                 .collect();
             respell(doc, &|k| moved.get(&spelled(k)).cloned());
+            *index = Index::read(doc);
         }
         Edit::Unhold(key) => {
-            let text = key.to_string();
-            for song in doc
-                .get_mut("song")
-                .and_then(Item::as_array_of_tables_mut)
-                .into_iter()
-                .flat_map(|l| l.iter_mut())
-                .filter(|t| listed_keys(t).contains(&text))
-            {
-                crate::held::unset(song, key);
+            for at in index.song.listing(&key.to_string()).to_vec() {
+                change(doc, index, List::Song, at, |song| {
+                    crate::held::unset(song, key);
+                });
             }
         }
         Edit::Hold { song, key, held } => {
             let (named, text) = (song.to_string(), key.to_string());
             // A key songs share is held by each apart: the song is found
             // by its id, which only it lists.
-            if let Some(song) = doc
-                .get_mut("song")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|l| {
-                    l.iter_mut().find(|t| {
-                        let listed = listed_keys(t);
-                        listed.contains(&named) && listed.contains(&text)
-                    })
-                })
-            {
-                crate::held::set(song, key, held);
+            let at = (index.song.listing(&named).iter().copied())
+                .find(|at| index.song.keys(*at).contains(&text));
+            if let Some(at) = at {
+                change(doc, index, List::Song, at, |song| {
+                    crate::held::set(song, key, held);
+                });
             }
         }
     }
@@ -2355,62 +2351,49 @@ struct Near {
     prev: Option<String>,
 }
 
-/// [`Near`] of the song at `at` among the listed songs of `doc`, a song
-/// removed beside it before taken for the neighbour it was.
-fn neighbours(doc: &DocumentMut, at: usize) -> Near {
-    let Some(list) = doc.get("song").and_then(Item::as_array_of_tables) else {
-        return Near::default();
+/// [`Near`] of the song at `at` among the listed songs, a song removed
+/// beside it before taken for the neighbour it was.
+fn neighbours(index: &Index, at: usize) -> Near {
+    let me = index.song.first_key(at);
+    let gone_beside = |side: Side| {
+        let gone = *index.removed.beside(side, me?).last()?;
+        index.removed.first_key(gone).cloned()
     };
-    let me = list.get(at).and_then(first_key);
-    let gone_beside = |side: &str| {
-        let me = me.as_deref()?;
-        tables(doc, "removed")
-            .filter(|t| names_key(t, side, me))
-            .last()
-            .and_then(first_key)
-    };
-    let listed = neighbours_in(list, at);
+    let listed = neighbours_in(&index.song, at);
     Near {
-        next: gone_beside("prev").or(listed.next),
-        prev: gone_beside("next").or(listed.prev),
+        next: gone_beside(Side::Prev).or(listed.next),
+        prev: gone_beside(Side::Next).or(listed.prev),
     }
 }
 
-/// [`Near`] of the song at `at` in `list`, as it stands.
-fn neighbours_in(list: &ArrayOfTables, at: usize) -> Near {
+/// [`Near`] of the table at `at` among `places`, as it stands.
+fn neighbours_in(places: &Places, at: usize) -> Near {
     Near {
-        next: list.get(at + 1).and_then(first_key),
-        prev: at
-            .checked_sub(1)
-            .and_then(|p| list.get(p))
-            .and_then(first_key),
+        next: places.first_key(at + 1).cloned(),
+        prev: (at.checked_sub(1)).and_then(|p| places.first_key(p).cloned()),
     }
-}
-
-fn first_key(t: &Table) -> Option<String> {
-    listed_keys(t).into_iter().next()
 }
 
 /// Where the removed song `gone` goes back among the listed songs: before
 /// the first listed song its `next` leads to, through songs removed
 /// beside it, else after the first its `prev` does; none when neither
 /// leads to one, and it goes last.
-fn place(doc: &DocumentMut, gone: &Table) -> Option<usize> {
-    let listed: Vec<Vec<String>> = tables(doc, "song").map(listed_keys).collect();
-    let follow = |side: &str| {
-        let mut key = gone.get(side).and_then(Item::as_str).map(spelled);
-        for _ in 0..=tables(doc, "removed").count() {
+fn place(index: &Index, gone: &Table) -> Option<usize> {
+    let follow = |side: Side| {
+        let mut key = gone.get(side.field()).and_then(Item::as_str).map(spelled);
+        for _ in 0..=index.removed.len() {
             let k = key?;
-            if let Some(at) = listed.iter().position(|keys| keys.contains(&k)) {
+            if let Some(at) = index.song.first(&k) {
                 return Some(at);
             }
-            key = tables(doc, "removed")
-                .find(|t| listed_keys(t).contains(&k))
-                .and_then(|t| t.get(side).and_then(Item::as_str).map(spelled));
+            let gone = index.removed.first(&k);
+            key = gone
+                .and_then(|at| index.removed.neighbour(at, side))
+                .cloned();
         }
         None
     };
-    follow("next").or_else(|| follow("prev").map(|at| at + 1))
+    follow(Side::Next).or_else(|| follow(Side::Prev).map(|at| at + 1))
 }
 
 /// A table moved to another place in the file, written where it lands
@@ -2432,40 +2415,315 @@ fn tables_mut<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOf
         .with_context(|| format!("`{key}` is not a list of tables"))
 }
 
-/// The table of the `list` listing `key`, taken out of it.
-fn take(doc: &mut DocumentMut, list: &str, key: &SourceKey) -> Option<Table> {
-    let text = key.to_string();
-    let tables = doc.get_mut(list)?.as_array_of_tables_mut()?;
-    let at = tables.iter().position(|t| listed_keys(t).contains(&text))?;
-    let table = tables.get(at)?.clone();
-    tables.remove(at);
+/// A list of tables an edit finds by the keys they name.
+#[derive(Debug, Clone, Copy)]
+enum List {
+    Song,
+    Removed,
+}
+
+impl List {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Song => "song",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+/// A field of a removed song naming a song it stood beside.
+#[derive(Debug, Clone, Copy)]
+enum Side {
+    Next,
+    Prev,
+}
+
+impl Side {
+    const BOTH: [Self; 2] = [Self::Next, Self::Prev];
+
+    fn field(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Prev => "prev",
+        }
+    }
+}
+
+/// The `[[song]]` and `[[removed]]` tables of a song list by the keys
+/// they name, read once a save. Every edit finds its table here, and
+/// changes the lists only through [`put_in`], [`take_from`] and
+/// [`change_in`], which keep this in step.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Index {
+    song: Places,
+    removed: Places,
+}
+
+impl Index {
+    fn read(doc: &DocumentMut) -> Self {
+        Self {
+            song: Places::read(tables(doc, "song")),
+            removed: Places::read(tables(doc, "removed")),
+        }
+    }
+
+    fn of(&mut self, list: List) -> &mut Places {
+        match list {
+            List::Song => &mut self.song,
+            List::Removed => &mut self.removed,
+        }
+    }
+}
+
+/// One list's tables by the keys they name, each as [`spelled`] writes
+/// it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Places {
+    /// What each table names, in the list's order.
+    names: Vec<Names>,
+    /// The places of the tables listing each key, in order.
+    listing: BTreeMap<String, Vec<usize>>,
+    /// The places of the tables whose `next` names each key, in order.
+    next: BTreeMap<String, Vec<usize>>,
+    /// The places of the tables whose `prev` names each key, in order.
+    prev: BTreeMap<String, Vec<usize>>,
+}
+
+/// The keys a table lists, and the songs a removed one stood between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Names {
+    sources: Vec<String>,
+    next: Option<String>,
+    prev: Option<String>,
+}
+
+impl Names {
+    fn of(table: &Table) -> Self {
+        let side = |side: Side| table.get(side.field()).and_then(Item::as_str).map(spelled);
+        Self {
+            sources: listed_keys(table),
+            next: side(Side::Next),
+            prev: side(Side::Prev),
+        }
+    }
+}
+
+impl Places {
+    fn read<'a>(tables: impl Iterator<Item = &'a Table>) -> Self {
+        let mut places = Self::default();
+        for table in tables {
+            places.insert(places.len(), table);
+        }
+        places
+    }
+
+    fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// The keys the table at `at` lists.
+    fn keys(&self, at: usize) -> &[String] {
+        self.names.get(at).map_or(&[], |n| &n.sources)
+    }
+
+    fn first_key(&self, at: usize) -> Option<&String> {
+        self.keys(at).first()
+    }
+
+    /// The places of the tables listing `key`, in order.
+    fn listing(&self, key: &str) -> &[usize] {
+        self.listing.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// The place of the first table listing `key`.
+    fn first(&self, key: &str) -> Option<usize> {
+        self.listing(key).first().copied()
+    }
+
+    /// The places of the tables whose `side` names `key`, in order.
+    fn beside(&self, side: Side, key: &str) -> &[usize] {
+        let by = match side {
+            Side::Next => &self.next,
+            Side::Prev => &self.prev,
+        };
+        by.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// The key the `side` of the table at `at` names.
+    fn neighbour(&self, at: usize, side: Side) -> Option<&String> {
+        let names = self.names.get(at)?;
+        match side {
+            Side::Next => names.next.as_ref(),
+            Side::Prev => names.prev.as_ref(),
+        }
+    }
+
+    /// `table` at `at`, the tables from there on one place later.
+    fn insert(&mut self, at: usize, table: &Table) {
+        if at < self.len() {
+            self.shift(at, |p| p + 1);
+        }
+        let names = Names::of(table);
+        self.mark(at, &names, true);
+        self.names.insert(at, names);
+    }
+
+    /// The table at `at` gone, the tables after it one place earlier.
+    fn remove(&mut self, at: usize) {
+        if at < self.len() {
+            let names = self.names.remove(at);
+            self.mark(at, &names, false);
+            self.shift(at + 1, |p| p - 1);
+        }
+    }
+
+    /// The table at `at` as it is now.
+    fn reread(&mut self, at: usize, table: &Table) {
+        let names = Names::of(table);
+        let Some(was) = self.names.get_mut(at).filter(|was| **was != names) else {
+            return;
+        };
+        let was = std::mem::replace(was, names.clone());
+        self.mark(at, &was, false);
+        self.mark(at, &names, true);
+    }
+
+    /// Each place from `from` on moved by `by`.
+    fn shift(&mut self, from: usize, by: impl Fn(usize) -> usize) {
+        let all = [&mut self.listing, &mut self.next, &mut self.prev];
+        for places in all.into_iter().flat_map(BTreeMap::values_mut) {
+            for p in places.iter_mut().filter(|p| **p >= from) {
+                *p = by(*p);
+            }
+        }
+    }
+
+    /// `at` noted under each key `names` holds, or no longer.
+    fn mark(&mut self, at: usize, names: &Names, on: bool) {
+        for key in &names.sources {
+            note(&mut self.listing, key, at, on);
+        }
+        if let Some(key) = &names.next {
+            note(&mut self.next, key, at, on);
+        }
+        if let Some(key) = &names.prev {
+            note(&mut self.prev, key, at, on);
+        }
+    }
+}
+
+/// `at` noted among the places `by` has under `key`, or no longer.
+fn note(by: &mut BTreeMap<String, Vec<usize>>, key: &str, at: usize, on: bool) {
+    if on {
+        let places = by.entry(key.to_string()).or_default();
+        if let Err(i) = places.binary_search(&at) {
+            places.insert(i, at);
+        }
+    } else if let Some(places) = by.get_mut(key) {
+        if let Ok(i) = places.binary_search(&at) {
+            places.remove(i);
+        }
+        if places.is_empty() {
+            by.remove(key);
+        }
+    }
+}
+
+/// `table` put at `at` in `tables`, or last for none, `places` kept in
+/// step; its place.
+fn put_in(
+    tables: &mut ArrayOfTables,
+    places: &mut Places,
+    at: Option<usize>,
+    table: Table,
+) -> usize {
+    let at = at.map_or(tables.len(), |at| at.min(tables.len()));
+    places.insert(at, &table);
+    tables.insert(at, table);
+    at
+}
+
+/// The table at `at` of `tables` taken out of it, `places` kept in step.
+fn take_from(tables: &mut ArrayOfTables, places: &mut Places, at: usize) -> Option<Table> {
+    if at >= tables.len() {
+        return None;
+    }
+    places.remove(at);
+    Some(tables.remove(at))
+}
+
+/// The table at `at` of `tables` changed by `change`, `places` kept in
+/// step.
+fn change_in<T>(
+    tables: &mut ArrayOfTables,
+    places: &mut Places,
+    at: usize,
+    change: impl FnOnce(&mut Table) -> T,
+) -> Option<T> {
+    let table = tables.get_mut(at)?;
+    let out = change(table);
+    places.reread(at, table);
+    Some(out)
+}
+
+/// [`put_in`] the `list` of `doc`, made when it has none.
+fn put(
+    doc: &mut DocumentMut,
+    index: &mut Index,
+    list: List,
+    at: Option<usize>,
+    table: Table,
+) -> Result<usize> {
+    Ok(put_in(
+        tables_mut(doc, list.key())?,
+        index.of(list),
+        at,
+        table,
+    ))
+}
+
+/// [`take_from`] the `list` of `doc`, the list going with its last table.
+fn take(doc: &mut DocumentMut, index: &mut Index, list: List, at: usize) -> Option<Table> {
+    let tables = doc.get_mut(list.key())?.as_array_of_tables_mut()?;
+    let table = take_from(tables, index.of(list), at)?;
     if tables.is_empty() {
-        doc.remove(list);
+        doc.remove(list.key());
     }
     Some(table)
 }
 
+/// [`change_in`] the `list` of `doc`.
+fn change<T>(
+    doc: &mut DocumentMut,
+    index: &mut Index,
+    list: List,
+    at: usize,
+    change: impl FnOnce(&mut Table) -> T,
+) -> Option<T> {
+    let tables = doc.get_mut(list.key())?.as_array_of_tables_mut()?;
+    change_in(tables, index.of(list), at, change)
+}
+
 /// Each key in `keys` taken out of the removed songs listing it; a
-/// removed song left with no key goes.
-fn lift(doc: &mut DocumentMut, keys: &[String]) {
-    let Some(list) = doc
-        .get_mut("removed")
-        .and_then(Item::as_array_of_tables_mut)
-    else {
-        return;
-    };
+/// removed song so left with no file of its own goes.
+fn lift(doc: &mut DocumentMut, index: &mut Index, keys: &[String]) {
+    let lifted: BTreeSet<usize> = (keys.iter())
+        .flat_map(|k| index.removed.listing(k))
+        .copied()
+        .collect();
     let left = |k: &str| (!keys.iter().any(|lifted| lifted == k)).then(|| k.to_string());
-    for gone in list.iter_mut() {
-        edit_sources(gone, &left, &[]);
+    for &at in &lifted {
+        change(doc, index, List::Removed, at, |gone| {
+            edit_sources(gone, &left, &[]);
+        });
     }
     // A song left with no file of its own is gone, whatever records it lists.
-    list.retain(|t| {
-        listed_keys(t)
-            .iter()
-            .any(|k| SourceKey::parse(k).is_ok_and(|k| !shareable(&k)))
-    });
-    if list.is_empty() {
-        doc.remove("removed");
+    for &at in lifted.iter().rev() {
+        let own = (index.removed.keys(at).iter())
+            .any(|k| SourceKey::parse(k).is_ok_and(|k| !shareable(&k)));
+        if !own {
+            take(doc, index, List::Removed, at);
+        }
     }
 }
 
