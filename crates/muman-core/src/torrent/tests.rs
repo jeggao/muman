@@ -686,3 +686,150 @@ fn a_folder_another_client_left_is_read_in_the_spelling_it_holds() {
     let at = meta.files[0].named_in(&found).unwrap();
     assert!(at.exists(), "a client that composed the names is read too");
 }
+
+#[test]
+fn a_hybrid_torrent_of_many_files_reads_in_time_linear_in_their_number() {
+    let n = 40_000;
+    let root = |i: usize| [&[0; 28][..], &u32::try_from(i).unwrap().to_be_bytes()].concat();
+    // A file tree is keyed by the files' names, and `B` by static names
+    // alone, so the torrent is written out here.
+    let (mut files, mut tree) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let name = format!("{i:05} Paper Comets.flac");
+        let name = format!("{}:{name}", name.len());
+        files.extend(format!("d6:lengthi1e4:pathl{name}ee").into_bytes());
+        tree.extend(format!("{name}d0:d6:lengthi1e11:pieces root32:").into_bytes());
+        tree.extend(root(i));
+        tree.extend(b"ee");
+    }
+    let hashes = n.div_ceil(16384) * 20;
+    let info = [
+        &b"d9:file treed"[..],
+        &tree,
+        b"e5:filesl",
+        &files,
+        format!(
+            "e12:meta versioni2e4:name18:The Glass Orchards12:piece lengthi16384e6:pieces{hashes}:"
+        )
+        .as_bytes(),
+        &vec![0; hashes],
+        b"e",
+    ]
+    .concat();
+    let meta = Metainfo::read(&[&b"d4:info"[..], &info, b"e"].concat()).unwrap();
+    assert!(meta.v1.is_some() && meta.v2.is_some());
+    assert_eq!(meta.files.len(), n);
+    for (i, f) in meta.files.iter().enumerate() {
+        assert_eq!(f.root, Some(hex(&root(i))), "{}", f.path.display());
+    }
+}
+
+/// A v1 torrent of `n` files `length` bytes long, in pieces of `piece`,
+/// holding `pieces` as its piece hashes.
+fn many(n: usize, length: i64, piece: i64, pieces: Vec<u8>) -> Metainfo {
+    let list = (0..n)
+        .map(|i| {
+            let name = format!("{i:05} Paper Comets.flac");
+            B::D(vec![("length", B::I(length)), ("path", path(&[&name]))])
+        })
+        .collect();
+    let info = B::D(vec![
+        ("name", s("The Glass Orchards")),
+        ("piece length", B::I(piece)),
+        ("pieces", B::S(pieces)),
+        ("files", B::L(list)),
+    ]);
+    Metainfo::read(&torrent(info, &[]).0).unwrap()
+}
+
+#[test]
+fn the_files_of_a_torrent_of_many_are_checked_in_time_linear_in_their_number() {
+    let n = 20_000;
+    let mut pieces: Vec<u8> = (b"abcdef".repeat(n).chunks(4))
+        .flat_map(|p| Sha1::digest(p).to_vec())
+        .collect();
+    pieces[7 * 20] ^= 1;
+    let meta = many(n, 6, 4, pieces);
+    let dir = tempfile::tempdir().unwrap();
+    let every = dir.path().join("every.flac");
+    std::fs::write(&every, b"abcdef").unwrap();
+    let failing: Vec<usize> = (meta.files.iter())
+        .filter(|f| !checks(&meta, f, |_| every.clone()))
+        .map(|f| f.index)
+        .collect();
+    assert_eq!(
+        failing,
+        [5, 6],
+        "piece 7, bytes 28 to 32, spans the fifth and sixth"
+    );
+}
+
+#[test]
+fn the_files_sharing_a_piece_with_many_are_found_in_time_linear_in_their_number() {
+    let n = 40_000;
+    let meta = many(n, 2, 4, vec![0; 20 * n / 2]);
+    let (first, second): (Vec<&File>, Vec<&File>) =
+        meta.files.iter().partition(|f| f.index % 2 == 1);
+    assert_eq!(sharing(&meta, &first), second);
+    let backwards: Vec<&File> = second.iter().rev().copied().collect();
+    assert_eq!(sharing(&meta, &backwards), first, "in the torrent's order");
+}
+
+#[test]
+fn a_file_of_no_bytes_is_passed_over_where_a_piece_is_read() {
+    let pieces: Vec<u8> = [&b"aaaabb"[..], b"bb"]
+        .iter()
+        .flat_map(|p| Sha1::digest(p).to_vec())
+        .collect();
+    let file =
+        |name: &str, length: i64| B::D(vec![("length", B::I(length)), ("path", path(&[name]))]);
+    let info = B::D(vec![
+        ("name", s("Marlo Venn - Lantern Weather")),
+        ("piece length", B::I(6)),
+        ("pieces", B::S(pieces)),
+        (
+            "files",
+            B::L(vec![file("a.flac", 4), file("b.txt", 0), file("c.flac", 4)]),
+        ),
+    ]);
+    let meta = Metainfo::read(&torrent(info, &[]).0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |f: &File| dir.path().join(f.index.to_string());
+    std::fs::write(at(&meta.files[0]), b"aaaa").unwrap();
+    std::fs::write(at(&meta.files[2]), b"bbbb").unwrap();
+    assert!(meta.files.iter().all(|f| checks(&meta, f, at)));
+    let names: Vec<String> = sharing(&meta, &[&meta.files[0]])
+        .iter()
+        .map(|f| f.path.display().to_string())
+        .collect();
+    assert_eq!(names, ["c.flac"]);
+}
+
+#[test]
+fn a_file_sharing_pieces_with_two_apart_is_named_once() {
+    let file =
+        |name: &str, length: i64| B::D(vec![("length", B::I(length)), ("path", path(&[name]))]);
+    let info = B::D(vec![
+        ("name", s("Marlo Venn - Lantern Weather")),
+        ("piece length", B::I(10)),
+        ("pieces", B::S(vec![0; 6 * 20])),
+        (
+            "files",
+            B::L(vec![
+                file("a.flac", 15),
+                file("b.log", 30),
+                file("c.flac", 15),
+            ]),
+        ),
+    ]);
+    let meta = Metainfo::read(&torrent(info, &[]).0).unwrap();
+    let names: Vec<String> = sharing(&meta, &[&meta.files[2], &meta.files[0]])
+        .iter()
+        .map(|f| f.path.display().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        ["b.log"],
+        "b.log shares piece 1 with one, 4 with the other"
+    );
+}
