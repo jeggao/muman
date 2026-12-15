@@ -159,7 +159,7 @@ pub struct Job {
     /// Trust the commands and servers the song list sets without asking
     /// ([`trust`]).
     pub trust: bool,
-    /// The song list the runner names its tools from ([`naming`]), which
+    /// The song list the runner names its tools from (`naming`), which
     /// the trust gate asks about in place of the file read again: the
     /// file may have changed since, and the runner runs these once
     /// trusted. With `None` the gate reads the file, and the runner runs

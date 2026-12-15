@@ -350,8 +350,8 @@ fn escaped(text: &str) -> String {
 /// Go on only once the user trusts what `held`, the song list's, sets:
 /// at once when the record in `home` holds each as it is, else as
 /// `trust` or the terminal answers. Returns, to go on, what holds each
-/// read of the list to what was trusted while the command keeps it
-/// ([`hold`]); `None` not to go on. Without a terminal or `trust`,
+/// read of the list to what was trusted while the command keeps it;
+/// `None` not to go on. Without a terminal or `trust`,
 /// refuses.
 pub fn gate<W: Write>(
     home: &Path,
