@@ -39,7 +39,10 @@
 //! above them, for all of them. The folder above a disc's is its album's
 //! where it holds no song file of its own, a torrent's own folder too,
 //! which a rip of several discs is shared as; never the manual folder
-//! itself, which holds what the user drops in, not one album.
+//! itself, which holds what the user drops in, not one album. The
+//! store reads each folder's files into maps by name once, as it is
+//! scanned, so what a song file brings is looked up, never read again
+//! from a folder of thousands of songs for each of them.
 //!
 //! Lyrics and pictures `add` gives to songs are copied into the manual
 //! folder's `added/`, which holds no song file, so none of them becomes
@@ -60,7 +63,7 @@
 //! unused until the metainfo is back.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -80,9 +83,9 @@ pub const PART_BYTES: usize = 200;
 
 /// Where the file of the fetched source `key` is kept, of extension
 /// `ext`: `<site>/<id>.<ext>`, its ID spelled by `stored_id`; a spelling
-/// longer than [`PART_BYTES`] is cut into folders, each of the most that
-/// fits, the last holding the file, and read back joined. `None` for a
-/// key no fetch makes.
+/// longer than [`PART_BYTES`] is cut into folders by `cut`, the last
+/// holding the file, and read back joined. `None` for a key no fetch
+/// makes.
 #[must_use]
 pub fn fetched_path(root: &Path, key: &SourceKey, ext: &str) -> Option<PathBuf> {
     let SourceKey::Remote { site, id } = key else {
@@ -98,23 +101,48 @@ pub fn fetched_path(root: &Path, key: &SourceKey, ext: &str) -> Option<PathBuf> 
     Some(path.join(format!("{last}.{ext}")))
 }
 
-/// `name` in parts of [`PART_BYTES`] at most, whole characters each,
-/// none beginning with a `.`, which would hide it: a `.` past the end
-/// stays with the part before, short of a run of dots too long for any
-/// name, which no ID holds.
+/// `name` in parts of the most whole characters that fit in
+/// [`PART_BYTES`], the last holding the file. None begins with a `.`,
+/// which would hide it, and no folder ends in a `.` or a space, which
+/// Windows drops from a name, so that the folder would read back as
+/// another key's: such a character at a cut is spelled as [`stored_id`]
+/// spells one it refuses, a `.` as `%2E`, taking a part two bytes past
+/// [`PART_BYTES`] at most. Where no `.` meets a cut, the cuts are where
+/// they were when a `.` past the end stayed with the part before, so a
+/// source kept there stays.
 fn cut(name: &str) -> Vec<String> {
     let mut parts = vec![String::new()];
     for c in name.chars() {
         let len = parts.last().map_or(0, String::len);
-        let full = len + c.len_utf8() > PART_BYTES;
-        if full && (c != '.' || len >= PART_BYTES + 40) {
+        if len + c.len_utf8() > PART_BYTES {
             parts.push(String::new());
         }
         if let Some(part) = parts.last_mut() {
-            part.push(c);
+            if part.is_empty() && c == '.' {
+                escape(part, c);
+            } else {
+                part.push(c);
+            }
+        }
+    }
+    for folder in parts.iter_mut().rev().skip(1) {
+        if let Some(c) = folder
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '.' | ' '))
+        {
+            folder.pop();
+            escape(folder, c);
         }
     }
     parts
+}
+
+/// `c` written into `out` as `%` and each of its UTF-8 bytes in hex.
+fn escape(out: &mut String, c: char) {
+    for b in c.encode_utf8(&mut [0; 4]).bytes() {
+        let _ = write!(out, "%{b:02X}");
+    }
 }
 
 /// Whether `c` stands in a stored file's name as it is: letters, digits
@@ -147,16 +175,15 @@ fn stored_id(id: &str) -> String {
             if kept_in_name(c) && !(c == '.' && out.is_empty()) {
                 out.push(c);
             } else {
-                for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                    let _ = write!(out, "%{b:02X}");
-                }
+                escape(&mut out, c);
             }
         }
     }
     out
 }
 
-/// The ID a stored file's name spells, where [`stored_id`] spells it so.
+/// The ID a stored file's name spells, its parts joined, where
+/// [`stored_id`] spells it so and [`cut`] cuts it.
 fn id_of_stored(name: &str) -> Option<String> {
     let id = name
         .split('⧸')
@@ -168,7 +195,7 @@ fn id_of_stored(name: &str) -> Option<String> {
         })
         .collect::<Option<Vec<String>>>()?
         .join("/");
-    (stored_id(&id) == name).then_some(id)
+    (cut(&stored_id(&id)).concat() == name).then_some(id)
 }
 
 /// Where a torrent's metainfo is kept in `root`, the torrents' folder.
@@ -580,7 +607,7 @@ pub struct Store {
     /// names, those beside it and a second of the one a key names.
     parts: HashMap<&'static str, BTreeMap<String, Vec<PathBuf>>>,
     /// Manual files by their path in the manual folder.
-    manual: BTreeMap<PathBuf, Kind>,
+    manual: Files,
     /// The name on disk of each manual file whose key differs from it: a
     /// decomposed name is listed composed, and Linux and NTFS open only
     /// the bytes a name was written with.
@@ -589,9 +616,9 @@ pub struct Store {
     /// normalized, as `café` written composed and decomposed.
     twins: Vec<PathBuf>,
     torrent_root: PathBuf,
-    /// Each torrent whose metainfo is kept, by hash: the paths in it of
-    /// its files on disk that are sources, lyrics or pictures.
-    torrents: BTreeMap<String, BTreeMap<PathBuf, Kind>>,
+    /// Each torrent whose metainfo is kept, by hash: its files on disk
+    /// that are sources, lyrics or pictures, by their paths in it.
+    torrents: BTreeMap<String, Files>,
 }
 
 impl Store {
@@ -667,6 +694,7 @@ impl Store {
         }
         store.scan_torrents()?;
         let root = dirs.manual();
+        let mut manual = BTreeMap::new();
         // A folder linked in from the library would bring muman's own songs
         // back as new ones, run after run.
         let library = dunce::canonicalize(&dirs.library).ok();
@@ -682,16 +710,17 @@ impl Store {
             if let (Some(kind), Ok(rel)) = (kind_of(&file), file.strip_prefix(&root)) {
                 let key = crate::relpath::normalized(rel);
                 // The first in path order is read, the same on every run.
-                if store.manual.contains_key(&key) {
+                if manual.contains_key(&key) {
                     store.twins.push(rel.to_path_buf());
                     continue;
                 }
                 if key != rel {
                     store.on_disk.insert(key.clone(), rel.to_path_buf());
                 }
-                store.manual.insert(key, kind);
+                manual.insert(key, kind);
             }
         }
+        store.manual = Files::new(manual);
         Ok(store)
     }
 
@@ -731,7 +760,7 @@ impl Store {
                     found.insert(key.path().to_path_buf(), kind);
                 }
             }
-            self.torrents.insert(hash, found);
+            self.torrents.insert(hash, Files::new(found));
         }
         for file in walk(&root, usize::MAX)? {
             if !sources.contains(&file) {
@@ -762,9 +791,9 @@ impl Store {
                 Some(kind) => self.kept_file(kind, id).is_some(),
                 None => self.fetched_file(key).is_some(),
             },
-            SourceKey::Manual(rel) => self.manual.contains_key(rel.path()),
+            SourceKey::Manual(rel) => self.manual.kinds.contains_key(rel.path()),
             SourceKey::Torrent(t) => match self.torrents.get(t.hash()) {
-                Some(files) => files.contains_key(t.path()),
+                Some(files) => files.kinds.contains_key(t.path()),
                 None => self.unread_torrent_file(t).is_some(),
             },
         }
@@ -848,9 +877,9 @@ impl Store {
             }),
             SourceKey::Torrent(t) => {
                 let files = self.torrents.get(t.hash())?;
-                let kind = *files.get(t.path())?;
+                let kind = *files.kinds.get(t.path())?;
                 let (lyrics, covers) = if kind == Kind::Media {
-                    sidecars(&Folders::around(files, t.path()), t.path(), true)
+                    sidecars(&files.folders, t.path(), true)
                 } else {
                     (None, Vec::new())
                 };
@@ -865,9 +894,9 @@ impl Store {
             }
             SourceKey::Manual(manual) => {
                 let rel = manual.path();
-                let kind = *self.manual.get(rel)?;
+                let kind = *self.manual.kinds.get(rel)?;
                 let (lyrics, covers) = if kind == Kind::Media {
-                    sidecars(&Folders::around(&self.manual, rel), rel, false)
+                    sidecars(&self.manual.folders, rel, false)
                 } else {
                     (None, Vec::new())
                 };
@@ -995,7 +1024,7 @@ impl Store {
 
     /// Every manual file, by its key, and its kind, in path order.
     pub fn manual_files(&self) -> impl Iterator<Item = (SourceKey, Kind)> + '_ {
-        (self.manual.iter()).map(|(rel, kind)| (SourceKey::Manual(rel.into()), *kind))
+        (self.manual.kinds.iter()).map(|(rel, kind)| (SourceKey::Manual(rel.into()), *kind))
     }
 
     /// Manual song files no song lists, in path order, and those
@@ -1008,7 +1037,7 @@ impl Store {
         wait: Duration,
     ) -> (Vec<SourceKey>, Vec<PathBuf>) {
         let (mut ready, mut settling) = (Vec::new(), Vec::new());
-        for (rel, kind) in &self.manual {
+        for (rel, kind) in &self.manual.kinds {
             let key = SourceKey::Manual(rel.into());
             if *kind != Kind::Media || listed.contains(&key) {
                 continue;
@@ -1045,8 +1074,7 @@ impl Store {
             .iter()
             .flat_map(|(hash, files)| {
                 std::iter::once(metainfo_path(&self.torrent_root, hash)).chain(
-                    files
-                        .keys()
+                    (files.kinds.keys())
                         .map(|p| torrent_path(&self.torrent_root, &TorrentKey::new(hash, p))),
                 )
             })
@@ -1059,8 +1087,7 @@ impl Store {
             .chain(&self.leftovers)
             .chain(self.kept.values().flat_map(HashMap::values))
             .chain(
-                self.manual
-                    .keys()
+                (self.manual.kinds.keys())
                     .map(|r| self.manual_file(r))
                     .collect::<Vec<_>>()
                     .iter(),
@@ -1118,7 +1145,9 @@ impl Store {
     ) -> Vec<PathBuf> {
         let added = dirs.manual().join(crate::dirs::ADDED);
         let as_made = |p: &Path| {
-            let key = (self.manual.keys()).find(|rel| self.manual_file(rel) == p);
+            let key = (p.strip_prefix(&self.manual_root).ok())
+                .map(crate::relpath::normalized)
+                .filter(|rel| self.manual.kinds.contains_key(rel) && self.manual_file(rel) == p);
             key.and_then(|rel| made.get(&SourceKey::Manual(rel.into())))
                 .is_some_and(|d| crate::hash::digest_file(p).as_ref() == Some(d))
         };
@@ -1166,25 +1195,22 @@ impl Store {
 /// own, the cover of the album folder its disc's folder is in.
 /// `top_is_album` where the folder `files` are in, the empty path, may be
 /// that album folder, as a torrent's is and the manual folder is not.
-fn sidecars(
-    folders: &Folders<'_>,
-    rel: &Path,
-    top_is_album: bool,
-) -> (Option<PathBuf>, Vec<PathBuf>) {
+fn sidecars(folders: &Folders, rel: &Path, top_is_album: bool) -> (Option<PathBuf>, Vec<PathBuf>) {
     let stem = rel.file_stem();
     let folder = rel.parent().unwrap_or(Path::new(""));
     let none = Folder::default();
     let here = folders.0.get(folder).unwrap_or(&none);
-    let another_s =
-        |p: &Path| (here.songs.get(&p.file_stem())).is_some_and(|s| s.iter().any(|m| *m != rel));
+    let another_s = |p: &Path| {
+        (here.songs.get(stem_of(p))).is_some_and(|s| s.iter().any(|m| m.as_path() != rel))
+    };
     let alike = (here.alike.get(&folded_stem(rel))).map_or(&[][..], Vec::as_slice);
-    let exact = (here.exact.get(&stem)).map_or(&[][..], Vec::as_slice);
+    let exact = (here.exact.get(stem_of(rel))).map_or(&[][..], Vec::as_slice);
     let lyrics = (exact.iter().find(|(_, k)| *k == Kind::Lyrics))
         .or_else(|| (alike.iter()).find(|(p, k)| *k == Kind::Lyrics && !another_s(p)))
-        .map(|(p, _)| p.to_path_buf());
+        .map(|(p, _)| p.clone());
     let mut covers: Vec<&Path> = (alike.iter())
         .filter(|(p, k)| *k == Kind::Image && (p.file_stem() == stem || !another_s(p)))
-        .map(|(p, _)| *p)
+        .map(|(p, _)| p.as_path())
         .collect();
     covers.sort_by_key(|p| p.file_stem() != stem);
     let mut own = here.covers.as_slice();
@@ -1196,7 +1222,7 @@ fn sidecars(
     let album = || {
         folder.parent().filter(|p| {
             (top_is_album || !p.as_os_str().is_empty())
-                && !folders.0.get(p).is_some_and(|f| f.songs_in)
+                && !folders.0.get(*p).is_some_and(|f| f.songs_in)
         })
     };
     if covers.is_empty()
@@ -1209,128 +1235,90 @@ fn sidecars(
             .get(album)
             .map_or(&[][..], |f| f.covers.as_slice());
     }
-    covers.extend(own);
+    covers.extend(own.iter().map(PathBuf::as_path));
     (lyrics, covers.into_iter().map(Path::to_path_buf).collect())
+}
+
+/// Files of a folder or a torrent, each a song file, lyrics or a
+/// picture, by their paths and by their folders ([`Folders`]), the two
+/// made together as the store is read: what a song file brings is then
+/// looked up whenever it is located, never read from its folder again.
+#[derive(Debug, Default)]
+struct Files {
+    kinds: BTreeMap<PathBuf, Kind>,
+    folders: Folders,
+}
+
+impl Files {
+    fn new(kinds: BTreeMap<PathBuf, Kind>) -> Self {
+        let folders = Folders::new(kinds.iter().map(|(p, k)| (p.as_path(), *k)));
+        Self { kinds, folders }
+    }
 }
 
 /// The files of a folder or a torrent as [`sidecars`] reads them, each
 /// folder's apart, read once: what each song file brings is then found
-/// by its name, where reading the folder again for each took minutes for
-/// a torrent of thousands of songs in one folder, and hours where their
-/// lyrics were named alike but for case.
+/// by its name, where reading its folder again for each song took
+/// minutes for thousands of songs in one folder, on every `status` and
+/// `sync`, and hours where their lyrics were named alike but for case.
 #[derive(Debug, Default)]
-struct Folders<'a>(HashMap<&'a Path, Folder<'a>>);
+struct Folders(HashMap<PathBuf, Folder>);
 
 /// The files of one folder, each list in path order. Within a folder, a
 /// file's stem names it as its path without its extension would.
 #[derive(Debug, Default)]
-struct Folder<'a> {
+struct Folder {
     /// Its lyrics and pictures by their stems as [`named_as`] compares them.
-    alike: HashMap<Option<String>, Vec<(&'a Path, Kind)>>,
+    alike: HashMap<Option<String>, Vec<(PathBuf, Kind)>>,
     /// Its lyrics and pictures by their stems.
-    exact: HashMap<Option<&'a OsStr>, Vec<(&'a Path, Kind)>>,
+    exact: HashMap<OsString, Vec<(PathBuf, Kind)>>,
     /// Its song files by their stems.
-    songs: HashMap<Option<&'a OsStr>, Vec<&'a Path>>,
+    songs: HashMap<OsString, Vec<PathBuf>>,
     /// Whether it holds a song file.
     songs_in: bool,
     /// Its cover pictures, named as [`FOLDER_COVERS`] says.
-    covers: Vec<&'a Path>,
+    covers: Vec<PathBuf>,
 }
 
-impl<'a> Folders<'a> {
+impl Folders {
     /// `files`, in path order, by their folders.
-    fn new(files: impl IntoIterator<Item = (&'a Path, Kind)>) -> Self {
-        let mut folders: HashMap<&'a Path, Folder<'a>> = HashMap::new();
+    fn new<'a>(files: impl IntoIterator<Item = (&'a Path, Kind)>) -> Self {
+        let mut folders: HashMap<PathBuf, Folder> = HashMap::new();
         for (p, kind) in files {
-            let f = (folders.entry(p.parent().unwrap_or(Path::new("")))).or_default();
+            let folder = p.parent().unwrap_or(Path::new("")).to_path_buf();
+            let f = folders.entry(folder).or_default();
             if kind == Kind::Media {
                 f.songs_in = true;
-                f.songs.entry(p.file_stem()).or_default().push(p);
+                (f.songs.entry(stem_of(p).to_os_string()).or_default()).push(p.to_path_buf());
             } else {
-                f.add(p, kind, None);
+                f.add(p, kind);
             }
-        }
-        Self(folders)
-    }
-
-    /// The folders of `files` [`sidecars`] reads for the song file `rel`,
-    /// as much of them as it reads: its own folder's lyrics and pictures
-    /// named as `rel`, the song files named as one of them, and its cover;
-    /// where its folder is a disc's, the cover of the one above and
-    /// whether that holds a song file.
-    fn around(files: &'a BTreeMap<PathBuf, Kind>, rel: &'a Path) -> Self {
-        let folder = rel.parent().unwrap_or(Path::new(""));
-        let alike = folded_stem(rel);
-        let mut here = Folder::default();
-        let mut songs = Vec::new();
-        for (p, kind) in in_folder(files, folder) {
-            if kind == Kind::Media {
-                songs.push(p.as_path());
-            } else {
-                here.add(p, kind, Some(&alike));
-            }
-        }
-        here.songs_in = !songs.is_empty();
-        for m in songs
-            .into_iter()
-            .filter(|m| here.exact.contains_key(&m.file_stem()))
-        {
-            here.songs.entry(m.file_stem()).or_default().push(m);
-        }
-        let disc = folder
-            .file_name()
-            .is_some_and(|n| is_disc_folder(&n.to_string_lossy()));
-        let mut folders = HashMap::from([(folder, here)]);
-        if let Some(above) = folder.parent().filter(|_| disc) {
-            let mut album = Folder::default();
-            for (p, kind) in in_folder(files, above) {
-                album.songs_in |= kind == Kind::Media;
-                if kind == Kind::Image && is_cover(p) {
-                    album.covers.push(p);
-                }
-            }
-            folders.insert(above, album);
         }
         Self(folders)
     }
 }
 
-impl<'a> Folder<'a> {
-    /// Take in `p`, a lyrics file or a picture of `kind`, but for one not
-    /// named as `alike` says where that is given, unless it is a cover.
-    fn add(&mut self, p: &'a Path, kind: Kind, alike: Option<&Option<String>>) {
+impl Folder {
+    /// Take in `p`, a lyrics file or a picture of `kind`.
+    fn add(&mut self, p: &Path, kind: Kind) {
         if kind == Kind::Image && is_cover(p) {
-            self.covers.push(p);
+            self.covers.push(p.to_path_buf());
         }
-        let folded = folded_stem(p);
-        if alike.is_some_and(|a| *a != folded) {
-            return;
-        }
-        self.exact.entry(p.file_stem()).or_default().push((p, kind));
-        self.alike.entry(folded).or_default().push((p, kind));
+        let file = (p.to_path_buf(), kind);
+        (self.exact.entry(stem_of(p).to_os_string()).or_default()).push(file.clone());
+        self.alike.entry(folded_stem(p)).or_default().push(file);
     }
+}
+
+/// The stem a [`Folder`] keeps the file `p` by: every file's name has one.
+fn stem_of(p: &Path) -> &OsStr {
+    p.file_stem().unwrap_or_default()
 }
 
 /// Whether the picture `p` is named as its folder's cover is.
 fn is_cover(p: &Path) -> bool {
     (p.file_stem().and_then(|s| s.to_str()))
         .is_some_and(|s| FOLDER_COVERS.iter().any(|c| s.eq_ignore_ascii_case(c)))
-}
-
-/// The files of `files` in `folder` itself, in path order: a path sorts
-/// by its parts, so every path below `folder` follows it, together.
-fn in_folder<'a, 'b>(
-    files: &'a BTreeMap<PathBuf, Kind>,
-    folder: &'b Path,
-) -> impl Iterator<Item = (&'a PathBuf, Kind)> + use<'a, 'b> {
-    files
-        .range::<Path, _>((
-            std::ops::Bound::Included(folder),
-            std::ops::Bound::Unbounded,
-        ))
-        .take_while(move |(p, _)| p.starts_with(folder))
-        .filter(move |(p, _)| p.parent().unwrap_or(Path::new("")) == folder)
-        .map(|(p, k)| (p, *k))
 }
 
 /// The `.lrc` and pictures among `files` that the song files `songs` of
@@ -1535,6 +1523,7 @@ mod tests {
         let store = Store::scan(&d).unwrap();
         let found: Vec<String> = store
             .manual
+            .kinds
             .keys()
             .map(|k| crate::relpath::show(k))
             .collect();
@@ -1559,6 +1548,7 @@ mod tests {
         let store = Store::scan(&d).unwrap();
         let found: Vec<String> = store
             .manual
+            .kinds
             .keys()
             .map(|k| crate::relpath::show(k))
             .collect();
@@ -1572,7 +1562,7 @@ mod tests {
         touch(dir.path(), "sources/manual/Noe\u{308}l.flac");
         touch(dir.path(), "sources/manual/No\u{eb}l.flac");
         let store = Store::scan(&d).unwrap();
-        assert_eq!(store.manual.len(), 1);
+        assert_eq!(store.manual.kinds.len(), 1);
         // A filesystem blind to normalization, as APFS is, holds one file.
         if std::fs::read_dir(d.manual()).unwrap().count() == 2 {
             assert_eq!(store.twins().len(), 1);
@@ -1658,6 +1648,75 @@ mod tests {
             .to_string_lossy();
         let cut_otherwise = root.join("archive.org").join(stem.replacen('a', "a/", 1));
         assert_eq!(key_at(&root, &cut_otherwise), None, "one place per key");
+    }
+
+    /// IDs long enough to be cut, a run of `.` or of spaces, which are
+    /// spelled `%20`, at each byte near a cut.
+    fn ids_cut_near_a_dot() -> Vec<String> {
+        let mut ids = Vec::new();
+        let dots = ".".repeat(45);
+        // `item0001⧸` takes 11 bytes of the name.
+        for before in 170..=215 {
+            for run in [".", "..", "...", " ", ". ", " .", &dots] {
+                let a = "a".repeat(before - 11);
+                ids.push(format!("item0001/{a}{run}b.flac"));
+                ids.push(format!("item0001/{a}{run}{a}{run}{a}.flac"));
+            }
+        }
+        ids.push(format!("item0001/{}", ".".repeat(500)));
+        ids.push(format!("item0001/{}", "a.".repeat(300)));
+        ids
+    }
+
+    #[test]
+    fn no_folder_of_a_cut_id_ends_in_a_dot_or_a_space_which_windows_drops() {
+        let root = Path::new("sources").join("yt-dlp");
+        for id in ids_cut_near_a_dot() {
+            let key = SourceKey::parse(&format!("archive.org:{id}")).unwrap();
+            let at = fetched_path(&root, &key, "flac").unwrap();
+            for part in at.strip_prefix(&root).unwrap() {
+                let part = part.to_str().unwrap();
+                assert!(!part.ends_with(['.', ' ']), "{part}");
+                assert!(!part.starts_with('.'), "{part}");
+                assert!(part.len() <= 255 && part.encode_utf16().count() <= 255);
+            }
+            assert_eq!(key_at(&root, &at), Some(key), "{}", at.display());
+        }
+    }
+
+    /// [`cut`] as it was before a `.` at a cut was spelled `%2E`.
+    fn cut_before(name: &str) -> Vec<String> {
+        let mut parts = vec![String::new()];
+        for c in name.chars() {
+            let len = parts.last().map_or(0, String::len);
+            let full = len + c.len_utf8() > PART_BYTES;
+            if full && (c != '.' || len >= PART_BYTES + 40) {
+                parts.push(String::new());
+            }
+            parts.last_mut().unwrap().push(c);
+        }
+        parts
+    }
+
+    #[test]
+    fn an_id_whose_folders_every_system_took_keeps_its_place() {
+        let mut ids = ids_cut_near_a_dot();
+        ids.push(format!("item-1/{}.mp3", "%E6%97%85".repeat(60)));
+        ids.push(format!("item-1/{}", "夜の歌 ".repeat(60)));
+        ids.push(format!("item-1/{}.", "a".repeat(600)));
+        let mut kept = 0;
+        for id in ids {
+            let name = stored_id(&id);
+            let before = cut_before(&name);
+            let (last, folders) = before.split_last().unwrap();
+            let safe = !folders.iter().any(|p| p.ends_with(['.', ' ']))
+                && !folders.iter().chain([last]).any(|p| p.starts_with('.'));
+            if safe {
+                assert_eq!(cut(&name), before, "{id}");
+                kept += 1;
+            }
+        }
+        assert!(kept > 100, "{kept}");
     }
 
     #[test]
@@ -1950,6 +2009,49 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_of_thousands_of_songs_is_read_once_not_once_a_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(dir.path());
+        let names: Vec<String> = (0..1500)
+            .map(|i| format!("Marlo Venn - Paper Comet {i:04}"))
+            .collect();
+        let files: Vec<String> = (names.iter())
+            .flat_map(|n| [format!("{n}.flac"), format!("{n}.lrc")])
+            .collect();
+        let bytes = crate::testing::metainfo(
+            "Lantern Weather",
+            &files.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let hash = Metainfo::read(&bytes).unwrap().hash().to_string();
+        let root = d.torrent();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(metainfo_path(&root, &hash), &bytes).unwrap();
+        for file in &files {
+            touch(&d.manual(), file);
+            touch(&root, &format!("{hash}/{file}"));
+        }
+        let store = Store::scan(&d).unwrap();
+        let listed: BTreeSet<SourceKey> = (names.iter())
+            .flat_map(|n| {
+                let song = PathBuf::from(format!("{n}.flac"));
+                [
+                    SourceKey::Manual(song.as_path().into()),
+                    SourceKey::Torrent(TorrentKey::new(&hash, &song)),
+                ]
+            })
+            .collect();
+        // Read again for each song, these folders took minutes.
+        let budget = Duration::from_secs(10);
+        let started = std::time::Instant::now();
+        for key in &listed {
+            assert!(store.locate(key).unwrap().lyrics.is_some(), "{key}");
+            assert!(started.elapsed() < budget, "{key}");
+        }
+        assert_eq!(store.unused(&listed), [] as [PathBuf; 0]);
+        assert!(started.elapsed() < budget, "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn unlisted_songs_wait_while_settling() {
         let dir = tempfile::tempdir().unwrap();
         let d = dirs(dir.path());
@@ -2054,6 +2156,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dirs(dir.path());
         let copy = touch(dir.path(), "sources/manual/added/words.lrc");
+        let decomposed = touch(dir.path(), "sources/manual/added/Noe\u{308}l.lrc");
         let changed = touch(dir.path(), "sources/manual/added/front.jpg");
         let dropped = touch(dir.path(), "sources/manual/added/draft.lrc");
         let elsewhere = touch(dir.path(), "sources/manual/other/notes.lrc");
@@ -2063,16 +2166,20 @@ mod tests {
                 crate::hash::digest_file(&copy).unwrap(),
             ),
             (
+                manual("added/No\u{eb}l.lrc"),
+                crate::hash::digest_file(&decomposed).unwrap(),
+            ),
+            (
                 manual("added/front.jpg"),
                 crate::hash::digest_file(&changed).unwrap(),
             ),
         ]);
         std::fs::write(&changed, "drawn over by hand").unwrap();
         let store = Store::scan(&d).unwrap();
-        assert_eq!(store.unused(&BTreeSet::new()).len(), 4);
+        assert_eq!(store.unused(&BTreeSet::new()).len(), 5);
         assert_eq!(
             store.purgeable(&d, &BTreeSet::new(), &made),
-            [copy],
+            [decomposed, copy],
             "{dropped:?} and {elsewhere:?} are the user's, as is a copy changed since"
         );
     }
