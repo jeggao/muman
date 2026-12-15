@@ -437,8 +437,8 @@ template = "{{ genre | default('Unsorted', true) }}/{{ artist }} - {{ title }}"
 
 Every tag value is made safe before the template sees it, so only the
 template's own `/` makes a folder. Two songs of one path are told apart
-by the second's source ID: `Title [vid00000001]`. `muman status` shows
-each song's path before anything is written.
+by the second's source ID, `Title [vid00000001]`, as is a song named as
+a file a sync leaves in place. `muman status` shows each path first.
 
 ## Safe names on every system
 

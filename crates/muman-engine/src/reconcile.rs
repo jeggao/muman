@@ -912,16 +912,25 @@ pub fn reconcile_into<R: Runner, W: Write>(
 }
 
 /// What every run leaves, whatever came before it: each file the state
-/// records is there, no song has two, and nothing is half written.
+/// records is there, at a path, folded, no other is at, no song has two,
+/// and nothing is half written.
 #[cfg(any(test, feature = "testing"))]
 pub fn invariant(dirs: &Dirs) -> std::result::Result<(), String> {
     let state = State::load(&dirs.home).map_err(|e| format!("{e:#}"))?;
     let mut owners: BTreeMap<&SourceKey, &std::path::PathBuf> = BTreeMap::new();
+    let mut paths: BTreeMap<String, &Path> = BTreeMap::new();
     for (path, written) in &state.outputs {
         for file in written.files(path) {
             if !dirs.library.join(file).exists() {
                 return Err(format!(
                     "{} is recorded, not there",
+                    crate::relpath::show(file)
+                ));
+            }
+            if let Some(other) = paths.insert(crate::relpath::folded(file), file) {
+                return Err(format!(
+                    "{} and {} are recorded at one path",
+                    crate::relpath::show(other),
                     crate::relpath::show(file)
                 ));
             }

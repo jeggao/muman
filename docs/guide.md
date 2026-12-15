@@ -67,8 +67,8 @@ muman deletes or writes over only the files its state records as its
 own, and what a file manager left, as `Thumbs.db`, `desktop.ini` or
 `.DS_Store`, in a folder whose songs all go. Anything else stays as it is:
 
-- A file of yours at a song's path, or where a file beside the song
-  goes, holds that song back until `sync --force`.
+- A file of yours at a song's path, or where a file beside it goes,
+  holds that song back until `sync --force`; so does one you changed.
 - A file muman wrote that you changed since, as a tagger changes a song
   or an editor its `.lrc`, stays with a warning, and yours once its song
   goes. A new path template still moves it, your change with it, but a

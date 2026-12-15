@@ -153,10 +153,7 @@ pub(super) fn relocate<W: Write>(
         if let Err(e) = result {
             crate::ui::warning(
                 out,
-                &format!(
-                    "Could not move {}: {e:#}; it is written again",
-                    crate::relpath::show(m.from())
-                ),
+                &format!("Could not move {}: {e:#}", crate::relpath::show(m.from())),
             )?;
             continue;
         }
@@ -216,9 +213,9 @@ pub(super) struct Applied {
 /// tagged again as decided, and the files no song makes pruned, leaving
 /// in the state the outputs as they are. A song whose move fails is
 /// written at its new path instead, but one whose move lands where a
-/// file freed for it could not go stays where it is, and a song that
-/// fails keeps the file it had, so pruning is judged again by what was
-/// done.
+/// file freed for it could not go, or another song's still is, stays
+/// where it is ([`arrived_as`]), and a song that fails keeps the file it
+/// had, so pruning is judged again by what was done.
 pub(super) fn apply<R: Runner, W: Write>(
     job: &Writing<'_, R>,
     planned: &Planned,
@@ -331,7 +328,9 @@ pub(super) fn apply<R: Runner, W: Write>(
 /// was `decided`: a song moved is kept, or has its tags written, at its
 /// new path, one whose move failed is written there, and one whose move
 /// lands where a file could not be freed, `staying`, is kept where it is,
-/// as a song held as built is.
+/// as a song held as built is. So is one whose path still holds the file
+/// of another song whose move away failed too, which it would write over:
+/// left where it is for that file, when the user changed it.
 fn arrived_as(
     planned: &Planned,
     decided: Vec<Doing>,
@@ -339,6 +338,9 @@ fn arrived_as(
     library: &Path,
     state: &State,
 ) -> Vec<Doing> {
+    let recorded: BTreeMap<String, &PathBuf> = (state.outputs.keys())
+        .map(|p| (crate::relpath::folded(p), p))
+        .collect();
     planned
         .iter()
         .zip(decided)
@@ -351,10 +353,17 @@ fn arrived_as(
                     Doing::Keep
                 }
             }
-            Doing::Move { .. } if edited_since_written(library, &state.outputs, &path_of(r)) => {
-                Doing::Guard { file: path_of(r) }
+            Doing::Move { from, .. } => {
+                let path = path_of(r);
+                let there = (recorded.get(&crate::relpath::folded(&path))).filter(|p| ***p != from);
+                match there {
+                    Some(by) if edited_since_written(library, &state.outputs, by) => {
+                        Doing::stopped_by(Some(&from), (*by).clone(), true)
+                    }
+                    Some(_) => Doing::Held { file: Some(from) },
+                    None => Doing::Write,
+                }
             }
-            Doing::Move { .. } => Doing::Write,
             d => d,
         })
         .collect()

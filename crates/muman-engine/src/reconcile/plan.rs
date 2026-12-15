@@ -15,6 +15,16 @@
 //! file's path, or the cover file its folder holds, would write over it,
 //! and its album's songs would be spelled as the source spells it now.
 //!
+//! A song a sync leaves where it is for a file of the user's
+//! ([`left_in_place`](super::left_in_place)), its own changed since muman
+//! wrote it or one in its way, keeps its file's name too, and the name it
+//! was given, which it waits for. Which songs are so depends on the names
+//! given, so the songs are named again with the names of each held, until
+//! no more is left so; those named apart for one are named as before when
+//! it no longer is. Given that file's name, another song would take the
+//! file for muman's to write over, and the song the sync said it left
+//! there would be gone from the library.
+//!
 //! Songs are resolved on every core, as are an album's songs resolved
 //! again: a song's plan is made from the song list, the state and what
 //! its album agreed on, never from another song resolved in the same
@@ -89,20 +99,21 @@ pub fn path_of(r: &Resolved) -> PathBuf {
 /// held, as telling a name apart changes no folder, so the song whose
 /// file it is is told apart, whichever is listed first. `beside` names
 /// the files a song at a path writes beside it by its plan. A song of
-/// `as_made` keeps the name its file has, and its plan in `planned` takes
-/// none. Folders that fold alike are one folder, spelled as the first
-/// held of them is, the songs of `as_made` first, as their files are
-/// there ([`respelled`]): `Dream Pop` and `DREAM POP` would be two folders
-/// on Linux and one on Windows or macOS, so a library would be laid out
-/// apart on each.
+/// `kept` holds every name each of its entries there has, before any
+/// song takes one: its file's, as made or left in place, and the name it
+/// was given; its plan in `planned` takes none. Folders that fold alike
+/// are one folder, spelled as the first held of them is, the names of
+/// `kept` first, as their files are there ([`respelled`]): `Dream Pop`
+/// and `DREAM POP` would be two folders on Linux and one on Windows or
+/// macOS, so a library would be laid out apart on each.
 pub(super) fn separate(
     planned: &mut [(usize, Resolved)],
-    as_made: &[(usize, Resolved)],
+    kept: &[(usize, Resolved)],
     naming: &Naming,
     beside: &dyn Fn(&Path, &resolve::Plan) -> Vec<PathBuf>,
 ) {
     use crate::relpath::folded;
-    let takes_a_name = |n: &usize| as_made.iter().all(|(m, _)| m != n);
+    let takes_a_name = |n: &usize| kept.iter().all(|(m, _)| m != n);
     let files = |r: &Resolved| -> Vec<String> {
         let path = path_of(r);
         let names = beside(&path, &r.plan);
@@ -111,7 +122,7 @@ pub(super) fn separate(
             .map(|p| folded(&p))
             .collect()
     };
-    let folders: BTreeSet<String> = (as_made
+    let folders: BTreeSet<String> = (kept
         .iter()
         .chain(planned.iter().filter(|(n, _)| takes_a_name(n))))
     .flat_map(|(_, r)| files(r))
@@ -123,18 +134,18 @@ pub(super) fn separate(
     .collect();
     let mut stems: BTreeSet<String> = BTreeSet::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
-    let mut hold = |r: &Resolved, stems: &mut BTreeSet<String>, kept: bool| {
+    let mut hold = |r: &Resolved, stems: &mut BTreeSet<String>, fixed: bool| {
         let files = files(r);
         let free = !stems.contains(&folded(&r.stem))
-            && (files.iter()).all(|f| !taken.contains(f) && (kept || !folders.contains(f)));
-        if free {
+            && (files.iter()).all(|f| !taken.contains(f) && (fixed || !folders.contains(f)));
+        if free || fixed {
             stems.insert(folded(&r.stem));
             taken.extend(files);
         }
         free
     };
     let mut spelled = BTreeMap::new();
-    for (_, r) in as_made {
+    for (_, r) in kept {
         respelled(&r.stem, &mut spelled);
         hold(r, &mut stems, true);
     }
@@ -570,6 +581,83 @@ pub fn resolve_as_fitted(
     Ok(resolve_fitted(manifest, settings, state, library, found, fitted)?.planned)
 }
 
+/// What a sync of a song list into a library, asked to force and to
+/// accept, decides from beside the songs.
+type Deciding<'a> = (&'a Manifest, &'a State, &'a Path, (bool, bool));
+
+/// Each song left in place, by the name it was given and its own file.
+type Keeping = BTreeMap<usize, (PathBuf, PathBuf)>;
+
+/// The songs of `resolved` each given a path of its own ([`separate`]),
+/// those of `as_made` keeping their files' names, and each folder's cover
+/// file given to a song ([`crate::folder::assign`]); then named again,
+/// while a song left in place for a file of the user's
+/// ([`left_in_place`](super::left_in_place)) keeps no name yet, it keeping
+/// its file's and the one it was given, until no more is left so. No song
+/// is given the name of a file a sync leaves where it is, which it would
+/// write over, nor the path a song left so waits for. The songs named,
+/// each of them left in place that is not as made, with its own file
+/// where one is left, and each folder's file not written.
+fn name_apart(
+    resolved: &Planned,
+    (as_made, naming, cover): (&[(usize, Resolved)], &Naming, &crate::settings::Cover),
+    (manifest, state, library, asked): Deciding<'_>,
+) -> (
+    Planned,
+    BTreeMap<usize, Option<PathBuf>>,
+    Vec<crate::folder::Unplaced>,
+) {
+    let named = |keeping: &Keeping| {
+        let mut planned = resolved.clone();
+        for (n, r) in &mut planned {
+            if let Some((stem, _)) = keeping.get(n) {
+                r.stem.clone_from(stem);
+            }
+        }
+        let files = (keeping.iter())
+            .map(|(n, (_, file))| (*n, file.clone()))
+            .collect();
+        let kept: Vec<(usize, Resolved)> = (as_made.iter().cloned())
+            .chain(held(state, files))
+            .chain(
+                planned
+                    .iter()
+                    .filter(|(n, _)| keeping.contains_key(n))
+                    .cloned(),
+            )
+            .collect();
+        separate(&mut planned, &kept, naming, &|path, plan| {
+            crate::artifact::parts(plan).files(path)
+        });
+        planned
+    };
+    let mut keeping = Keeping::new();
+    let mut planned = named(&keeping);
+    loop {
+        let unplaced = crate::folder::assign(&mut planned, as_made, cover, &state.facts);
+        let mut in_place = super::left_in_place(manifest, state, &planned, library, asked);
+        in_place.retain(|n, _| as_made.iter().all(|(m, _)| m != n));
+        let mut new: BTreeMap<usize, PathBuf> = (in_place.iter())
+            .filter(|(n, _)| !keeping.contains_key(n))
+            .filter_map(|(n, file)| Some((*n, file.clone()?)))
+            .collect();
+        if new.is_empty() {
+            return (planned, in_place, unplaced);
+        }
+        for (n, r) in &planned {
+            if let Some(file) = new.remove(n) {
+                keeping.insert(*n, (r.stem.clone(), file));
+            }
+        }
+        let again = named(&keeping);
+        // Named as before, every song is decided as before.
+        if (again.iter().map(|(_, r)| &r.stem)).eq(planned.iter().map(|(_, r)| &r.stem)) {
+            return (planned, in_place, unplaced);
+        }
+        planned = again;
+    }
+}
+
 /// [`resolve_songs`], each song of `fitted` levelled at the format given
 /// there rather than at its best.
 fn resolve_fitted(
@@ -629,23 +717,16 @@ fn resolve_fitted(
     }
     let as_made: Vec<(usize, Resolved)> = failing.iter().cloned().chain(as_built).collect();
     crate::levels::settle(&mut resolution.planned, &as_made, state, settings);
-    separate(
-        &mut resolution.planned,
-        &as_made,
-        &resolver.naming,
-        &|path, plan| crate::artifact::parts(plan).files(path),
+    let (planned, in_place, unplaced) = name_apart(
+        &resolution.planned,
+        (&as_made, &resolver.naming, &settings.cover),
+        (manifest, state, library, asked),
     );
-    resolution.unplaced = crate::folder::assign(
-        &mut resolution.planned,
-        &as_made,
-        &settings.cover,
-        &state.facts,
-    );
+    resolution.planned = planned;
+    resolution.unplaced = unplaced;
     // Not written for a file of the user's, a song holds its folder's file
     // by the plan its file was made from, as one left as built does, and
     // with no file left, none.
-    let mut in_place = super::left_in_place(manifest, state, &resolution.planned, library, asked);
-    in_place.retain(|n, _| as_made.iter().all(|(m, _)| m != n));
     if !in_place.is_empty() {
         for (_, r) in &mut resolution.planned {
             r.plan.folder = None;

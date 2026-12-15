@@ -1996,6 +1996,204 @@ fn a_move_lands_where_another_song_leaves_and_never_on_its_file() {
         "edited by a tagger",
         "{text}"
     );
+    assert_eq!(
+        std::fs::read(h.lib(b)).unwrap(),
+        written,
+        "the other song stays where it is: {text}"
+    );
+}
+
+/// [`TWO`], its songs titled `a` and `b`.
+fn titled(a: &str, b: &str) -> String {
+    format!(
+        "[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\ntags = {{ title = \"{a}\" }}\n\
+         [[song]]\nsources = [\"youtube.com:bbbbbbbbbbb\"]\ntags = {{ title = \"{b}\" }}\n"
+    )
+}
+
+/// The files the state of `h` records as made from the upload `id` alone.
+fn made_from(h: &Home, id: &str) -> Vec<PathBuf> {
+    (State::load(&h.dirs.home).unwrap().outputs.into_iter())
+        .filter(|(_, w)| w.sources == [SourceKey::youtube(id)])
+        .map(|(path, _)| path)
+        .collect()
+}
+
+const FILE_A: &str = "Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.opus";
+const FILE_B: &str = "Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.opus";
+
+#[test]
+fn a_song_named_as_another_song_s_changed_file_keeps_its_own() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run(&fake, Options::default()).0);
+    std::fs::write(h.lib(FILE_A), "edited by a tagger").unwrap();
+    let written = std::fs::read(h.lib(FILE_B)).unwrap();
+    h.songs(&titled("Title bbbbbbbbbbb", "Title aaaaaaaaaaa"));
+    let (_, text) = h.run(&fake, Options::default());
+    assert_eq!(
+        std::fs::read_to_string(h.lib(FILE_A)).unwrap(),
+        "edited by a tagger",
+        "{text}"
+    );
+    assert_eq!(
+        made_from(&h, "aaaaaaaaaaa"),
+        [PathBuf::from(FILE_A)],
+        "{text}"
+    );
+    assert_eq!(
+        made_from(&h, "bbbbbbbbbbb"),
+        [PathBuf::from(FILE_B)],
+        "{text}"
+    );
+    assert_eq!(std::fs::read(h.lib(FILE_B)).unwrap(), written, "{text}");
+    assert!(
+        text.contains(&format!(
+            "Left at {FILE_B}: {FILE_A} changed since muman wrote it"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_song_named_as_a_removed_song_s_changed_file_stays_where_it_is() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run(&fake, Options::default()).0);
+    std::fs::write(h.lib(FILE_A), "edited by a tagger").unwrap();
+    let written = std::fs::read(h.lib(FILE_B)).unwrap();
+    h.songs(
+        "[[song]]\nsources = [\"youtube.com:bbbbbbbbbbb\"]\n\
+         tags = { title = \"Title aaaaaaaaaaa\" }\n",
+    );
+    let (_, text) = h.run(&fake, Options::default());
+    assert_eq!(
+        std::fs::read_to_string(h.lib(FILE_A)).unwrap(),
+        "edited by a tagger",
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Left in place, changed since muman wrote it: {FILE_A}; it is yours now"
+        )),
+        "{text}"
+    );
+    assert!(made_from(&h, "aaaaaaaaaaa").is_empty(), "{text}");
+    assert_eq!(
+        made_from(&h, "bbbbbbbbbbb"),
+        [PathBuf::from(FILE_B)],
+        "{text}"
+    );
+    assert_eq!(std::fs::read(h.lib(FILE_B)).unwrap(), written, "{text}");
+    let (_, again) = h.run(&fake, Options::default());
+    assert!(
+        again.contains(&format!("Left at {FILE_B}: {FILE_A} is not muman's")),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_song_whose_move_is_not_made_writes_over_no_file_of_another_song() {
+    for edited in [true, false] {
+        let h = home();
+        h.fetched("aaaaaaaaaaa");
+        h.fetched("bbbbbbbbbbb");
+        h.songs(TWO);
+        let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        assert!(h.run(&fake, Options::default()).0);
+        if edited {
+            std::fs::write(h.lib(FILE_B), "edited by a tagger").unwrap();
+        }
+        let (was_a, was_b) = (
+            std::fs::read(h.lib(FILE_A)).unwrap(),
+            std::fs::read(h.lib(FILE_B)).unwrap(),
+        );
+        // A file of the user's where song b's new folder goes: its move
+        // fails, as one of a file Windows holds open does, and so does song
+        // a's into the place song b was to leave.
+        std::fs::write(h.lib("moved"), "mine").unwrap();
+        h.songs(&format!(
+            "[library]\ntemplate = \"{{% if id == 'aaaaaaaaaaa' %}}Chan/Title bbbbbbbbbbb/Title \
+             bbbbbbbbbbb{{% else %}}moved/{{{{ title }}}}{{% endif %}}\"\n{TWO}"
+        ));
+        let (_, text) = h.run_plain(&fake, Options::default());
+        assert_eq!(std::fs::read(h.lib(FILE_A)).unwrap(), was_a, "{text}");
+        assert_eq!(std::fs::read(h.lib(FILE_B)).unwrap(), was_b, "{text}");
+        assert_eq!(
+            made_from(&h, "aaaaaaaaaaa"),
+            [PathBuf::from(FILE_A)],
+            "{text}"
+        );
+        assert_eq!(
+            made_from(&h, "bbbbbbbbbbb"),
+            [PathBuf::from(FILE_B)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_song_left_where_it_is_keeps_its_file_s_name_from_another_song() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run(&fake, Options::default()).0);
+    let mine = "Chan/Omega/Omega.opus";
+    std::fs::create_dir_all(h.lib("Chan/Omega")).unwrap();
+    std::fs::write(h.lib(mine), "a file of my own").unwrap();
+    let written = std::fs::read(h.lib(FILE_A)).unwrap();
+    h.songs(&titled("Omega", "Title aaaaaaaaaaa"));
+    let (_, text) = h.run(&fake, Options::default());
+    assert!(
+        text.contains(&format!("Left at {FILE_A}: {mine} is not muman's")),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(h.lib(FILE_A)).unwrap(), written, "{text}");
+    assert_eq!(
+        made_from(&h, "aaaaaaaaaaa"),
+        [PathBuf::from(FILE_A)],
+        "{text}"
+    );
+    assert_eq!(
+        made_from(&h, "bbbbbbbbbbb"),
+        [PathBuf::from(
+            "Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa [bbbbbbbbbbb].opus"
+        )],
+        "told apart from the name song a keeps: {text}"
+    );
+    let (_, again) = h.run(&fake, Options::default());
+    for verb in ["Added", "Updated", "Written again", "Moved", "Removed"] {
+        assert!(!again.contains(verb), "{again}");
+    }
+}
+
+#[test]
+fn a_song_left_where_it_is_keeps_its_file_s_name_in_any_case() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    assert!(h.run(&fake, Options::default()).0);
+    std::fs::create_dir_all(h.lib("Chan/Omega")).unwrap();
+    std::fs::write(h.lib("Chan/Omega/Omega.opus"), "a file of my own").unwrap();
+    let written = std::fs::read(h.lib(FILE_A)).unwrap();
+    h.songs(&titled("Omega", "title aaaaaaaaaaa"));
+    let (_, text) = h.run(&fake, Options::default());
+    assert_eq!(std::fs::read(h.lib(FILE_A)).unwrap(), written, "{text}");
+    let b = made_from(&h, "bbbbbbbbbbb");
+    assert!(
+        b.len() == 1 && b[0].to_string_lossy().ends_with(" [bbbbbbbbbbb].opus"),
+        "a filesystem blind to case takes the plain name for song a's file: {b:?} {text}"
+    );
 }
 
 #[test]

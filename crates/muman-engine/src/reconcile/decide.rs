@@ -26,6 +26,15 @@
 //! a move lands on is freed for it, never handed to a song as a folder's
 //! file it takes over. A sync departs from it only where a move, a free or
 //! a write fails, and judges the writes and pruning again by what was done.
+//!
+//! Each library path is one song's. A song's decision names no file but
+//! the one [`files_of`] gives it: a file in its way, the user's or one
+//! another song left, changed since muman wrote it, stops it where it is
+//! ([`Doing::stopped_by`]), never becomes its; and as the songs are named,
+//! each keeps the name of the file a sync leaves where it is
+//! ([`left_in_place`]). So no two songs end at one path, folded, which
+//! [`kept`] holds every sync to ([`shared_end`]): one song's record taking
+//! another's file would leave its own file to be pruned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -219,7 +228,7 @@ pub enum Doing {
     Retag,
     /// Written from its sources.
     Write,
-    /// Left alone: its file, changed since muman wrote it.
+    /// Left alone: its own file, changed since muman wrote it.
     Guard { file: PathBuf },
     /// Left alone: a file not muman's, `by`, is at its path or its
     /// lyrics': one muman wrote and the user `edited` since, or another.
@@ -237,6 +246,24 @@ pub enum Doing {
     /// With no file built before left, a song of damaged audio is not
     /// written, and one of a source fetched again is.
     Held { file: Option<PathBuf> },
+}
+
+impl Doing {
+    /// What is done with a song a file in its way, `by`, keeps from its
+    /// path: not muman's, or one muman wrote and the user `edited` since,
+    /// whosever it was. The song is left where it is, at its own `file`
+    /// where one is there ([`Doing::Blocked`]), else left alone
+    /// ([`Doing::Unowned`]); the file in the way is never taken for its.
+    pub(super) fn stopped_by(file: Option<&PathBuf>, by: PathBuf, edited: bool) -> Self {
+        match file {
+            Some(file) => Self::Blocked {
+                file: file.clone(),
+                by,
+                edited,
+            },
+            None => Self::Unowned { by, edited },
+        }
+    }
 }
 
 /// What a sync decides for every song, before it does any: each song's
@@ -446,7 +473,8 @@ pub fn left_as_built(
 /// ([`Doing::Guard`], [`Doing::Blocked`], [`Doing::Unowned`]), with its
 /// own file where one is left: what it weighs in its folder is that file,
 /// as a song left as built, and one with none holds no file there; the
-/// folders' files are given again so.
+/// folders' files are given again so. That file keeps its name from every
+/// other song, as the songs are named again with it held.
 #[must_use]
 pub fn left_in_place(
     manifest: &Manifest,
@@ -517,7 +545,7 @@ pub(super) type Holding<'a> = (&'a BTreeSet<usize>, &'a BTreeSet<usize>);
 /// | Any or none, its audio's source `damaged` since it was built | Left as built, or unwritten |
 /// | Elsewhere, of the same media, its path free | Moved, then tags written if they changed |
 /// | Changed since written, and not merely moving | Left alone until `--force` |
-/// | Any, where a changed file is at its path | Left alone until `--force` |
+/// | Elsewhere or none, and a changed file at its path, whosever | Left where it is, or alone with none, until `--force` |
 /// | Elsewhere, beside a changed file a move would write again | Left where it is until `--force` |
 /// | At its path, of the same media | Its tags written, and each file beside it that differs or is gone |
 /// | Any, and a file not muman's at its path or its lyrics' | Left where it is until `--force` |
@@ -663,7 +691,7 @@ fn decide_in(
             }
             // Whosever it is, a changed file at the path is not written over.
             if file != Some(&path) && edited_since_written(library, old, &path) {
-                return Doing::Guard { file: path };
+                return Doing::stopped_by(file.filter(|_| present), path, true);
             }
             // A change to the song leaves a file beside it the user changed as it is,
             // and the song with it.
@@ -690,14 +718,7 @@ fn decide_in(
             if let Some(by) = blocking(library, old, &path, &r.plan).into_iter().next() {
                 let edited = super::owned::changed_since_muman(old, &by);
                 // Its own file stays where it is rather than go for nothing.
-                return match file.filter(|_| present) {
-                    Some(file) => Doing::Blocked {
-                        file: file.clone(),
-                        by,
-                        edited,
-                    },
-                    None => Doing::Unowned { by, edited },
-                };
+                return Doing::stopped_by(file.filter(|_| present), by, edited);
             }
             Doing::Write
         })
@@ -1448,13 +1469,19 @@ pub(super) fn moved_to(mut written: Written, beside: &[(PathBuf, PathBuf)]) -> W
 /// song: its file kept, left alone or held, as `outputs` records it,
 /// under the song's sources now, a file kept as it would be written
 /// recording the plan, which keeps the gain the mode asks as a song
-/// written does.
+/// written does. No two songs end at one path ([`shared_end`]), so no
+/// song's record takes another's.
 pub(super) fn kept(
     planned: &[PlannedSong],
     doing: &[Doing],
     manifest: &Manifest,
     outputs: &BTreeMap<PathBuf, Written>,
 ) -> BTreeMap<PathBuf, Written> {
+    debug_assert_eq!(
+        shared_end(planned, doing),
+        None,
+        "two songs end at one path"
+    );
     let mut kept = BTreeMap::new();
     for ((n, r), d) in planned.iter().zip(doing) {
         let path = match d {
@@ -1474,6 +1501,28 @@ pub(super) fn kept(
         kept.insert(path, written);
     }
     kept
+}
+
+/// The first path two songs of `planned` end at, folded as NTFS and APFS
+/// fold names, by what `doing` does with each: the file it keeps, leaves
+/// or holds where it is, or the path it is moved to or written at. Every
+/// sync has none: a library path is one song's, as [`files_of`] gives
+/// each song its file, [`separate`](super::plan::separate) each a name of
+/// its own, keeping the names of the files a sync leaves where they are,
+/// and a song's decision names no file of another's as its own
+/// ([`Doing::stopped_by`]).
+pub(super) fn shared_end(planned: &[PlannedSong], doing: &[Doing]) -> Option<PathBuf> {
+    let mut ends = BTreeSet::new();
+    planned.iter().zip(doing).find_map(|((_, r), d)| {
+        let end = match d {
+            Doing::Guard { file }
+            | Doing::Blocked { file, .. }
+            | Doing::Held { file: Some(file) } => file.clone(),
+            Doing::Unowned { .. } | Doing::Held { file: None } => return None,
+            Doing::Keep | Doing::Move { .. } | Doing::Retag | Doing::Write => path_of(r),
+        };
+        (!ends.insert(crate::relpath::folded(&end))).then_some(end)
+    })
 }
 
 /// The songs of `planned` that `doing` writes, each with whether only its
