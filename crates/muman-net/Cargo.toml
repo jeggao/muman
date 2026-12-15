@@ -25,6 +25,7 @@ unicode-width.workspace = true
 [dev-dependencies]
 muman-core = { workspace = true, features = ["testing"] }
 muman-media = { workspace = true, features = ["testing"] }
+sha1.workspace = true
 tempfile.workspace = true
 
 [lints]

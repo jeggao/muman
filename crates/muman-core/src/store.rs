@@ -213,7 +213,10 @@ pub fn torrent_path(root: &Path, key: &TorrentKey) -> PathBuf {
 
 /// Move `from`, a torrent's file aria2c finished, to its key's place in
 /// `root`, the torrents' folder. Refused where a filesystem that ignores
-/// case holds another file there, of a path differing only in case.
+/// case holds another file there, of a path differing only in case. The
+/// folder is read for that only where a file is there already: read for
+/// each file placed, it took minutes for a torrent of thousands in one
+/// folder.
 // Moves a torrent's finished file to its key's place in the store.
 #[expect(clippy::disallowed_methods)]
 pub fn place_torrent(root: &Path, key: &TorrentKey, from: &Path) -> Result<PathBuf> {
@@ -221,11 +224,13 @@ pub fn place_torrent(root: &Path, key: &TorrentKey, from: &Path) -> Result<PathB
     let folder = to.parent().unwrap_or(root);
     std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
     let name = to.file_name().unwrap_or_default();
-    let named = std::fs::read_dir(folder)
-        .with_context(|| format!("reading {}", folder.display()))?
-        .filter_map(|e| Some(e.ok()?.file_name()))
-        .any(|n| same_name(&n, name));
-    if to.exists() && !named {
+    let named = || -> Result<bool> {
+        Ok(std::fs::read_dir(folder)
+            .with_context(|| format!("reading {}", folder.display()))?
+            .filter_map(|e| Some(e.ok()?.file_name()))
+            .any(|n| same_name(&n, name)))
+    };
+    if to.exists() && !named()? {
         anyhow::bail!(
             "{} holds another file of the torrent, its path differing from {}'s only in case, \
              which this filesystem does not tell apart",
@@ -1470,6 +1475,33 @@ mod tests {
             std::ffi::OsStr::new("CAFE\u{301}.mkv"),
             composed
         ));
+    }
+
+    #[test]
+    fn placing_each_file_of_a_torrent_of_thousands_in_one_folder_takes_time_linear_in_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, from) = (dir.path().join("torrent"), dir.path().join("partial"));
+        std::fs::create_dir_all(&from).unwrap();
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let files: Vec<(TorrentKey, PathBuf)> = (0..10_000)
+            .map(|n| {
+                let name = format!("{n:05} Lantern Weather.flac");
+                let at = from.join(&name);
+                std::fs::write(&at, name.as_bytes()).unwrap();
+                (TorrentKey::new(hash, Path::new(&name)), at)
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for (key, at) in &files {
+            place_torrent(&root, key, at).unwrap();
+        }
+        // Reading the folder again for each file placed takes minutes.
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(std::fs::read_dir(root.join(hash)).unwrap().count(), 10_000);
     }
 
     fn touch(root: &Path, rel: &str) -> PathBuf {

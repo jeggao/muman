@@ -72,6 +72,17 @@
 //! archive.org's torrents hold of a file changed since, keeps the rest of
 //! the torrent from no one.
 //!
+//! A fetch that places every file it asked for clears what it wrote, the
+//! files sharing a piece with them among it, then the torrent's folder
+//! once nothing is left in it. A file another fetch of the torrent left
+//! unfinished stays, as an `add` or a sync whose fetch stalled leaves
+//! one, with each file sharing a piece with it, so its pieces check whole
+//! when it resumes, until `[torrent] keep_partial` clears them: a song,
+//! or what one brings, that the store lacks and the folder held before
+//! the fetch ran. One the store holds, as a damaged copy fetched again
+//! is, is not told from a copy made to check a piece, and begins again
+//! from the store's copy.
+//!
 //! Each second aria2c says how far each download has got, as
 //! `20MiB/40MiB(50%)`: the bytes it has, of how many, and their share.
 //! A download whose size is not yet known, as a magnet link's before its
@@ -132,7 +143,7 @@
 //! of 1.0, whichever comes first. `[torrent] args` changes any of these;
 //! the configuration docs say what each shares.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -409,6 +420,9 @@ fn input_arg(input: &Path) -> OsString {
     arg
 }
 
+/// The folder of a torrent's folder its files are written in.
+const FILES: &str = "files";
+
 /// Where a selected file is written while it is fetched, in its
 /// torrent's folder: by its place, with its extension where that is
 /// letters and digits alone, as a torrent may name its files anything.
@@ -423,7 +437,7 @@ pub fn index_path(file: &File) -> PathBuf {
         Some(ext) => format!("{}.{ext}", file.index),
         None => file.index.to_string(),
     };
-    Path::new("files").join(name)
+    Path::new(FILES).join(name)
 }
 
 /// The download that fetches `files` of the torrent whose metainfo is
@@ -856,6 +870,7 @@ pub fn fetch_all<R: Runner, W: Write>(
         return Ok(fetched);
     }
     let mut entries = Vec::new();
+    let mut besides = Vec::new();
     for &n in &asked {
         let meta = wanted[n].meta;
         let dir = places.partial.join(meta.hash());
@@ -863,6 +878,8 @@ pub fn fetch_all<R: Runner, W: Write>(
         let beside = crate::torrent::sharing(meta, &wanted[n].files);
         let metainfo = crate::store::metainfo_path(places.store, meta.hash());
         entries.push(fetch_entry(&metainfo, &dir, &wanted[n].files, &beside));
+        let left = unfinished(places, meta, &beside);
+        besides.push((beside, left));
     }
     let labels: Vec<String> = asked.iter().map(|&n| wanted[n].meta.name.clone()).collect();
     let step = crate::progress::step_beneath("Fetching torrents", None);
@@ -877,9 +894,9 @@ pub fn fetch_all<R: Runner, W: Write>(
     drop(step);
     warn(out, &ended, &errors)?;
     let failed = ended.iter().filter(|e| **e == Ended::Failed).count();
-    for (&n, ended) in asked.iter().zip(ended) {
+    for ((&n, ended), (beside, left)) in asked.iter().zip(ended).zip(&besides) {
         fetched[n] = if ended == Ended::Finished {
-            place(out, places, &wanted[n])?
+            place(out, places, &wanted[n], (beside, left))?
         } else {
             Fetched {
                 failure: Some(failure(places, ended, &errors, failed)),
@@ -890,12 +907,44 @@ pub fn fetch_all<R: Runner, W: Write>(
     Ok(fetched)
 }
 
+/// Of `beside`, the files sharing a piece with those a fetch of `meta`
+/// asks for, each another fetch left unfinished, as an `add` whose fetch
+/// stalled leaves one, to be resumed: a song or what one brings that the
+/// store lacks and the torrent's folder holds already.
+fn unfinished<'m>(places: &Places<'_>, meta: &Metainfo, beside: &[&'m File]) -> Vec<&'m File> {
+    let dir = places.partial.join(meta.hash());
+    let held: Vec<&File> = (beside.iter().copied())
+        .filter(|f| match meta.key(f) {
+            SourceKey::Torrent(key) => {
+                dir.join(index_path(f)).is_file()
+                    && !crate::store::torrent_path(places.store, &key).is_file()
+            }
+            _ => false,
+        })
+        .collect();
+    if held.is_empty() {
+        return held;
+    }
+    let selected: HashSet<usize> = (crate::torrent::selected(meta).into_iter())
+        .map(|f| f.index)
+        .collect();
+    held.into_iter()
+        .filter(|f| selected.contains(&f.index))
+        .collect()
+}
+
 /// Place each file of `wanted` a finished fetch wrote at its key's
 /// place, but one whose pieces do not all check, which stays to be
-/// fetched again.
-// Removes a torrent's unfinished folder once its files are placed.
-#[expect(clippy::disallowed_methods)]
-fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Result<Fetched> {
+/// fetched again. Once every one is placed, what the fetch wrote goes,
+/// the files of `beside` sharing a piece with them among it, but for
+/// those of `left`, which another fetch left unfinished, and what they
+/// need ([`clear`]).
+fn place<W: Write>(
+    out: &mut W,
+    places: &Places<'_>,
+    wanted: &Wanted<'_>,
+    (beside, left): (&[&File], &[&File]),
+) -> Result<Fetched> {
     let meta = wanted.meta;
     let dir = places.partial.join(meta.hash());
     let at = |f: &File| dir.join(index_path(f));
@@ -930,10 +979,30 @@ fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Res
     }
     // A file the store could not take stays to be placed by a later run.
     if unplaced.is_empty() {
-        let _ = std::fs::remove_dir_all(&dir);
+        let wrote: Vec<&File> = wanted.files.iter().chain(beside).copied().collect();
+        clear(&dir, meta, &wrote, left);
     }
     fetched.failure = (!unplaced.is_empty()).then_some(Failure::Unplaced(unplaced));
     Ok(fetched)
+}
+
+/// Remove from `dir`, the folder of `meta`'s unfinished fetches, each of
+/// `wrote` but a file of `left`, which another fetch left unfinished, or
+/// one sharing a piece with it, so that fetch resumes with its pieces
+/// checked whole; then the folder, once nothing is left in it. What stays
+/// waits as long as `[torrent] keep_partial` keeps it.
+// Removes what a fetch wrote once its files are placed.
+#[expect(clippy::disallowed_methods)]
+fn clear(dir: &Path, meta: &Metainfo, wrote: &[&File], left: &[&File]) {
+    let kept: HashSet<usize> = (left.iter().copied())
+        .chain(crate::torrent::sharing(meta, left))
+        .map(|f| f.index)
+        .collect();
+    for file in wrote.iter().filter(|f| !kept.contains(&f.index)) {
+        let _ = std::fs::remove_file(dir.join(index_path(file)));
+    }
+    let _ = std::fs::remove_dir(dir.join(FILES));
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Place the file at `from` at `key`'s place, adding it to `fetched`'s
@@ -1149,17 +1218,19 @@ pub fn fetch_due<R: Runner, W: Write>(
     };
     let mut same = Vec::new();
     for (keys, fetched) in asking.into_iter().zip(fetched) {
-        same.extend(fetched.same.into_iter().filter(|k| keys.contains(k)));
+        let (asked, arrived): (HashSet<_>, HashSet<_>) =
+            (keys.iter().collect(), fetched.arrived.iter().collect());
+        same.extend(fetched.same.into_iter().filter(|k| asked.contains(k)));
         if let Some(why) = fetched.failure {
             let lost: Vec<SourceKey> = keys
                 .iter()
-                .filter(|k| !fetched.arrived.contains(k))
+                .filter(|k| !arrived.contains(k))
                 .cloned()
                 .collect();
             fail(out, &mut failed, &lost, &why.to_string())?;
             continue;
         }
-        for key in keys.iter().filter(|k| !fetched.arrived.contains(k)) {
+        for key in keys.iter().filter(|k| !arrived.contains(k)) {
             failed.push((key.clone(), "aria2c did not finish it".to_string()));
         }
     }
@@ -1224,7 +1295,10 @@ fn read_kept(
 }
 
 /// The files of `meta` to fetch for `keys`: each, and the lyrics and
-/// pictures a listed song file of it brings that the store lacks.
+/// pictures a listed song file of it brings that the store lacks. Each
+/// listed file is found by its key's path, and each file's folder among
+/// theirs, in lookups made once for the torrent: a pass over its files
+/// for each listed one took minutes for a torrent of thousands.
 fn wanted_files<'m>(
     places: &Places<'_>,
     listed: &BTreeSet<SourceKey>,
@@ -1232,19 +1306,20 @@ fn wanted_files<'m>(
     keys: &[SourceKey],
 ) -> Vec<&'m File> {
     let hash = meta.hash();
-    let listed: Vec<&Path> = listed
+    let mut by_path = HashMap::with_capacity(meta.files.len());
+    for file in &meta.files {
+        by_path
+            .entry(crate::relpath::normalized(&file.path))
+            .or_insert(file);
+    }
+    let folders: HashSet<Option<&Path>> = listed
         .iter()
         .filter_map(|k| match k {
-            SourceKey::Torrent(t) if t.hash() == hash => Some(
-                meta.files
-                    .iter()
-                    .find(|f| crate::relpath::normalized(&f.path) == t.path())?
-                    .path
-                    .as_path(),
-            ),
+            SourceKey::Torrent(t) if t.hash() == hash => Some(by_path.get(t.path())?.path.parent()),
             _ => None,
         })
         .collect();
+    let keys: HashSet<&SourceKey> = keys.iter().collect();
     crate::torrent::selected(meta)
         .into_iter()
         .filter(|f| {
@@ -1256,7 +1331,7 @@ fn wanted_files<'m>(
                 return false;
             };
             crate::store::kind_of(&f.path) != Some(crate::store::Kind::Media)
-                && listed.iter().any(|s| f.path.parent() == s.parent())
+                && folders.contains(&f.path.parent())
                 && !crate::store::torrent_path(places.store, t).is_file()
         })
         .collect()
@@ -1713,5 +1788,155 @@ mod tests {
         ] {
             assert_eq!(whole(readout), said, "{readout}");
         }
+    }
+
+    #[test]
+    fn a_refetch_of_a_few_files_of_a_torrent_of_thousands_takes_time_linear_in_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<String> = (0..5000)
+            .map(|n| format!("Disc {:02}/{n:04} Lantern Weather.flac", n / 100))
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let bytes = crate::testing::metainfo("Marlo Venn", &paths);
+        let meta = Metainfo::read(&bytes).unwrap();
+        let store = dir.path().join("store");
+        keep_metainfo(&store, meta.hash(), &bytes).unwrap();
+        let options = Torrent::default();
+        let places = Places {
+            store: &store,
+            partial: &dir.path().join("partial"),
+            options: &options,
+        };
+        let listed: BTreeSet<SourceKey> = meta.files.iter().map(|f| meta.key(f)).collect();
+        let due: Vec<SourceKey> = listed.iter().rev().take(3).cloned().collect();
+        let by_hash = BTreeMap::from([(meta.hash().to_string(), due.clone())]);
+        let start = std::time::Instant::now();
+        let refetched = fetch_due(
+            &crate::testing::Fake::default(),
+            &mut Vec::new(),
+            &places,
+            (&BTreeMap::new(), &listed),
+            &by_hash,
+        )
+        .unwrap();
+        // Matching each listed key by a pass over every file takes minutes.
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
+        let failed: Vec<&SourceKey> = refetched.failed.iter().map(|(k, _)| k).collect();
+        assert_eq!(failed, due.iter().collect::<Vec<_>>());
+    }
+
+    /// A v1 torrent of `files`, each named with its bytes, in pieces of
+    /// `piece` bytes hashed as its peers hold them.
+    fn torrent_of(files: &[(&str, &[u8])], piece: usize) -> Metainfo {
+        use sha1::Digest as _;
+        let all: Vec<u8> = files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+        let mut offset = 0;
+        let files = (files.iter().enumerate())
+            .map(|(n, (name, bytes))| {
+                let file = File {
+                    path: PathBuf::from(name),
+                    named: vec![(*name).to_string()],
+                    length: bytes.len() as u64,
+                    root: None,
+                    index: n + 1,
+                    offset,
+                };
+                offset += file.length;
+                file
+            })
+            .collect();
+        Metainfo {
+            v1: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            v2: None,
+            name: "Lantern Weather".into(),
+            named: "Lantern Weather".into(),
+            files,
+            private: false,
+            trackers: Vec::new(),
+            piece_length: piece as u64,
+            pieces: (all.chunks(piece))
+                .map(|p| <[u8; 20]>::try_from(sha1::Sha1::digest(p).as_slice()).unwrap())
+                .collect(),
+            total: all.len() as u64,
+        }
+    }
+
+    /// A fake aria2c whose peers hold `files`, each by its place from 1:
+    /// each file a download selects is written whole, and each other it
+    /// names, as a piece it shares writes it, where it is not there yet.
+    fn aria2c_of(files: Vec<Vec<u8>>) -> crate::testing::Fake {
+        crate::testing::Fake {
+            on_stream: Some(Box::new(move |args: &[String]| {
+                let input = args.iter().find_map(|a| a.strip_prefix("--input-file="));
+                let input = std::fs::read_to_string(input.unwrap()).unwrap();
+                let options: Vec<&str> = input.lines().map(str::trim).collect();
+                let option =
+                    |name: &'static str| options.iter().filter_map(move |o| o.strip_prefix(name));
+                let dir = PathBuf::from(option("dir=").next().unwrap());
+                let selected: Vec<&str> =
+                    option("select-file=").flat_map(|s| s.split(',')).collect();
+                for out in option("index-out=") {
+                    let (index, path) = out.split_once('=').unwrap();
+                    let at = dir.join(path);
+                    if selected.contains(&index) || !at.exists() {
+                        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                        let n: usize = index.parse().unwrap();
+                        std::fs::write(&at, &files[n - 1]).unwrap();
+                    }
+                }
+                true
+            })),
+            ..crate::testing::Fake::default()
+        }
+    }
+
+    #[test]
+    fn a_fetch_finished_clears_what_it_wrote_and_keeps_what_another_left_unfinished() {
+        let tracks: [(&str, &[u8]); 4] = [
+            ("00 Prelude.flac", b"prelud"),
+            ("01 Lantern Weather.flac", b"lanternwe"),
+            ("02 Paper Comets.flac", b"paper comets"),
+            ("03 Rooms of Salt.flac", b"rooms of salt"),
+        ];
+        // In pieces of 8 bytes, each file shares one with the file after it.
+        let meta = torrent_of(&tracks, 8);
+        let [prelude, lantern, paper, rooms] = [0, 1, 2, 3].map(|n| &meta.files[n]);
+        assert_eq!(
+            crate::torrent::sharing(&meta, &[lantern]),
+            [prelude, paper],
+            "{meta:?}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (store, partial) = (dir.path().join("store"), dir.path().join("partial"));
+        let options = Torrent::default();
+        let places = Places {
+            store: &store,
+            partial: &partial,
+            options: &options,
+        };
+        let folder = partial.join(meta.hash());
+        let at = |f: &File| folder.join(index_path(f));
+        // What an `add` left unfinished: the start of two files, one next
+        // to the file fetched again.
+        std::fs::create_dir_all(at(paper).parent().unwrap()).unwrap();
+        std::fs::write(at(paper), b"paper").unwrap();
+        std::fs::write(at(rooms), b"room").unwrap();
+        let fake = aria2c_of(tracks.iter().map(|(_, b)| b.to_vec()).collect());
+
+        let fetched = fetch(&fake, &mut Vec::new(), &places, &meta, &[lantern]).unwrap();
+        assert_eq!(fetched.failure, None);
+        assert_eq!(fetched.arrived, [meta.key(lantern)]);
+        assert!(!at(prelude).exists(), "what this fetch alone wrote goes");
+        assert_eq!(std::fs::read(at(paper)).unwrap(), b"paper");
+        assert_eq!(std::fs::read(at(rooms)).unwrap(), b"room");
+
+        let fetched = fetch(&fake, &mut Vec::new(), &places, &meta, &[paper, rooms]).unwrap();
+        assert_eq!(fetched.failure, None);
+        assert_eq!(fetched.arrived, [meta.key(paper), meta.key(rooms)]);
+        assert!(!folder.exists(), "nothing is left to resume");
     }
 }
