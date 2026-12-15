@@ -3,6 +3,12 @@
 //! one; [`System`] is the one that spawns, with each tool as
 //! [`crate::tools`] finds it from the song list's `[tools.*]`.
 //!
+//! [`System`] asks which program each tool is as it first finds one,
+//! not as it is made. A runner is made before its command has decided
+//! anything, so what the command settles before it first runs a tool, as
+//! whether the user trusts the song list's programs, decides which run,
+//! whatever path reaches the runner first.
+//!
 //! Every program [`System`] starts is held in `LIVE` until it has been
 //! waited for, so a signal that stops muman stops them too ([`stop`]):
 //! a `kill` or a service manager's stop reaches muman alone, and
@@ -31,7 +37,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use shared_child::SharedChild;
@@ -229,30 +235,44 @@ pub trait Runner: Sync {
     }
 }
 
+/// What names each of [`tools::TOOLS`], in that order, for a [`System`].
+type Naming = Box<dyn FnOnce() -> [Named; tools::TOOLS.len()] + Send>;
+
 /// The production runner. Commands name a tool by its bare name; each
 /// is found and its version read the first time it runs
 /// ([`crate::tools`]), so a run that never fetches never needs yt-dlp.
 #[derive(Debug)]
 pub struct System {
-    /// Each of [`tools::TOOLS`] as the song list names it.
-    named: [Named; tools::TOOLS.len()],
+    /// Each of [`tools::TOOLS`] as the song list names it, named as the
+    /// first is found.
+    named: LazyLock<[Named; tools::TOOLS.len()], Naming>,
     found: [OnceLock<Result<Found, ToolError>>; tools::TOOLS.len()],
 }
 
 impl Default for System {
     fn default() -> Self {
-        Self::new(tools::TOOLS.each_ref().map(Named::default_for))
+        Self::naming(|| tools::TOOLS.each_ref().map(Named::default_for))
     }
 }
 
 impl System {
-    /// Each of [`tools::TOOLS`] run as `named` names it, in that order.
+    /// Each of [`tools::TOOLS`] run as `naming` names it, in that order,
+    /// asked as the first is found and not before.
     #[must_use]
-    pub fn new(named: [Named; tools::TOOLS.len()]) -> Self {
+    pub fn naming(naming: impl FnOnce() -> [Named; tools::TOOLS.len()] + Send + 'static) -> Self {
         Self {
-            named,
+            named: LazyLock::new(Box::new(naming)),
             found: Default::default(),
         }
+    }
+
+    /// The tool called `name` as this runner names it, before its
+    /// variable is read; `None` for a program that is no tool.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn named(&self, name: &str) -> Option<&Named> {
+        let index = tools::TOOLS.iter().position(|t| t.name == name)?;
+        Some(&self.named[index])
     }
 
     /// The tool at `index` of [`tools::TOOLS`], found and checked once.
@@ -972,6 +992,21 @@ mod tests {
             .flat_map(|n| [format!("out {n}"), format!("err {n}")])
             .collect();
         assert_eq!(said, written);
+    }
+
+    #[test]
+    fn a_system_names_its_tools_as_it_first_finds_one_not_as_it_is_made() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        let system = System::naming(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            tools::TOOLS.each_ref().map(Named::default_for)
+        });
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert!(system.named("sh").is_none());
+        assert_eq!(system.named("ffprobe").unwrap().command, ["ffprobe"]);
+        assert_eq!(system.named("yt-dlp").unwrap().command, ["yt-dlp"]);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "named once");
     }
 
     #[test]

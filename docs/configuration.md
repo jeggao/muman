@@ -49,9 +49,9 @@ Windows a new home takes its parent folder's permissions, yours by default.
 
 ### Programs
 
-A program not named in its variable runs as the song list's
-`[tools.*] command` names it. A name is looked for beside the muman
-executable, then on `PATH`, with `PATHEXT` on Windows so a `.cmd`
+A program not named in its variable runs as `[tools.*] command` names it
+once trusted, else by its own name. A name is looked for beside the
+muman executable, then on `PATH`, with `PATHEXT` on Windows so a `.cmd`
 wrapper is found. A path is taken as it is: `~/` starts in your home
 directory, and a relative path in the home folder. A fork, or a wrapper
 that takes the same options, can run in a tool's place.

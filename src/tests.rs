@@ -8439,6 +8439,139 @@ fn an_export_asks_no_trust_to_copy_and_asks_it_to_encode() {
     assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
 }
 
+/// The fake, each call it answers kept as the program `run`'s runner
+/// would start for it, its tools named as that runner names them
+/// ([`naming`]).
+struct Started {
+    fake: Fake,
+    system: System,
+    programs: Mutex<Vec<String>>,
+}
+
+impl Started {
+    fn new(fake: Fake, job: &Job) -> Self {
+        Self {
+            fake,
+            system: System::naming(naming(job)),
+            programs: Mutex::default(),
+        }
+    }
+
+    fn start(&self, cmd: &[std::ffi::OsString]) {
+        let name = cmd[0].to_string_lossy();
+        let program = self
+            .system
+            .named(&name)
+            .map_or(cmd[0].clone(), |n| n.command[0].clone());
+        let program = program.to_string_lossy().into_owned();
+        self.programs.lock().unwrap().push(program);
+    }
+
+    fn started(&self) -> Vec<String> {
+        self.programs.lock().unwrap().clone()
+    }
+}
+
+impl Runner for Started {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.start(cmd);
+        self.fake.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.start(cmd);
+        self.fake.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.start(cmd);
+        self.fake.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        self.start(cmd);
+        self.fake.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.fake.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn a_command_that_asks_no_trust_runs_none_of_the_song_list_s_programs() {
+    let s = Setup::new();
+    let fake = || Fake {
+        hashes: vec![("a.flac".into(), 7), ("drop.flac".into(), 7)],
+        ..flacs()
+    };
+    s.file("home/sources/manual/a.flac");
+    assert!(s.run(&fake(), &["sync"]).0);
+    let songs = s.dir.path().join("home/songs.toml");
+    let wrapped = std::fs::read_to_string(&songs)
+        .unwrap()
+        .replace("command = [\"ffprobe\"]", "command = [\"probe-wrapper\"]")
+        .replace("command = [\"ffmpeg\"]", "command = [\"mpeg-wrapper\"]");
+    assert_eq!(wrapped.matches("-wrapper").count(), 2, "{wrapped}");
+    std::fs::write(&songs, &wrapped).unwrap();
+    std::fs::remove_file(s.dir.path().join("home/sources/manual/a.flac")).unwrap();
+    s.written("home/sources/manual/drop.flac", "a.flac, tagged anew");
+    let ran = |args: &[&str]| {
+        let mut job = s.job(args);
+        job.tools_from = Some(std::fs::read_to_string(&songs).unwrap());
+        let started = Started::new(fake(), &job);
+        let mut data = Vec::new();
+        let done = run_with(
+            &job,
+            &started,
+            &Server::default(),
+            None,
+            &mut Vec::new(),
+            &mut data,
+        );
+        (done, String::from_utf8(data).unwrap(), started.started())
+    };
+
+    let (done, report, started) = ran(&["check"]);
+    assert!(done.unwrap(), "{report}");
+    assert!(
+        report.contains("Moved, followed by the next sync: manual:a.flac is now manual:drop.flac"),
+        "heard: {report}"
+    );
+    for tool in ["ffprobe", "ffmpeg"] {
+        assert!(started.contains(&tool.to_string()), "{started:?}");
+    }
+    assert!(
+        !started.iter().any(|p| p.contains("wrapper")),
+        "{started:?}"
+    );
+    let (done, _, started) = ran(&["status"]);
+    let e = done.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    assert!(started.is_empty(), "{started:?}");
+
+    let (done, _, started) = ran(&["--trust", "status"]);
+    assert!(done.unwrap());
+    assert!(
+        started.contains(&"probe-wrapper".to_string()),
+        "named once trusted, after the runner was made: {started:?}"
+    );
+    let (done, report, started) = ran(&["check"]);
+    assert!(done.unwrap(), "{report}");
+    assert!(
+        started.contains(&"probe-wrapper".to_string()),
+        "trusted before: {started:?}"
+    );
+}
+
 #[test]
 fn until_done_makes_every_lookup_due_in_one_run() {
     let s = Setup::new();

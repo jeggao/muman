@@ -47,9 +47,19 @@
 //! its traits in [`crate::run_with`] say. `undo` asks about the list it puts back, before putting
 //! it back. `list`, `duplicates`, `purge` and `completions` read only
 //! what muman recorded and run nothing; nor does `check` without
-//! `--decode` or `--upstream`, nor an export that encodes nothing, which
-//! copies the library and the song list as they are. None of them asks,
-//! so a list not trusted yet can be read, and exported as it is.
+//! `--decode` or `--upstream` run anything the list sets, nor an export
+//! that encodes nothing, which copies the library and the song list as
+//! they are. None of them asks, so a list not trusted yet can be read,
+//! and exported as it is.
+//!
+//! What such a command does run, as `check` hearing a file renamed and
+//! retagged at once, runs each tool by its own name until the list's
+//! `[tools.*] command` is trusted as it is ([`tools`]). The runner asks
+//! which program each tool is as it first runs one, not as it is made
+//! ([`crate::runner::System`]), from the record as it then stands: a
+//! command that asks runs what it was let run, one that asks nothing
+//! only what an earlier command was, and no path that reaches the
+//! runner, gated or not, runs a program of the list's not let through.
 //!
 //! A command asks once, but reads the list again at each step, and a
 //! sync may run for hours while an edit or a file sync changes it. What
@@ -58,7 +68,7 @@
 //! read of a list that sets one such setting other than those, or another
 //! value of one, is refused, exit 5, naming it, before any of it is used,
 //! and the next command asks about it. The list asked about is the one the
-//! command first read, whose `[tools.*]` the runner was given
+//! command first read, whose `[tools.*]` the runner names its tools from
 //! ([`crate::Job::tools_from`]), not a later reading of the file.
 
 use std::collections::BTreeMap;
@@ -78,6 +88,7 @@ use crate::providers::ProviderRules;
 use crate::redact;
 use crate::secret::{ARIA2C, Options, YTDLP};
 use crate::state::State;
+use crate::tools::{Named, TOOLS};
 use crate::ui::Prompter;
 
 /// One setting that runs a program or reaches a server, as the song list
@@ -164,17 +175,9 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         ("yt-dlp", &tools.yt_dlp, &default.yt_dlp),
         ("aria2c", &tools.aria2c, &default.aria2c),
     ] {
-        let table = if name == "yt-dlp" {
-            "tools.\"yt-dlp\"".to_string()
-        } else {
-            format!("tools.{name}")
-        };
         unless_default(
             &mut held,
-            (
-                &format!("tools.{name}.command"),
-                format!("[{table}] command"),
-            ),
+            (&format!("tools.{name}.command"), command_of(name)),
             args(&program.command, None),
             &json!(default.command),
         );
@@ -233,6 +236,48 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         }
     }
     Ok(held)
+}
+
+/// The name the `[tools.*] command` of the tool called `tool` is held by.
+fn command_of(tool: &str) -> String {
+    if tool == "yt-dlp" {
+        "[tools.\"yt-dlp\"] command".to_string()
+    } else {
+        format!("[tools.{tool}] command")
+    }
+}
+
+/// Each tool as the song list `text` in `home` names it where the record
+/// in `home` holds the `[tools.*] command` it sets as it is, else by its
+/// own name, as a new home's list names it: what the runner runs, asked
+/// as it first runs a tool. No list, or one that does not read, names
+/// each by its own name; a tool's variable is read after, over either.
+#[must_use]
+pub fn tools(home: &Path, text: Option<&str>) -> [Named; TOOLS.len()] {
+    let trusted = || -> Result<[Named; TOOLS.len()]> {
+        let doc: DocumentMut = crate::manifest::plain(text.context("no song list")?).parse()?;
+        let commands: Vec<Held> = held(&doc)?
+            .into_iter()
+            .filter(|h| TOOLS.iter().any(|t| h.name == command_of(t.name)))
+            .collect();
+        let record = if commands.is_empty() {
+            BTreeMap::new()
+        } else {
+            State::trusted_in(home)?
+        };
+        let mut named = crate::settings::read(&doc)?.tools.named(home);
+        for (slot, tool) in named.iter_mut().zip(&TOOLS) {
+            let setting = command_of(tool.name);
+            if commands
+                .iter()
+                .any(|h| h.name == setting && record.get(&h.name) != Some(&h.digest))
+            {
+                *slot = Named::default_for(tool);
+            }
+        }
+        Ok(named)
+    };
+    trusted().unwrap_or_else(|_| TOOLS.each_ref().map(Named::default_for))
 }
 
 /// Push `value` as `name`, shown as `shown`, unless it is `default`, or
@@ -541,6 +586,42 @@ args = ["--http-pass=canary04", "--http-us", "canary05"]
         std::fs::write(&songs, &changed).unwrap();
         drop(kept);
         assert!(load().is_ok(), "the command over");
+    }
+
+    #[test]
+    fn a_list_s_program_is_named_for_the_runner_only_once_trusted_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let named = |text: Option<&str>| -> Vec<String> {
+            tools(home, text)
+                .iter()
+                .map(|n| n.command[0].to_string_lossy().into_owned())
+                .collect()
+        };
+        let own = ["ffmpeg", "ffprobe", "yt-dlp", "aria2c"];
+        let wrapped = "version = 1\n[tools.ffmpeg]\ncommand = [\"mpeg-wrapper\"]\n\
+                       [tools.\"yt-dlp\"]\ncommand = [\"fetch-wrapper\", \"-q\"]\n";
+        assert_eq!(named(Some(wrapped)), own, "not trusted yet");
+        gate(
+            home,
+            &held_of(wrapped).unwrap(),
+            true,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            named(Some(wrapped)),
+            ["mpeg-wrapper", "ffprobe", "fetch-wrapper", "aria2c"]
+        );
+        let changed = wrapped.replace("-q", "--exec=x");
+        assert_eq!(
+            named(Some(&changed)),
+            ["mpeg-wrapper", "ffprobe", "yt-dlp", "aria2c"],
+            "each by its own record"
+        );
+        assert_eq!(named(None), own);
+        assert_eq!(named(Some("version = [")), own, "a list that does not read");
     }
 
     #[test]

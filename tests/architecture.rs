@@ -4,8 +4,9 @@
 //! into a size, where audio is mixed, where
 //! a file beside a song is named, where ffmpeg is given a file to read,
 //! where what the user gives is walked and copied, where a provider is
-//! asked and named, where text is written to a terminal, and how a
-//! message names a library file. Each rule
+//! asked and named, where the song list's programs become a runner's,
+//! where text is written to a terminal, and how a message names a
+//! library file. Each rule
 //! names the one place a thing is done; code that does it anywhere else
 //! fails here until the rule, and the reason beside it, is changed on
 //! purpose.
@@ -835,6 +836,38 @@ fn a_provider_is_asked_only_where_its_switch_is_read() {
         for line in lines_with(&text, &asks) {
             if !allowed.contains(&file.as_str()) {
                 wrong.push(format!("{file}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where the song list's `[tools.*]` become the programs a runner runs,
+/// each needle with the one file it may be in, and why: anywhere else, a
+/// command that asks no trust could run a program the list names that
+/// the user never let through.
+const LISTED_TOOLS: &[(&str, &str, &str)] = &[
+    (
+        ".tools.named(",
+        "src/trust.rs",
+        "each tool as the song list names it, where the record trusts that",
+    ),
+    (
+        "System::naming(",
+        "src/lib.rs",
+        "the runner `run` makes, its tools named by `trust::tools`",
+    ),
+];
+
+#[test]
+fn the_song_list_s_programs_reach_a_runner_only_as_trusted() {
+    let mut wrong = Vec::new();
+    for (file, text) in sources() {
+        for (needle, allowed, _) in LISTED_TOOLS {
+            for line in lines_with(&text, &[needle]) {
+                if file != *allowed {
+                    wrong.push(format!("{file}: {}", line.trim()));
+                }
             }
         }
     }

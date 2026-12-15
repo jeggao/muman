@@ -159,9 +159,11 @@ pub struct Job {
     /// Trust the commands and servers the song list sets without asking
     /// ([`trust`]).
     pub trust: bool,
-    /// The song list the runner's tools were named from, which the trust
-    /// gate asks about in place of the file read again: the file may have
-    /// changed since, and the runner runs these. `None` reads the file.
+    /// The song list the runner names its tools from ([`naming`]), which
+    /// the trust gate asks about in place of the file read again: the
+    /// file may have changed since, and the runner runs these once
+    /// trusted. With `None` the gate reads the file, and the runner runs
+    /// each tool by its own name.
     pub tools_from: Option<String>,
     /// The run whose hook runs this one, if one does.
     pub hooked: Option<Hooked>,
@@ -265,7 +267,7 @@ pub fn run() -> ExitCode {
     let mut inquire = InquirePrompter;
     let prompter: Option<&mut dyn Prompter> =
         (std::io::stdin().is_terminal() && job.live).then_some(&mut inquire);
-    let system = System::new(listed.tools.named(&job.dirs.home));
+    let system = System::naming(naming(&job));
     let mut data = anstream::stdout();
     let http = UreqTransport;
     let ran = if job.verbose {
@@ -302,6 +304,16 @@ pub fn run() -> ExitCode {
             ExitCode::from(4)
         }
     }
+}
+
+/// What names the tools `job`'s runner runs, as it first runs one: as
+/// the song list names them where the user trusts that ([`trust::tools`]).
+pub(crate) fn naming(
+    job: &Job,
+) -> impl FnOnce() -> [tools::Named; tools::TOOLS.len()] + Send + 'static {
+    let home = job.dirs.home.clone();
+    let text = job.tools_from.clone();
+    move || trust::tools(&home, text.as_deref())
 }
 
 /// Write `shell`'s completion script to stdout, before anything else
