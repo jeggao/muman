@@ -4259,41 +4259,70 @@ fn facts_measured_before_integrity_are_caught_up_by_one_decode() {
     assert!(measure.is_some_and(|m| m.span.is_some()), "{measure:?}");
 }
 
+/// Write over `key`'s whole analysis what a version before the stream
+/// analyzed held no tags recorded of one its tags hid: its loudness, and
+/// its integrity by `integrity` where it was measured, each finding
+/// nothing, and the loudness kept of the audio its file was made from.
+fn unread_before(h: &Home, key: &SourceKey, integrity: Option<&str>) {
+    fn nothing<T>(method: &str) -> crate::analysis::Measured<T> {
+        crate::analysis::Measured {
+            method: method.into(),
+            value: None,
+        }
+    }
+    let mut state = State::load(&h.dirs.home).unwrap();
+    let audio = state.facts.get_mut(key).unwrap().audio.as_mut().unwrap();
+    audio.analysis = crate::analysis::Analysis {
+        loudness: Some(nothing("loudness/1")),
+        integrity: integrity.map(nothing),
+        dynamics: None,
+    };
+    for built in &mut state.built {
+        built.analysis.loudness = Some(nothing("loudness/1"));
+    }
+    state.save(&h.dirs.home).unwrap();
+}
+
 #[test]
-fn a_stream_the_integrity_method_before_untagged_read_nothing_of_is_read_again() {
+fn a_stream_read_as_nothing_before_it_held_no_tags_is_read_again_once_whatever_read_it() {
     let h = home();
     h.fetched("aaaaaaaaaaa");
     h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
     let fake = infos(&["aaaaaaaaaaa"]);
     h.run_plain(&fake, Options::default());
+    let gain = || tag(&plans(&h)[0], "REPLAYGAIN_TRACK_GAIN").map(str::to_owned);
+    let levelled = gain();
+    assert!(levelled.is_some());
     let key = SourceKey::youtube("aaaaaaaaaaa");
-    let unread_before = || {
-        let mut state = State::load(&h.dirs.home).unwrap();
-        let audio = state.facts.get_mut(&key).unwrap().audio.as_mut().unwrap();
-        audio.analysis.integrity = Some(crate::analysis::Measured {
-            method: crate::integrity::BEFORE_UNTAGGED.into(),
-            value: None,
-        });
-        audio.analysis.loudness.as_mut().unwrap().value = None;
-        state.save(&h.dirs.home).unwrap();
-    };
     let analysis = || {
         let state = State::load(&h.dirs.home).unwrap();
         state.facts[&key].audio.as_ref().unwrap().analysis.clone()
     };
-    unread_before();
-    let (ok, text) = h.run_plain(&fake, Options::default());
-    assert!(ok && text.contains("Analyzing 1 source(s)"), "{text}");
-    assert!(!text.contains("did not decode"), "{text}");
-    let read = analysis();
-    assert!(
-        read.integrity().is_some() && read.loudness().is_some(),
-        "{read:?}"
-    );
-    let (_, again) = h.run_plain(&fake, Options::default());
-    assert!(!again.contains("Analyzing"), "{again}");
+    // integrity/6 is what release 0.11.2 measured by.
+    for integrity in [
+        Some("integrity/6"),
+        Some("integrity/7"),
+        Some("integrity/8"),
+        None,
+    ] {
+        unread_before(&h, &key, integrity);
+        let (ok, text) = h.run_plain(&fake, Options::default());
+        assert!(
+            ok && text.contains("Analyzing 1 source(s)"),
+            "{integrity:?}: {text}"
+        );
+        assert!(!text.contains("did not decode"), "{text}");
+        let read = analysis();
+        assert!(
+            read.integrity().is_some() && read.loudness().is_some(),
+            "{integrity:?}: {read:?}"
+        );
+        assert_eq!(gain(), levelled, "{integrity:?}");
+        let (_, again) = h.run_plain(&fake, Options::default());
+        assert!(!again.contains("Analyzing"), "{again}");
+    }
 
-    unread_before();
+    unread_before(&h, &key, Some("integrity/8"));
     let mut tagged = crate::testing::quiet_wav();
     tagged.splice(36..36, *b"LIST\xff\xff\xff\xff");
     let mut unreadable = infos(&["aaaaaaaaaaa"]);
@@ -4515,6 +4544,41 @@ fn a_song_mixed_is_levelled_by_its_mix() {
         tag(&plans[0], "REPLAYGAIN_TRACK_GAIN").is_some(),
         "{plans:?}"
     );
+}
+
+#[test]
+fn a_mix_read_as_nothing_before_the_stream_held_no_tags_is_read_again_once() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[audio]\nlayouts = [\"stereo\"]\n[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    let surround = crate::testing::ORIGINAL.replace(
+        r#""channels": 2, "sample_rate": "48000""#,
+        r#""channels": 6, "channel_layout": "5.1", "sample_rate": "48000""#,
+    );
+    let mut fake = infos(&["aaaaaaaaaaa"]).probe("aaaaaaaaaaa", &surround);
+    fake.wavs = vec![("aaaaaaaaaaa".into(), tone(0.4))];
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok, "{text}");
+    let gain = || tag(&plans(&h)[0], "REPLAYGAIN_TRACK_GAIN").map(str::to_owned);
+    let levelled = gain();
+    assert!(levelled.is_some());
+
+    // As a version before it recorded the mix and the whole audio its
+    // tags hid.
+    unread_before(&h, &SourceKey::youtube("aaaaaaaaaaa"), Some("integrity/8"));
+    let mut state = State::load(&h.dirs.home).unwrap();
+    state.mixes[0].analysis.loudness = Some(crate::analysis::Measured {
+        method: "loudness/1".into(),
+        value: None,
+    });
+    state.save(&h.dirs.home).unwrap();
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Analyzing 1 mix(es)"), "{text}");
+    let state = State::load(&h.dirs.home).unwrap();
+    assert!(state.mixes[0].analysis.loudness().is_some());
+    assert_eq!(gain(), levelled);
+    let (_, again) = h.run_plain(&fake, Options::default());
+    assert!(!again.contains("Analyzing"), "{again}");
 }
 
 /// A home holding one manual FLAC in 5.1 under `settings`, and a fake

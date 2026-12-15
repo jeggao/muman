@@ -46,7 +46,9 @@
 //! packet and decoded none, and was copied as whole. It is cut off at
 //! 0 s. A file that states no length and decodes nothing is short only
 //! of a length its site states; else its quality, finding no sound in
-//! it, is what tells of it.
+//! it, is what tells of it. Either holds no audio a song can be made of
+//! ([`Measure::decodes_nothing`]): encoded, the FLAC made a library file
+//! of none, so a song of no other source fails, saying why.
 //!
 //! Measured over a library of 2,213 sources, span and decoded length
 //! agree within 26 ms for 99% of them, Opus's pre-skip the most of it;
@@ -89,20 +91,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::source::SourceKey;
 
-/// Names the measure; a measure by another is taken again, but for one
-/// by [`BEFORE_STREAMINFO`], or by [`BEFORE_UNTAGGED`] that found a value.
+/// Names the measure; a measure by another is taken again, but for a
+/// value [`crate::analysis::Kind::stands`] keeps.
 pub const METHOD: &str = "integrity/10";
 
+/// The first version of [`METHOD`] that measured as it does: version 9
+/// measures as 8 did, from a stream written with no tags, and 10 as 9
+/// did, but of FLAC held in another container ([`BEFORE_STREAMINFO`]).
+pub const FOUND_SINCE: u32 = 8;
+
 /// [`METHOD`] before a FLAC stream was held to its STREAMINFO wherever it
-/// is held: what it found stands, but of FLAC it did not hold to the
-/// sample, FLAC in another container, which is measured again
-/// ([`crate::facts::AudioFacts`]).
+/// is held: of FLAC in another container, which it did not hold to the
+/// sample, what it found is measured again ([`crate::facts::AudioFacts`]).
 pub const BEFORE_STREAMINFO: &str = "integrity/9";
 
-/// [`METHOD`] before the stream analyzed was written with no tags, whose
-/// header a source's tags could leave unread ([`crate::analysis`]): what
-/// it found stands, as by [`BEFORE_STREAMINFO`], and a stream it read
-/// nothing of is read again.
+/// [`METHOD`] before the stream analyzed was written with no tags, which
+/// did not hold FLAC to its STREAMINFO either.
 pub const BEFORE_UNTAGGED: &str = "integrity/8";
 
 /// Seconds the lengths may differ by before a source counts as damaged:
@@ -223,6 +227,13 @@ impl Measure {
     /// listed, where its decode does.
     fn ends(&self) -> f64 {
         self.span.map_or(self.decoded, |(_, end)| end)
+    }
+
+    /// Whether no frame of its audio decodes, whatever its stream says
+    /// it holds: no song is made of it.
+    #[must_use]
+    pub fn decodes_nothing(&self) -> bool {
+        self.decoded <= 0.0
     }
 }
 

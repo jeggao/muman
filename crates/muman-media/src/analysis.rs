@@ -26,15 +26,22 @@
 //! or quality again: [`Analysis::stale`] names the kinds a source lacks,
 //! and a pass runs only those. A kind that measured nothing, as loudness
 //! on silence, records its method all the same, so it is not tried again
-//! until the file changes; but a stream of which the integrity method
-//! before tags were left out ([`integrity::BEFORE_UNTAGGED`]) read
-//! nothing may be one its tags hid, and is read again for every kind that
-//! found nothing in it. What the integrity method before FLAC was held to
-//! its STREAMINFO in any container ([`integrity::BEFORE_STREAMINFO`])
-//! found stands, but of FLAC outside a FLAC file, which
-//! [`crate::facts::AudioFacts`] measures again. A decode stopped by
-//! chance, as by a signal, says nothing of the file and records nothing:
-//! [`crate::facts`] fails the measure, and the next run takes it again.
+//! until the file or the method changes. A method raised for what it is
+//! given to read, not for how it measures, keeps what its earlier
+//! versions found from [`Kind::found_since`] on, so the library is not
+//! decoded again for it, and takes again, once, each measure an earlier
+//! version found nothing of, of the whole audio or a mix, whichever
+//! release of muman recorded it ([`Kind::stands`]). Each kind's was raised
+//! so when the stream came to hold no tags, to integrity/9, loudness/2
+//! and dynamics/2: a stream its tags hid read as one with nothing in it,
+//! and a measure that found something was not hidden. loudness/2 also
+//! takes a sample past [`LOUDEST`] as that loud, so what loudness/1 found
+//! stands only where its sample peak shows no sample passed it
+//! ([`loudness::holds`]); and integrity/10 holds FLAC to its STREAMINFO,
+//! so of FLAC outside a FLAC file [`crate::facts::AudioFacts`] measures
+//! integrity again. A decode stopped by chance, as by a signal, says
+//! nothing of the file and records nothing: [`crate::facts`] fails the
+//! measure, and the next run takes it again.
 //!
 //! Every decoded sample is taken as [`clean`] makes it, here, in the
 //! excerpts [`crate::quality`] measures and in the copies [`crate::gate`]
@@ -106,7 +113,7 @@ pub enum Kind {
 
 impl Kind {
     /// The method this kind is measured by; a measure by another is
-    /// measured again.
+    /// measured again, but for one [`Kind::stands`] keeps.
     #[must_use]
     pub fn method(self) -> &'static str {
         match self {
@@ -114,6 +121,34 @@ impl Kind {
             Self::Integrity => integrity::METHOD,
             Self::Dynamics => dynamics::METHOD,
         }
+    }
+
+    /// The first version of its method that measured as today's does, a
+    /// stream that reads: what it, or one after it, found stands.
+    #[must_use]
+    pub fn found_since(self) -> u32 {
+        match self {
+            Self::Loudness => loudness::FOUND_SINCE,
+            Self::Integrity => integrity::FOUND_SINCE,
+            Self::Dynamics => dynamics::FOUND_SINCE,
+        }
+    }
+
+    /// Whether `measured`, a measure of this kind, stands: taken by its
+    /// method, or a value found by an earlier version from
+    /// [`Kind::found_since`] on. One by an earlier version that found
+    /// nothing is taken again, as is one by another method or a later
+    /// version.
+    #[must_use]
+    pub fn stands<T>(self, measured: &Measured<T>) -> bool {
+        let today = self.method();
+        measured.method == today
+            || (measured.value.is_some()
+                && named(&measured.method).zip(named(today)).is_some_and(
+                    |((name, version), (kind, now))| {
+                        name == kind && (self.found_since()..now).contains(&version)
+                    },
+                ))
     }
 
     /// Whether a source's audio mixed into another layout is measured for
@@ -149,73 +184,41 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// The kinds of `wanted` this analysis lacks, or holds by another
-    /// method whose measure does not stand for today's, or found nothing
-    /// of in a stream that [`integrity::BEFORE_UNTAGGED`] read nothing of.
-    /// An integrity measure by [`integrity::BEFORE_STREAMINFO`] stands, as
-    /// one by [`integrity::BEFORE_UNTAGGED`] that found a value does.
+    /// The kinds of `wanted` this analysis holds no measure of that
+    /// [`Kind::stands`], and of loudness that [`loudness::holds`].
     #[must_use]
     pub fn stale(&self, wanted: &[Kind]) -> Vec<Kind> {
-        let unread_before = self
-            .integrity
-            .as_ref()
-            .is_some_and(|m| m.method == integrity::BEFORE_UNTAGGED && m.value.is_none());
         wanted
             .iter()
             .copied()
-            .filter(|&kind| {
-                let (method, found) = match kind {
-                    Kind::Loudness => method_found(self.loudness.as_ref()),
-                    Kind::Integrity => method_found(self.integrity.as_ref()),
-                    Kind::Dynamics => method_found(self.dynamics.as_ref()),
-                };
-                let stands = match kind {
-                    Kind::Loudness => self.loudness.as_ref().is_some_and(loudness::holds),
-                    Kind::Integrity => {
-                        method == Some(kind.method())
-                            || method == Some(integrity::BEFORE_STREAMINFO)
-                            || (method == Some(integrity::BEFORE_UNTAGGED) && found)
-                    }
-                    Kind::Dynamics => method == Some(kind.method()),
-                };
-                !stands || (unread_before && !found)
+            .filter(|&kind| !match kind {
+                Kind::Loudness => self
+                    .loudness
+                    .as_ref()
+                    .is_some_and(|m| kind.stands(m) && loudness::holds(m)),
+                Kind::Integrity => self.integrity.as_ref().is_some_and(|m| kind.stands(m)),
+                Kind::Dynamics => self.dynamics.as_ref().is_some_and(|m| kind.stands(m)),
             })
             .collect()
     }
 
-    /// The loudness measured, if it was by today's method or holds as one
-    /// by it ([`loudness::holds`]).
+    /// The loudness measured, if it stands and holds ([`loudness::holds`]).
     #[must_use]
     pub fn loudness(&self) -> Option<&loudness::Measure> {
-        self.loudness
-            .as_ref()
-            .filter(|m| loudness::holds(m))
-            .and_then(|m| m.value.as_ref())
+        let holding = self.loudness.as_ref().filter(|m| loudness::holds(m));
+        found(Kind::Loudness, holding)
     }
 
-    /// What the integrity measure found, if it was by today's method, or
-    /// by [`integrity::BEFORE_STREAMINFO`] or
-    /// [`integrity::BEFORE_UNTAGGED`], whose values stand.
+    /// What the integrity measure found, if it stands.
     #[must_use]
     pub fn integrity(&self) -> Option<&integrity::Measure> {
-        let standing = [
-            integrity::METHOD,
-            integrity::BEFORE_STREAMINFO,
-            integrity::BEFORE_UNTAGGED,
-        ];
-        self.integrity
-            .as_ref()
-            .filter(|m| standing.contains(&m.method.as_str()))
-            .and_then(|m| m.value.as_ref())
+        found(Kind::Integrity, self.integrity.as_ref())
     }
 
-    /// The peak measured, if it was by today's method.
+    /// The peak measured, if it stands.
     #[must_use]
     pub fn dynamics(&self) -> Option<&dynamics::Measure> {
-        self.dynamics
-            .as_ref()
-            .filter(|m| m.method == dynamics::METHOD)
-            .and_then(|m| m.value.as_ref())
+        found(Kind::Dynamics, self.dynamics.as_ref())
     }
 
     /// `newer` over this analysis: each kind it took replaces this one's.
@@ -232,12 +235,17 @@ impl Analysis {
     }
 }
 
-/// The method a measure was taken by, and whether it found a value.
-fn method_found<T>(measured: Option<&Measured<T>>) -> (Option<&str>, bool) {
-    (
-        measured.map(|m| m.method.as_str()),
-        measured.is_some_and(|m| m.value.is_some()),
-    )
+/// What `measured`, a measure of `kind`, found, if it stands.
+fn found<T>(kind: Kind, measured: Option<&Measured<T>>) -> Option<&T> {
+    measured
+        .filter(|m| kind.stands(m))
+        .and_then(|m| m.value.as_ref())
+}
+
+/// The name and version of a method, `loudness/2` as `("loudness", 2)`.
+fn named(method: &str) -> Option<(&str, u32)> {
+    let (name, version) = method.split_once('/')?;
+    Some((name, version.parse().ok()?))
 }
 
 /// The kinds the settings want measured: integrity always, loudness as
@@ -613,51 +621,75 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_the_method_before_untagged_read_nothing_of_is_read_again() {
+    fn what_an_earlier_version_found_stands_from_the_first_that_measured_alike() {
         let all = [Kind::Integrity, Kind::Loudness, Kind::Dynamics];
-        let before = |value| Measured {
-            method: integrity::BEFORE_UNTAGGED.into(),
-            value,
+        let read = {
+            let mut p = Pass::new(all.to_vec());
+            p.take(&wav(8000, 1, None, &sine(8000, 1, 1000.0, 0.5, 3.0)));
+            p.finish(&none())
         };
-        let unread = Analysis {
-            loudness: Some(Measured {
-                method: loudness::METHOD.into(),
-                value: None,
-            }),
-            integrity: Some(before(None)),
-            dynamics: Some(Measured {
-                method: dynamics::METHOD.into(),
-                value: None,
-            }),
+        assert!(read.integrity().is_some() && read.loudness().is_some());
+        assert!(read.dynamics().is_some());
+        let by = |integrity: &str, loudness: &str, dynamics: &str| {
+            let mut a = read.clone();
+            a.integrity.as_mut().unwrap().method = integrity.into();
+            a.loudness.as_mut().unwrap().method = loudness.into();
+            a.dynamics.as_mut().unwrap().method = dynamics.into();
+            a
         };
-        assert_eq!(unread.stale(&all), all);
-        let measure = integrity::Measure {
-            said: Some(3.0),
-            guessed: false,
-            exact: false,
-            decoded: 3.0,
-            span: Some((0.0, 3.0)),
-            holes: 0.0,
-            unfinite: 0,
-        };
-        let silent = Analysis {
-            integrity: Some(before(Some(measure))),
-            ..unread
-        };
-        assert_eq!(silent.stale(&all), [] as [Kind; 0], "what it read stands");
-        assert_eq!(silent.integrity(), Some(&measure));
-        let before_streaminfo = |value| Analysis {
-            integrity: Some(Measured {
-                method: integrity::BEFORE_STREAMINFO.into(),
-                value,
-            }),
-            ..silent.clone()
-        };
-        for value in [Some(measure), None] {
-            let stands = before_streaminfo(value);
-            assert_eq!(stands.stale(&all), [] as [Kind; 0], "{value:?}");
-            assert_eq!(stands.integrity(), value.as_ref());
+        let earlier = by("integrity/8", "loudness/1", "dynamics/1");
+        assert_eq!(earlier.stale(&all), [] as [Kind; 0]);
+        assert_eq!(earlier.integrity(), read.integrity());
+        assert_eq!(earlier.loudness(), read.loudness());
+        assert_eq!(earlier.dynamics(), read.dynamics());
+        let streaminfo = by(integrity::BEFORE_STREAMINFO, "loudness/1", "dynamics/1");
+        assert_eq!(streaminfo.stale(&all), [] as [Kind; 0]);
+        assert_eq!(streaminfo.integrity(), read.integrity());
+        // integrity/7 measured otherwise; a later version, or another
+        // method's, says nothing of today's.
+        let other = by("integrity/7", "loudness/3", "peaks/1");
+        assert_eq!(other.stale(&all), all);
+        assert!(other.integrity().is_none() && other.loudness().is_none());
+        assert!(other.dynamics().is_none());
+    }
+
+    /// A measure by `method` that found nothing.
+    fn nothing<T>(method: &str) -> Measured<T> {
+        Measured {
+            method: method.into(),
+            value: None,
         }
+    }
+
+    #[test]
+    fn nothing_found_before_the_stream_held_no_tags_is_measured_again_once() {
+        let all = [Kind::Integrity, Kind::Loudness, Kind::Dynamics];
+        // As release 0.11.2 and the versions after it recorded a stream
+        // its tags hid, and as one before integrity was measured did.
+        for integrity in ["integrity/6", "integrity/7", "integrity/8"] {
+            let unread = Analysis {
+                loudness: Some(nothing("loudness/1")),
+                integrity: Some(nothing(integrity)),
+                dynamics: Some(nothing("dynamics/1")),
+            };
+            assert_eq!(unread.stale(&all), all, "{integrity}");
+        }
+        let unmeasured = Analysis {
+            loudness: Some(nothing("loudness/1")),
+            ..Analysis::default()
+        };
+        assert_eq!(unmeasured.stale(&all), all);
+        assert_eq!(
+            unmeasured.stale(&[Kind::Loudness]),
+            [Kind::Loudness],
+            "a mix, which holds its loudness alone"
+        );
+        let today = Analysis {
+            loudness: Some(nothing(loudness::METHOD)),
+            integrity: Some(nothing(integrity::METHOD)),
+            dynamics: Some(nothing(dynamics::METHOD)),
+        };
+        assert_eq!(today.stale(&all), [] as [Kind; 0], "measured again once");
     }
 
     #[test]

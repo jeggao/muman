@@ -7,9 +7,11 @@
 //! with a measure that could not be taken ranks after every source with
 //! fewer such.
 //!
-//! - Audio: the song's recording before another ([`vet::recordings`]),
-//!   then a whole copy before a damaged one, cut off, missing audio or
-//!   cut short ([`crate::integrity`]), however little it lacks: purity
+//! - Audio: of the sources of which any audio decodes
+//!   ([`Facts::audible`]), so a song of none fails, the song's recording
+//!   before another ([`vet::recordings`]), then a whole copy before a
+//!   damaged one, cut off, missing audio or cut short
+//!   ([`crate::integrity`]), however little it lacks: purity
 //!   counts audio lacked in steps, and a hole under a step would rank
 //!   the damage alike with the whole copy, which the order of `sources`
 //!   then decides; then least that is not the song (a video's intro or
@@ -1496,14 +1498,17 @@ fn pick_audio(
     input: &Input<'_>,
     candidates: &BTreeMap<Field, Vec<Candidate<'_>>>,
 ) -> Result<(SourceKey, String, Others)> {
-    let audible: Vec<(usize, &SourceKey, &Facts)> = input
-        .present()
-        .filter(|(_, _, f)| f.audio.is_some())
-        .collect();
+    let audible: Vec<(usize, &SourceKey, &Facts)> =
+        input.present().filter(|(_, _, f)| f.audible()).collect();
     if let Some(pin) = &input.song.audio
         && !audible.iter().any(|(_, k, _)| *k == pin)
     {
-        bail!("the pinned audio, {pin}, has no audio on disk");
+        let why = if (input.present()).any(|(_, k, f)| k == pin && f.audio.is_some()) {
+            "decodes to no audio"
+        } else {
+            "has no audio on disk"
+        };
+        bail!("the pinned audio, {pin}, {why}");
     }
     // Audio a source lacks counts against it as audio another source shows
     // it lacks does; where one of the song's sources lacks some, each one
@@ -1863,6 +1868,7 @@ fn unheard(input: &Input<'_>) -> Vec<String> {
                 match input.facts.get(k) {
                     None => format!("{k} could not be read"),
                     Some(f) if f.audio.is_none() => format!("{k} holds no audio"),
+                    Some(f) if !f.audible() => format!("{k} decodes to no audio"),
                     Some(_) => format!("{k} reads"),
                 }
             }

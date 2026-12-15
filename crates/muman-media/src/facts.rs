@@ -511,6 +511,17 @@ impl Facts {
             .filter(|_| !audio.streaminfo_unheld())
     }
 
+    /// Whether it holds audio a song can be made of: audio of which a
+    /// frame decodes, or not yet measured whole
+    /// ([`integrity::Measure::decodes_nothing`]).
+    #[must_use]
+    pub fn audible(&self) -> bool {
+        self.audio.is_some()
+            && !self
+                .integrity()
+                .is_some_and(integrity::Measure::decodes_nothing)
+    }
+
     /// What its audio lacks, as [`crate::integrity`] judges it: the one place a
     /// source is judged cut off or missing audio.
     #[must_use]

@@ -234,6 +234,17 @@ fn run_reading(
     cover: &Cover,
     lyrics: &crate::settings::Lyrics,
 ) -> Resolved {
+    try_run(song, facts, alignments, audio, cover, lyrics).unwrap()
+}
+
+fn try_run(
+    song: &Song,
+    facts: &BTreeMap<SourceKey, Facts>,
+    alignments: &[Aligned],
+    audio: &Audio,
+    cover: &Cover,
+    lyrics: &crate::settings::Lyrics,
+) -> Result<Resolved> {
     resolve(&Input {
         song,
         album: None,
@@ -254,7 +265,6 @@ fn run_reading(
         source_comments: false,
         pick: None,
     })
-    .unwrap()
 }
 
 /// A release and the music video of the same recording: the video runs
@@ -1985,6 +1995,44 @@ fn a_file_cut_off_is_encoded_however_it_is_coded() {
         "{:?}",
         r.plan.format
     );
+}
+
+#[test]
+fn a_source_of_which_nothing_decodes_makes_no_song() {
+    let zeroed = manual("a-zeroed.flac");
+    // A FLAC whose header says 12 s and whose frames were zeroed: no
+    // packet listed, none decoded.
+    let mut f = audio("flac", 22.0);
+    f.audio.as_mut().unwrap().analysis.integrity = Some(crate::analysis::Measured {
+        method: crate::integrity::METHOD.into(),
+        value: Some(crate::integrity::Measure {
+            said: Some(12.0),
+            guessed: false,
+            exact: true,
+            decoded: 0.0,
+            span: None,
+            holes: 0.0,
+            unfinite: 0,
+        }),
+    });
+    let mut facts = BTreeMap::from([(zeroed.clone(), f)]);
+    let alone = song(std::slice::from_ref(&zeroed));
+    let pinned = Song {
+        audio: Some(zeroed.clone()),
+        ..alone.clone()
+    };
+    for s in [&alone, &pinned] {
+        let resolved = try_run(s, &facts, &[], &AUDIO, &COVER, &ENGLISH);
+        let why = format!("{:#}", resolved.expect_err("no song of no audio"));
+        assert!(why.contains("manual:a-zeroed.flac") && why.contains("decodes to no audio"));
+    }
+    let whole = manual("b-whole.mp3");
+    facts.insert(
+        whole.clone(),
+        measured(audio("mp3", 16.0), 12.0, 12.0, 12.0),
+    );
+    let r = run(&song(&[zeroed, whole.clone()]), &facts, &[]);
+    assert_eq!(r.plan.audio.key, whole, "{:?}", r.why);
 }
 
 /// `f` with its integrity measured: `said` by its stream, packets over

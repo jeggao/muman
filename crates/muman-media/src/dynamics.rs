@@ -32,8 +32,13 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Analysis, Analyzer, Measured, Stream};
 
 /// Names the meter and its constants; a measure by another is measured
-/// again, so changing anything below means changing this.
-pub const METHOD: &str = "dynamics/1";
+/// again, but for a value [`crate::analysis::Kind::stands`] keeps, so
+/// changing anything below means raising this and [`FOUND_SINCE`] to it.
+pub const METHOD: &str = "dynamics/2";
+
+/// The first version of [`METHOD`] that measured as it does: version 2
+/// measures as 1 did, from a stream written with no tags.
+pub const FOUND_SINCE: u32 = 1;
 
 /// The share of the counted frames at or above the peak.
 const SHARE: f64 = 1e-3;
@@ -157,7 +162,7 @@ mod tests {
     /// What the meter makes of peaky noise at three levels, one squeezed, with
     /// [`METHOD`].
     const WRITTEN: (&str, &str) = (
-        "dynamics/1",
+        "dynamics/2",
         "f404d3a71d592b6b7e4c6bbd911c95421b5c492b5d58f686b42175c4a9958893",
     );
 

@@ -135,23 +135,31 @@ pub enum GainScope {
 }
 
 /// Names the meter and its constants; a measure by another is measured
-/// again, so changing anything below means changing this.
+/// again, but for a value [`crate::analysis::Kind::stands`] keeps that
+/// [`holds`], so changing anything below means raising this and
+/// [`FOUND_SINCE`] to it.
 pub const METHOD: &str = "loudness/2";
+
+/// The first version of [`METHOD`] that measured as it does: version 2
+/// measures as 1 did, from a stream written with no tags, but for a
+/// sample past [`crate::analysis::LOUDEST`] ([`holds`]).
+pub const FOUND_SINCE: u32 = 1;
+
 /// The method before a sample past [`crate::analysis::LOUDEST`] was taken
 /// as that loud: what it measured holds where its sample peak shows no
 /// sample passed it, as the two then measure alike ([`holds`]).
 pub const BEFORE_LOUDEST: &str = "loudness/1";
 
-/// Whether `measured` stands for a measure by [`METHOD`]: one by it, or by
-/// [`BEFORE_LOUDEST`] of no sample past [`crate::analysis::LOUDEST`].
+/// Whether `measured` measured as [`METHOD`] does, its version aside:
+/// any measure but one by [`BEFORE_LOUDEST`] of a sample past
+/// [`crate::analysis::LOUDEST`].
 #[must_use]
 pub fn holds(measured: &Measured<Measure>) -> bool {
-    measured.method == METHOD
-        || measured.method == BEFORE_LOUDEST
-            && measured
-                .value
-                .as_ref()
-                .is_none_or(|m| m.sample_peak <= f64::from(crate::analysis::LOUDEST))
+    measured.method != BEFORE_LOUDEST
+        || measured
+            .value
+            .as_ref()
+            .is_none_or(|m| m.sample_peak <= f64::from(crate::analysis::LOUDEST))
 }
 
 /// Blocks quieter than this are silence to BS.1770's gating.
