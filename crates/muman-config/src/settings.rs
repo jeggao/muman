@@ -1386,9 +1386,9 @@ pub fn fill(doc: &mut DocumentMut, editions: &Editions) -> bool {
         };
         match doc.get_mut(name) {
             None => {
-                let mut table = default.clone();
+                let mut table = Item::Table(default.clone());
                 ahead(&mut table);
-                doc.insert(name, Item::Table(table));
+                doc.insert(name, table);
                 changed = true;
             }
             Some(item) => changed |= fill_item(item, default),
@@ -1419,12 +1419,7 @@ fn fill_item(item: &mut Item, default: &Table) -> bool {
                 (Some(_), _) => {}
                 (None, want) => {
                     let mut want = want.clone();
-                    if let Some(t) = want.as_table_mut() {
-                        ahead(t);
-                    }
-                    if let Some(tables) = want.as_array_of_tables_mut() {
-                        tables.iter_mut().for_each(ahead);
-                    }
+                    ahead(&mut want);
                     if let Some(key) = default.key(key) {
                         let key = without_hints_held(key, table);
                         table.insert_formatted(&key, want);
@@ -1488,13 +1483,20 @@ fn hint(line: &str) -> Option<&str> {
     (!name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then_some(name)
 }
 
-/// `table` and the tables in it placed before every table a file read
-/// holds, whose places count up from 0, in the order `new.toml` has them.
-fn ahead(table: &mut Table) {
-    table.set_position(table.position().map(|at| at - AHEAD));
-    for (_, item) in table.iter_mut() {
-        if let Some(t) = item.as_table_mut() {
-            ahead(t);
+/// `item`, a table or a list of tables, and every table in it at any
+/// depth, as `[[lyrics.out]]` in `[lyrics]`, placed before every table a
+/// file read holds, whose places count up from 0, in the order `new.toml`
+/// has them.
+fn ahead(item: &mut Item) {
+    let tables: Vec<&mut Table> = match item {
+        Item::Table(table) => vec![table],
+        Item::ArrayOfTables(list) => list.iter_mut().collect(),
+        Item::None | Item::Value(_) => Vec::new(),
+    };
+    for table in tables {
+        table.set_position(table.position().map(|at| at - AHEAD));
+        for (_, item) in table.iter_mut() {
+            ahead(item);
         }
     }
 }
@@ -2288,6 +2290,22 @@ mod tests {
                 "{path:?} is not set"
             );
         }
+    }
+
+    #[test]
+    fn every_table_filled_in_lands_ahead_of_the_songs_lists_of_tables_too() {
+        let song = "\n[[song]]\nsources = [\"manual:Paper Comets.flac\"]\n";
+        let mut d = doc(&format!("version = 1\n{}", song.repeat(60)));
+        fill(&mut d, &EDITIONS);
+        let text = d.to_string();
+        let among: Vec<&str> = text
+            .lines()
+            .skip_while(|l| *l != "[[song]]")
+            .filter(|l| l.starts_with('[') && *l != "[[song]]")
+            .collect();
+        assert!(among.is_empty(), "{among:?} among the songs:\n{text}");
+        assert!(text.contains("[[lyrics.out]]"), "{text}");
+        assert!(text.contains("[[cover.out]]"), "{text}");
     }
 
     #[test]

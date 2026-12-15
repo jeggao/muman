@@ -345,7 +345,10 @@ fn mib(v: &Value) -> Option<Value> {
 
 /// A `[[trigger]]` as edition 7 read it: a song with a source from any
 /// of `from`, and none from `find`, looked `find` up while `when` held.
+/// One with `from = []` matched no song, so it never fired.
 struct Trigger {
+    /// Where the list has it, as `trigger 3`.
+    what: String,
     from: Vec<Provider>,
     find: Provider,
     when: String,
@@ -422,26 +425,39 @@ fn read_trigger(t: &Table, what: &str) -> Result<Trigger> {
             .to_string(),
     };
     condition(&when).with_context(|| what.to_string())?;
-    Ok(Trigger { from, find, when })
+    Ok(Trigger {
+        what: what.to_string(),
+        from,
+        find,
+        when,
+    })
 }
 
 /// What `mine`, the triggers finding `p`, set of `[providers.<p>]`, with
 /// how they are named in the notice.
 fn settings_of(p: Provider, mine: &[&Trigger]) -> Result<(String, Vec<(&'static str, Value)>)> {
     let mut set: Vec<(&str, Value)> = Vec::new();
-    let Some(first) = mine.first() else {
+    let (fired, never): (Vec<&Trigger>, Vec<&Trigger>) =
+        mine.iter().copied().partition(|t| !t.from.is_empty());
+    let Some(first) = fired.first() else {
         // Every song skipped, not the provider turned off, which would stop
         // what it found before being fetched again, and AcoustID with
         // MusicBrainz.
         set.push(("skip", [EVERY_SONG].into_iter().collect()));
-        return Ok((format!("no trigger finds {p}"), set));
+        let said = if never.is_empty() {
+            format!("no trigger finds {p}")
+        } else {
+            let what: Vec<&str> = never.iter().map(|t| t.what.as_str()).collect();
+            format!("{}: from = [], find = \"{p}\"", what.join(", "))
+        };
+        return Ok((said, set));
     };
-    let same: Vec<&&Trigger> = mine.iter().filter(|t| t.when == first.when).collect();
+    let same: Vec<&&Trigger> = fired.iter().filter(|t| t.when == first.when).collect();
     let mut from: Vec<Provider> = same.iter().flat_map(|t| t.from.clone()).collect();
     from.sort();
     from.dedup();
     let mut said = format!("find = \"{p}\", when = \"{}\"", first.when);
-    if same.len() < mine.len() {
+    if same.len() < fired.len() {
         said = format!("{said}; its other triggers' conditions are dropped");
     }
     let built_in = BUILT_IN.iter().any(|(f, find, when)| {
@@ -486,9 +502,10 @@ fn settings_of(p: Provider, mine: &[&Trigger]) -> Result<(String, Vec<(&'static 
 /// skipping songs that have what the condition asked for; a `from` that
 /// leaves out a source's provider skips the songs with none of `from`. A
 /// trigger as the built-in one writes nothing, so the provider takes
-/// today's default. A provider no trigger found was never looked up, and
-/// skips every song; of a provider several found, the first trigger's
-/// condition is kept.
+/// today's default. A trigger from no provider, `from = []`, never fired,
+/// so it counts as unwritten. A provider no trigger found was never looked
+/// up, and skips every song; of a provider several found, the first
+/// trigger's condition is kept.
 fn triggers(doc: &mut DocumentMut) -> Result<Vec<Renamed>> {
     let Some(list) = doc.get("trigger") else {
         return Ok(Vec::new());

@@ -516,6 +516,38 @@ fn a_provider_no_trigger_finds_skips_every_song_and_a_condition_of_another_skips
 }
 
 #[test]
+fn a_trigger_from_no_provider_never_fired_and_is_named() {
+    let (lines, notes) = rewritten(
+        "[[trigger]]\nfrom = \"manual\"\nfind = \"coverart\"\nwhen = \"always\"\n\
+         [[trigger]]\nfrom = []\nfind = \"lrclib\"\nwhen = \"no-lyrics\"\n",
+    );
+    assert!(
+        lines.contains(&"lrclib.skip = [\"key::.\"]".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("trigger 2: from = [], find = \"lrclib\"")),
+        "{notes:?}"
+    );
+    let (lines, notes) = rewritten(
+        "[[trigger]]\nfrom = []\nfind = \"coverart\"\nwhen = \"no-album\"\n\
+         [[trigger]]\nfrom = \"manual\"\nfind = \"coverart\"\nwhen = \"always\"\n",
+    );
+    assert!(
+        lines.contains(&"coverart.skip = [\"^from:manual\"]".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("[trigger] `find = \"coverart\", when = \"always\"` is")),
+        "{notes:?}"
+    );
+}
+
+#[test]
 fn a_trigger_list_beside_the_settings_it_becomes_is_refused() {
     let mut d = doc("version = 1\n[providers.lrclib]\nuntil = \"lyrics:yes\"\n\
          [[trigger]]\nfrom = \"manual\"\nfind = \"lrclib\"\nwhen = \"always\"\n");
