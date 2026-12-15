@@ -107,9 +107,17 @@ fn measured_by(quality: &str) -> String {
     format!("{quality}+{}+{}", fingerprint::METHOD, probe::METHOD)
 }
 
+/// [`method`] before an excerpt's samples were cleaned and its frames
+/// bounded: facts it made hold, unless their audio decoded a sample that
+/// is no number or past `LOUDEST`, or runs past `quality::MOST_RATE`
+/// ([`Facts::unclean`]).
+fn before_clean() -> String {
+    measured_by(quality::BEFORE_CLEAN)
+}
+
 /// [`method`] before each channel's DC offset was taken out of real
 /// stereo: facts it made hold, unless their audio measured near mono in
-/// two channels or more.
+/// two channels or more, or as [`before_clean`]'s do not.
 fn before_dc() -> String {
     measured_by(quality::BEFORE_DC)
 }
@@ -320,9 +328,12 @@ impl Facts {
         let lossy = self.audio.as_ref().is_some_and(|a| !a.is_lossless());
         let clips = self.clips();
         let mono = self.near_mono();
-        let before = |method: String| self.method == method && !self.undecoded() && !mono;
+        let unclean = self.unclean();
+        let before =
+            |method: String| self.method == method && !self.undecoded() && !mono && !unclean;
         self.method == method()
-            || self.method == before_dc() && !mono
+            || self.method == before_clean() && !unclean
+            || self.method == before_dc() && !mono && !unclean
             || before(before_whole_files())
             || before(before_tiff())
             || before(before_unclipped()) && !clips
@@ -409,6 +420,23 @@ impl Facts {
             a.channels > 1
                 && a.quality
                     .is_some_and(|q| q.incoherence < 10.0 * quality::STEREO_INCOHERENCE)
+        })
+    }
+
+    /// Whether its audio decoded a sample that is no number, as its
+    /// integrity measure counts them, or past
+    /// [`crate::analysis::LOUDEST`], as its loudness measure's sample peak
+    /// shows, or runs past [`quality::MOST_RATE`]: excerpts of it measured
+    /// otherwise before [`quality::METHOD`].
+    fn unclean(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| {
+            let unfinite = (a.analysis.integrity.as_ref())
+                .and_then(|m| m.value.as_ref())
+                .is_some_and(|m| m.unfinite > 0);
+            let past = (a.analysis.loudness.as_ref())
+                .and_then(|m| m.value.as_ref())
+                .is_some_and(|m| m.sample_peak > f64::from(analysis::LOUDEST));
+            unfinite || past || a.sample_rate > quality::MOST_RATE
         })
     }
 
@@ -1479,7 +1507,8 @@ fn media<R: Runner>(
         }
         for (n, start) in segment_starts(probed.duration).into_iter().enumerate() {
             let path = scratch.join(format!("segment{n}"));
-            inputs.push(Input::new(quality::segment_input(start), &located.path));
+            let input = quality::segment_input(start, a.sample_rate);
+            inputs.push(Input::new(input, &located.path));
             outputs.push((
                 Output::new(quality::segment_output(inputs.len() - 1, a.index), &path),
                 Measured::Segment(path),
@@ -1768,7 +1797,10 @@ fn measure_segments<R: Runner>(
 ) -> Vec<quality::Segment> {
     let inputs: Vec<Input> = starts
         .iter()
-        .map(|start| Input::new(quality::segment_input(*start), &located.path))
+        .map(|start| {
+            let input = quality::segment_input(*start, audio.sample_rate);
+            Input::new(input, &located.path)
+        })
         .collect();
     let paths: Vec<PathBuf> = (0..starts.len())
         .map(|n| scratch.join(format!("held{n}")))

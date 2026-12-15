@@ -21,6 +21,8 @@ use std::cell::RefCell;
 use realfft::RealFftPlanner;
 pub use rustfft::num_complex::Complex64;
 
+use crate::analysis::clean;
+
 /// The rate every copy is compared at: one timeline for copies at any
 /// rate, and the highest rate most lossy copies carry.
 pub const RATE: u32 = 48_000;
@@ -32,16 +34,16 @@ pub const FS: f64 = 48_000.0;
 pub type Frames = Vec<[f64; 2]>;
 
 /// The frames of 32-bit little-endian float samples in two channels, as
-/// ffmpeg writes `f32le`; a trailing partial frame is dropped.
+/// ffmpeg writes `f32le`, each sample as [`crate::analysis::clean`] takes
+/// it; a trailing partial frame is dropped.
 #[must_use]
 pub fn frames_of_f32le(bytes: &[u8]) -> Frames {
     let (frames, _) = bytes.as_chunks::<8>();
+    let sample = |bytes: [u8; 4]| f64::from(clean(f32::from_le_bytes(bytes)));
     frames
         .iter()
         .map(|&[l0, l1, l2, l3, r0, r1, r2, r3]| {
-            let left = f32::from_le_bytes([l0, l1, l2, l3]);
-            let right = f32::from_le_bytes([r0, r1, r2, r3]);
-            [f64::from(left), f64::from(right)]
+            [sample([l0, l1, l2, l3]), sample([r0, r1, r2, r3])]
         })
         .collect()
 }
@@ -402,5 +404,18 @@ mod tests {
             "a partial frame is dropped"
         );
         assert_eq!(mid(&[[0.5, -0.25]]), [0.125]);
+    }
+
+    #[test]
+    fn samples_no_number_or_past_the_loudest_read_cleaned() {
+        let mut bytes = Vec::new();
+        for v in [f32::NAN, 2.0, f32::INFINITY, -1e30, 0.5, f32::NEG_INFINITY] {
+            bytes.extend(v.to_le_bytes());
+        }
+        let loudest = f64::from(crate::analysis::LOUDEST);
+        assert_eq!(
+            frames_of_f32le(&bytes),
+            [[0.0, 2.0], [0.0, -loudest], [0.5, 0.0]]
+        );
     }
 }

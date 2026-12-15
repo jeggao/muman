@@ -303,6 +303,33 @@ fn a_failed_measure_costs_only_itself() {
 }
 
 #[test]
+fn an_excerpt_runs_no_more_frames_whatever_rate_its_header_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Lantern Weather.flac");
+    let json = r#"{"streams": [{"index": 0, "codec_type": "audio", "codec_name": "flac",
+        "sample_rate": "50000000", "channels": 2, "duration": "200.0"}],
+        "format": {"format_name": "flac", "duration": "200.0"}}"#;
+    let fake = Fake::default().probe(".flac", json);
+    gather(&fake, &source, &dir.path().join("scratch"), &[]).unwrap();
+    let seconds: Vec<f64> = fake
+        .calls()
+        .iter()
+        .flat_map(|call| {
+            call.windows(2)
+                .filter(|w| w[0] == "-t")
+                .map(|w| w[1].parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(seconds.len(), 3, "{:#?}", fake.calls());
+    let most = quality::SEGMENT_SECONDS * 384_000.0;
+    assert!(
+        seconds.iter().all(|s| s * 50e6 <= most + 1.0),
+        "{seconds:?}"
+    );
+}
+
+#[test]
 fn a_standalone_lrc_is_lyrics_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = located(dir.path(), "x.lrc");
@@ -369,6 +396,56 @@ fn facts_of_the_measure_before_hold_unless_they_found_no_sound() {
     assert!(f.holds_for(&source.rev()));
     f.audio.as_mut().unwrap().quality = None;
     assert!(!f.holds_for(&source.rev()), "measured again");
+}
+
+#[test]
+fn facts_of_older_measures_hold_unless_their_audio_held_what_is_now_cleaned_or_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    let measured = |method: String| {
+        let mut f = Facts::unreadable(source.rev());
+        f.method = method;
+        f.audio = Some(AudioFacts {
+            quality: Some(AudioQuality {
+                bandwidth_hz: 20_437.0,
+                incoherence: 0.5,
+                clipping: 0.0,
+                bits: 16,
+            }),
+            codec: "flac".into(),
+            sample_rate: 96_000,
+            ..AudioFacts::default()
+        });
+        f
+    };
+    for method in [before_clean(), before_dc(), before_sound()] {
+        let held = measured(method.clone());
+        assert!(held.holds_for(&source.rev()), "{method}");
+        let mut unfinite = held.clone();
+        unfinite.audio.as_mut().unwrap().analysis.integrity = Some(analysis::Measured {
+            method: integrity::METHOD.into(),
+            value: integrity::measure(Some(48_000), 48_000, 3, &Found::default()),
+        });
+        assert!(!unfinite.holds_for(&source.rev()), "{method}: no number");
+        let mut loud = held.clone();
+        loud.audio.as_mut().unwrap().analysis.loudness = Some(analysis::Measured {
+            method: crate::loudness::BEFORE_LOUDEST.into(),
+            value: Some(crate::loudness::Measure {
+                momentary: crate::loudness::Histogram::default(),
+                short_term: crate::loudness::Histogram::default(),
+                true_peak: 1e10,
+                sample_peak: 1e10,
+                opus_gain: 0,
+            }),
+        });
+        assert!(!loud.holds_for(&source.rev()), "{method}: past the loudest");
+        let mut fast = held;
+        fast.audio.as_mut().unwrap().sample_rate = 705_600;
+        assert!(
+            !fast.holds_for(&source.rev()),
+            "{method}: past the most rate"
+        );
+    }
 }
 
 #[test]
@@ -1049,7 +1126,7 @@ fn quality_pictures() -> Vec<(Vec<u8>, u32, u32)> {
 /// [`quality_pictures`], of a graymap transparent in places, and of one
 /// past what [`quality::MOST_PIXELS`] allows, with [`quality::METHOD`].
 const QUALITY_WRITTEN: (&str, &str) = (
-    "quality/15",
+    "quality/16",
     "049a38d3382830b8f804eb9970280108e8557bdb697c20f1613c5b2bdd199cb3",
 );
 

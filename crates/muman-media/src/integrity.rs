@@ -691,7 +691,9 @@ mod tests {
     /// a 16th past the bytes its Xing or Info tag states for guessed, as
     /// ffmpeg's is. Version 8 records whether a format is held to the
     /// sample. Version 9 measures as 8 did, from a stream written with no
-    /// tags.
+    /// tags, and from probes that read a WAVE or CAF header by its first
+    /// `fmt` or `desc` chunk alone, as ffmpeg does, and a CAF stating more
+    /// frames than 64 bits hold as stating none.
     const WRITTEN: (&str, &str) = (
         "integrity/9",
         "889b9baced99efca16dfca2003baf58a7bfedb8e76da0791ec2c2eef69c0ffc7",

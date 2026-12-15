@@ -9,7 +9,11 @@
 //! in silence, as on a track whose song ends long before a hidden one, they
 //! are taken again at a quarter, half and three quarters of the seconds
 //! that sound, as the whole decode of [`crate::analysis`] found them, so a
-//! source with any sound is never judged to have none.
+//! source with any sound is never judged to have none. Their samples are
+//! taken as the whole decode takes them ([`crate::analysis::clean`]), and
+//! what they cost is bound by their frames, never by a number a header or
+//! a sample states: past [`MOST_RATE`], an excerpt runs no more frames
+//! than at it.
 //!
 //! - **Bandwidth.** Where a lowpass cuts the sound off: the top of the
 //!   lowest wall of bands standing 20 dB above all bands past a short
@@ -107,6 +111,7 @@
 //!   boundaries than halfway between them. Halfway shares the boundary's
 //!   parity, so the pattern a 2× upscale leaves cancels out.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -118,7 +123,15 @@ pub const SOFT_COVER: u32 = 500;
 
 /// Names the measures and their constants; facts measured by another
 /// are measured again, so changing anything below means changing this.
-pub const METHOD: &str = "quality/15";
+pub const METHOD: &str = "quality/16";
+/// The method before an excerpt's samples were taken as
+/// [`crate::analysis::clean`] makes them, and an excerpt and the lag
+/// between its channels were bounded past [`MOST_RATE`]: what it measured
+/// holds, unless the audio decoded a sample that is no number or stands
+/// past [`crate::analysis::LOUDEST`], as its integrity and loudness
+/// measures show, or runs past [`MOST_RATE`]; other audio and pictures
+/// measure as they did.
+pub const BEFORE_CLEAN: &str = "quality/15";
 /// The method before each channel's DC offset was taken out of real
 /// stereo: what it measured holds for audio in one channel, and for audio
 /// it measured at least ten times as incoherent as
@@ -162,8 +175,17 @@ pub const BEFORE_ALPHA: &str = "quality/8";
 /// picture as [`BEFORE_ALPHA`]'s does not hold.
 pub const BEFORE_SOUND: &str = "quality/7";
 
-/// Seconds of audio measured at each of [`SEGMENTS`].
+/// Seconds of audio measured at each of [`SEGMENTS`], at a rate up to
+/// [`MOST_RATE`].
 pub const SEGMENT_SECONDS: f64 = 8.0;
+/// The highest rate audio is measured at in full: past it, an excerpt
+/// runs as many frames as [`SEGMENT_SECONDS`] do at it, and its channels
+/// are compared within the samples [`STEREO_LAG`] holds at it. DXD runs at
+/// 352.8 kHz, as DSD64 decodes. A header states any rate it likes and
+/// ffmpeg decodes at it: a WAV of 8 MB stating 50 MHz looked 40 ms long,
+/// so one excerpt held it whole, and its channels were compared at
+/// 100,001 lags, which ran for minutes.
+pub const MOST_RATE: u32 = 384_000;
 /// Where the audio is measured, as shares of its length.
 pub const SEGMENTS: [f64; 3] = [0.25, 0.5, 0.75];
 
@@ -497,17 +519,19 @@ fn real(n: usize) -> f64 {
     n as f64
 }
 
-/// The ffmpeg input options that read one measured segment, from
-/// `start`: seeking on the input decodes only the segment, where seeking
-/// on the output decoded all that came before it, and every segment of a
-/// long file held in memory at once.
+/// The ffmpeg input options that read one measured segment of audio at
+/// `sample_rate`, from `start`: seeking on the input decodes only the
+/// segment, where seeking on the output decoded all that came before it,
+/// and every segment of a long file held in memory at once. Past
+/// [`MOST_RATE`], it runs the frames [`SEGMENT_SECONDS`] run at that rate.
 #[must_use]
-pub fn segment_input(start: f64) -> Vec<OsString> {
+pub fn segment_input(start: f64, sample_rate: u32) -> Vec<OsString> {
+    let seconds = SEGMENT_SECONDS * f64::from(MOST_RATE) / f64::from(sample_rate.max(MOST_RATE));
     [
         "-ss".to_string(),
         format!("{start:.3}"),
         "-t".to_string(),
-        format!("{SEGMENT_SECONDS}"),
+        format!("{seconds}"),
     ]
     .into_iter()
     .map(OsString::from)
@@ -630,11 +654,15 @@ impl Default for Segment {
 }
 
 impl Segment {
-    /// `samples` of `channels` interleaved; a frame cut short is dropped.
+    /// `samples` of `channels` interleaved, each as
+    /// [`crate::analysis::clean`] takes it; a frame cut short is dropped.
     #[must_use]
     pub fn new(channels: usize, mut samples: Vec<f32>) -> Self {
         let channels = channels.max(1);
         samples.truncate(samples.len() / channels * channels);
+        for sample in &mut samples {
+            *sample = crate::analysis::clean(*sample);
+        }
         Self { channels, samples }
     }
 
@@ -706,7 +734,7 @@ pub fn audio(segments: &[Segment], sample_rate: u32, headroom: bool) -> Option<A
     if peak == 0.0 {
         return None;
     }
-    let reach = (f64::from(sample_rate) * STEREO_LAG).round() as usize;
+    let reach = (f64::from(sample_rate.min(MOST_RATE)) * STEREO_LAG).round() as usize;
     let incoherence = if segments.iter().all(|s| s.channels == 1) {
         0.0
     } else {
@@ -816,35 +844,45 @@ fn correlate(a: &[f64], b: &[f64], cross: &mut [f64]) {
 }
 
 /// The share of samples from the valley under a pile-up up, as
-/// [`PILE_FROM`] describes; zero when there is none.
+/// [`PILE_FROM`] describes; zero when there is none. Levels are binned up
+/// to the peak, but only the bins a sample falls in are held, so a peak
+/// far past full scale costs no more than one at it: one of 1e10 asked
+/// for 8 TB.
 fn pile_up(segments: &[Segment], peak: f32, total: usize) -> f64 {
     let lowest = PILE_FROM - PILE_REACH;
     let peak = f64::from(peak);
     if peak <= PILE_FROM || total == 0 {
         return 0.0;
     }
-    let bins = ((peak - lowest) / PILE_BIN).ceil() as usize + 1;
-    let mut counts = vec![0_usize; bins];
+    let bins = (((peak - lowest) / PILE_BIN).ceil() as usize).saturating_add(1);
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     for x in segments.iter().flat_map(|s| &s.samples) {
         let a = f64::from(x.abs());
         if a >= lowest {
-            counts[(((a - lowest) / PILE_BIN) as usize).min(bins - 1)] += 1;
+            *counts
+                .entry((((a - lowest) / PILE_BIN) as usize).min(bins - 1))
+                .or_default() += 1;
         }
     }
+    let count = |bin: usize| counts.get(&bin).copied().unwrap_or(0);
     let reach = (PILE_REACH / PILE_BIN).round() as usize;
-    let Some(top) = (reach..bins).max_by_key(|b| counts[*b]) else {
+    // A bin no sample falls in holds none, so the fullest is one held.
+    let Some((&top, &held)) = counts.range(reach..).max_by_key(|(_, c)| **c) else {
         return 0.0;
     };
-    let held = real(counts[top]);
+    let held = real(held);
     let overshoot = (PILE_OVERSHOOT / PILE_BIN).round() as usize;
-    let falls = counts
-        .get(top + overshoot..)
-        .is_some_and(|above| above.iter().any(|c| real(*c) * PILE_RISE <= held));
-    let valley = (top - reach..top).min_by_key(|b| counts[*b]).unwrap_or(top);
-    if held < PILE_SHARE * real(total) || !falls || real(counts[valley]) * PILE_RISE > held {
+    let above = top + overshoot;
+    let falls = above < bins
+        && (counts.range(above..).count() < bins - above
+            || counts
+                .range(above..)
+                .any(|(_, c)| real(*c) * PILE_RISE <= held));
+    let valley = (top - reach..top).min_by_key(|b| count(*b)).unwrap_or(top);
+    if held < PILE_SHARE * real(total) || !falls || real(count(valley)) * PILE_RISE > held {
         return 0.0;
     }
-    real(counts[valley..].iter().sum()) / real(total)
+    real(counts.range(valley..).map(|(_, c)| c).sum()) / real(total)
 }
 
 fn clipped_samples(channel: impl Iterator<Item = f32>, level: f32) -> usize {
@@ -1659,6 +1697,63 @@ mod tests {
         let hot = filtered(&hot, rate, |f| if f > 16_000.0 { 0.0 } else { 1.0 });
         let q = audio(&[stereo(&hot, &hot)], 48_000, false).unwrap();
         assert_eq!(q.clipping_bucket(CUTOFFS), 0, "{q:?}");
+    }
+
+    #[test]
+    fn a_pile_up_is_counted_in_the_levels_its_samples_hold_whatever_the_peak() {
+        let rate = 48_000.0;
+        let music = shaped(FFT * 40, rate, |f| if f > 8000.0 { 0.0 } else { 1.0 });
+        let peak = music.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let clipped: Vec<f64> = music
+            .iter()
+            .map(|v| (v / peak * 1.6).clamp(-1.0, 1.0))
+            .collect();
+        let smeared = filtered(&clipped, rate, |f| if f > 16_000.0 { 0.0 } else { 1.0 });
+        let segments = [stereo(&smeared, &smeared)];
+        let total = segments[0].samples.len();
+        let held = segments[0]
+            .samples
+            .iter()
+            .fold(0.0_f32, |m, x| m.max(x.abs()));
+        let piled = pile_up(&segments, held, total);
+        assert!(piled > 0.0, "{piled}");
+        assert_eq!(
+            pile_up(&segments, f32::MAX, total).to_bits(),
+            piled.to_bits(),
+            "no histogram is as wide as the peak"
+        );
+    }
+
+    #[test]
+    fn samples_no_number_or_past_the_loudest_measure_as_cleaned() {
+        let tone: Vec<f32> = (0..FFT * 8)
+            .map(|i| 0.3 * (real(i) * 0.05).sin() as f32)
+            .collect();
+        let loudest = crate::analysis::LOUDEST;
+        let (mut broken, mut cleaned) = (tone.clone(), tone);
+        for (at, bad, clean) in [
+            (1000, f32::INFINITY, 0.0),
+            (2000, f32::NAN, 0.0),
+            (3000, 1e10, loudest),
+            (4000, -f32::MAX, -loudest),
+        ] {
+            broken[at] = bad;
+            cleaned[at] = clean;
+        }
+        for headroom in [false, true] {
+            assert_eq!(
+                audio(&[Segment::new(1, broken.clone())], 48_000, headroom),
+                audio(&[Segment::new(1, cleaned.clone())], 48_000, headroom),
+            );
+        }
+    }
+
+    #[test]
+    fn mono_in_two_channels_is_mono_at_any_rate_a_header_states() {
+        // At 50 MHz, 1 ms is 50,000 samples, more than half the excerpt.
+        let n = noise(FFT * 20, 4);
+        let q = audio(&[stereo(&n, &n)], 50_000_000, false).unwrap();
+        assert!(!q.is_stereo(STEREO_INCOHERENCE), "{q:?}");
     }
 
     #[test]

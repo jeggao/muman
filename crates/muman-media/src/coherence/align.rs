@@ -198,12 +198,16 @@ fn round3(x: f64) -> f64 {
 
 /// The anchor: the copy best correlated with the rest, then the longest,
 /// as a short excerpt must never set the timeline, then by content key.
+/// Scores are ordered totally, so one that is no number ties with its
+/// like and the rest still decide, whatever order the copies come in.
 fn pick_anchor(score: &[f64], lens: &[usize], keys: &[String]) -> usize {
     let mut best = 0;
     for i in 1..score.len() {
-        let a = (round3(score[i]), lens[i], &keys[i]);
-        let b = (round3(score[best]), lens[best], &keys[best]);
-        if a > b {
+        let order = round3(score[i])
+            .total_cmp(&round3(score[best]))
+            .then(lens[i].cmp(&lens[best]))
+            .then(keys[i].cmp(&keys[best]));
+        if order.is_gt() {
             best = i;
         }
     }
@@ -1128,6 +1132,15 @@ pub fn align_segments(xs: &[Frames], max_span_s: f64, seg_s: f64) -> (Vec<Segmen
 mod tests {
     use super::super::fixtures::{music, sped};
     use super::*;
+
+    #[test]
+    fn the_anchor_is_the_same_copy_whatever_order_scores_of_no_number_come_in() {
+        let keys = ["a".to_string(), "b".to_string()];
+        let tied = [f64::NAN, f64::NAN];
+        assert_eq!(pick_anchor(&tied, &[100, 200], &keys), 1, "the longer");
+        assert_eq!(pick_anchor(&tied, &[200, 100], &keys), 0, "the longer");
+        assert_eq!(pick_anchor(&[0.5, 0.9], &[200, 100], &keys), 1);
+    }
 
     #[test]
     fn a_song_decimated_as_it_streams_is_its_mid_decimated_whole() {

@@ -166,7 +166,7 @@ fn the_decode_asks_for_two_channels_at_48_khz() {
 /// What the gate finds of a copy with each fault beside a whole one and
 /// another transfer, with [`VERSION`].
 const WRITTEN: (&str, &str) = (
-    "gate/1",
+    "gate/2",
     "e6ab935cd49805965faf4b27292e8ac2c1415df094a114979189b09294071271",
 );
 
@@ -225,4 +225,22 @@ fn a_copy_s_level_read_as_it_streams_is_its_mono_s() {
         .collect();
     let streamed: Vec<u64> = env(&x).into_iter().map(f64::to_bits).collect();
     assert_eq!(streamed, whole);
+}
+
+#[test]
+fn a_copy_holding_no_number_first_or_last_never_hangs_the_gate() {
+    let x = music(5.0, 31);
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut broken = noisy(&x, 0.001, 7);
+        broken[1000][0] = bad;
+        for copies in [
+            vec![broken.clone(), x.clone()],
+            vec![x.clone(), broken.clone()],
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(analyze(copies)));
+            let found = rx.recv_timeout(std::time::Duration::from_secs(120));
+            assert!(found.is_ok(), "{bad}: the gate did not return");
+        }
+    }
 }

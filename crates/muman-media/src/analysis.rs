@@ -33,6 +33,16 @@
 //! says nothing of the file and records nothing: [`crate::facts`] fails
 //! the measure, and the next run takes it again.
 //!
+//! Every decoded sample is taken as [`clean`] makes it, here, in the
+//! excerpts [`crate::quality`] measures and in the copies [`crate::gate`]
+//! compares, so each reader of decoded audio measures the same samples:
+//! one that is no number, NaN or infinite, as silence, and one past
+//! [`LOUDEST`] as that loud. ffmpeg passes a float file's samples through
+//! as it holds them, and a damaged one holds any number: a NaN read as a
+//! level hung the gate, an infinite sample sized a histogram past what
+//! memory holds, and samples of 3e38 summed past what an `f32` holds in
+//! the true-peak filter, a peak no store keeps.
+//!
 //! What a source gets, and what each step of a song's writing does with
 //! it, sits in four layers, each one place for what joins it later:
 //!
@@ -62,6 +72,26 @@ use serde::{Deserialize, Serialize};
 use crate::dynamics;
 use crate::integrity;
 use crate::loudness;
+
+/// The loudest a decoded sample is taken to stand: 120 dB past full
+/// scale. Float audio holds samples past full scale, a master a few
+/// decibels and a lossy decode's overshoot less, and no recording stands
+/// within 60 dB of this. A sample past it is taken as this loud, where no
+/// reader tells a louder one apart: [`crate::dynamics`] counts every
+/// frame past its ceiling alike, and `loudness::Level` takes a peak past
+/// 4,295 times full scale, more millionths than 32 bits hold, for none.
+pub const LOUDEST: f32 = 1e6;
+
+/// A decoded sample as every measure takes it: one that is no number,
+/// NaN or infinite, as silence, and one past [`LOUDEST`] as that loud.
+#[must_use]
+pub fn clean(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-LOUDEST, LOUDEST)
+    } else {
+        0.0
+    }
+}
 
 /// What is analyzed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,9 +147,9 @@ pub struct Analysis {
 
 impl Analysis {
     /// The kinds of `wanted` this analysis lacks, or holds by another
-    /// method, or found nothing of in a stream that
-    /// [`integrity::BEFORE_UNTAGGED`] read nothing of. An integrity
-    /// measure by that method that found a value stands.
+    /// method whose measure does not stand for today's, or found nothing
+    /// of in a stream that [`integrity::BEFORE_UNTAGGED`] read nothing of.
+    /// An integrity measure by that method that found a value stands.
     #[must_use]
     pub fn stale(&self, wanted: &[Kind]) -> Vec<Kind> {
         let unread_before = self
@@ -135,21 +165,26 @@ impl Analysis {
                     Kind::Integrity => method_found(self.integrity.as_ref()),
                     Kind::Dynamics => method_found(self.dynamics.as_ref()),
                 };
-                let stands = method == Some(kind.method())
-                    || (kind == Kind::Integrity
-                        && method == Some(integrity::BEFORE_UNTAGGED)
-                        && found);
+                let stands = match kind {
+                    Kind::Loudness => self.loudness.as_ref().is_some_and(loudness::holds),
+                    Kind::Integrity => {
+                        method == Some(kind.method())
+                            || (method == Some(integrity::BEFORE_UNTAGGED) && found)
+                    }
+                    Kind::Dynamics => method == Some(kind.method()),
+                };
                 !stands || (unread_before && !found)
             })
             .collect()
     }
 
-    /// The loudness measured, if it was by today's method.
+    /// The loudness measured, if it was by today's method or holds as one
+    /// by it ([`loudness::holds`]).
     #[must_use]
     pub fn loudness(&self) -> Option<&loudness::Measure> {
         self.loudness
             .as_ref()
-            .filter(|m| m.method == loudness::METHOD)
+            .filter(|m| loudness::holds(m))
             .and_then(|m| m.value.as_ref())
     }
 
@@ -221,7 +256,7 @@ pub struct Stream {
 
 /// One kind of analysis under way.
 pub trait Analyzer {
-    /// Whole frames, interleaved, every sample finite.
+    /// Whole frames, interleaved, every sample [`clean`].
     fn take(&mut self, frames: &[f32]);
     /// The measure, into its field of `into`.
     fn finish(self: Box<Self>, into: &mut Analysis);
@@ -408,12 +443,8 @@ impl Pass {
         self.frames
             .extend(self.carry[..whole].as_chunks::<4>().0.iter().map(|b| {
                 let s = f32::from_le_bytes(*b);
-                if s.is_finite() {
-                    s
-                } else {
-                    unfinite += 1;
-                    0.0
-                }
+                unfinite += u64::from(!s.is_finite());
+                clean(s)
             }));
         self.unfinite += unfinite;
         self.carry.drain(..whole);
@@ -704,6 +735,47 @@ mod tests {
         assert_eq!(a.integrity().unwrap().span, Some((0.0, 3.0)));
         assert_eq!(a.integrity().unwrap().damage(), None);
         assert!(a.loudness().is_some(), "every analyzer saw finite samples");
+    }
+
+    #[test]
+    fn a_sample_past_the_loudest_is_that_loud_and_counts_as_a_number() {
+        let mut samples = sine(8000, 1, 440.0, 0.5, 2.0);
+        samples[100] = 1e10;
+        samples[200] = -3e38;
+        let mut p = Pass::new(vec![Kind::Integrity, Kind::Loudness]);
+        p.take(&wav(8000, 1, None, &samples));
+        let a = p.finish(&none());
+        assert_eq!(a.integrity().unwrap().unfinite, 0);
+        let peak = a.loudness().unwrap().sample_peak;
+        assert_eq!(peak.to_bits(), f64::from(LOUDEST).to_bits(), "{peak}");
+    }
+
+    #[test]
+    fn a_loudness_of_the_method_before_holds_unless_a_sample_passed_the_loudest() {
+        let measured = |peak: f64| {
+            Some(Measured {
+                method: loudness::BEFORE_LOUDEST.into(),
+                value: Some(loudness::Measure {
+                    momentary: loudness::Histogram::default(),
+                    short_term: loudness::Histogram::default(),
+                    true_peak: peak,
+                    sample_peak: peak,
+                    opus_gain: 0,
+                }),
+            })
+        };
+        let held = Analysis {
+            loudness: measured(0.9),
+            ..Analysis::default()
+        };
+        assert!(held.loudness().is_some());
+        assert_eq!(held.stale(&[Kind::Loudness]), [] as [Kind; 0]);
+        let past = Analysis {
+            loudness: measured(1e10),
+            ..Analysis::default()
+        };
+        assert!(past.loudness().is_none());
+        assert_eq!(past.stale(&[Kind::Loudness]), [Kind::Loudness]);
     }
 
     #[test]

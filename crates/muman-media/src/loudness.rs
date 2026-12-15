@@ -15,12 +15,14 @@
 //! Peaks are the highest over the channels. True peaks are oversampled
 //! by `TruePeak`, the crate's 48-tap polyphase filter to the bit: four
 //! times below 96 kHz, twice below 192 kHz, and at 192 kHz and above the
-//! sample peak stands for it, as in the crate. The crate filters every
-//! sample, and on a decode it cost more than the loudness itself; the
-//! filter's output can be at most the loudest sample in its window times
-//! the sum of a phase's absolute coefficients, so a run of frames that
-//! loud or quieter than the peak so far is skipped, and music is nearly
-//! always that far under its peak.
+//! sample peak stands for it, as in the crate. Its sums, in `f32` as the
+//! crate's, stay finite, as no sample it is given stands past
+//! [`crate::analysis::LOUDEST`]. The crate filters every sample, and on a
+//! decode it cost more than the loudness itself; the filter's output can
+//! be at most the loudest sample in its window times the sum of a phase's
+//! absolute coefficients, so a run of frames that loud or quieter than
+//! the peak so far is skipped, and music is nearly always that far under
+//! its peak.
 //!
 //! Channels are weighed by the speakers the decoder names: the LFE not
 //! at all, side, back and rear-top channels by 1.41 as BS.1770 weighs
@@ -134,7 +136,23 @@ pub enum GainScope {
 
 /// Names the meter and its constants; a measure by another is measured
 /// again, so changing anything below means changing this.
-pub const METHOD: &str = "loudness/1";
+pub const METHOD: &str = "loudness/2";
+/// The method before a sample past [`crate::analysis::LOUDEST`] was taken
+/// as that loud: what it measured holds where its sample peak shows no
+/// sample passed it, as the two then measure alike ([`holds`]).
+pub const BEFORE_LOUDEST: &str = "loudness/1";
+
+/// Whether `measured` stands for a measure by [`METHOD`]: one by it, or by
+/// [`BEFORE_LOUDEST`] of no sample past [`crate::analysis::LOUDEST`].
+#[must_use]
+pub fn holds(measured: &Measured<Measure>) -> bool {
+    measured.method == METHOD
+        || measured.method == BEFORE_LOUDEST
+            && measured
+                .value
+                .as_ref()
+                .is_none_or(|m| m.sample_peak <= f64::from(crate::analysis::LOUDEST))
+}
 
 /// Blocks quieter than this are silence to BS.1770's gating.
 const ABSOLUTE_GATE: f64 = -70.0;
@@ -864,6 +882,23 @@ mod tests {
     }
 
     #[test]
+    fn samples_past_an_f32_s_reach_leave_peaks_that_read_back() {
+        let mut samples = sine(48_000, 1, 440.0, 0.3, 5.0);
+        samples[48_000..48_012].fill(3.0e38);
+        let m = measure(48_000, 1, None, &samples).unwrap();
+        assert!(m.true_peak.is_finite(), "{}", m.true_peak);
+        let loudest = f64::from(crate::analysis::LOUDEST);
+        assert_eq!(
+            m.sample_peak.to_bits(),
+            loudest.to_bits(),
+            "{}",
+            m.sample_peak
+        );
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Measure>(&json).unwrap(), m);
+    }
+
+    #[test]
     fn a_stereo_sine_at_minus_23_dbfs_measures_minus_23_lufs() {
         let m = measure(48_000, 2, Some(0x3), &tone(48_000, 2, -23.0, 20.0)).unwrap();
         let lufs = m.lufs().unwrap();
@@ -1068,7 +1103,7 @@ mod tests {
     /// oversampling, speaker weighting and one channel, and of silence,
     /// with [`METHOD`].
     const WRITTEN: (&str, &str) = (
-        "loudness/1",
+        "loudness/2",
         "567c8a4145d8f08ed4043e9e493b5c57dc6b5b76f2879e7a6d4ff488c600b2e8",
     );
 

@@ -43,14 +43,16 @@
 //! size its header states, and a CAF of PCM always, it estimates one from
 //! the bytes there are, which a cut never shows. A PCM WAVE of 40 s cut to
 //! 17 s read as 17 s, where the same cut of an AIFF read as 40 s. muman
-//! reads these headers itself ([`Stated::Read`]). A WAVE file states its
-//! length for PCM and float audio, whose data size over its block size is
-//! exact, but for compressed audio held in it, as MP3, only in a `fact`
-//! chunk counting its samples: without one, ffmpeg divides the data's size
-//! by the header's average byte rate, which a muxer may write as anything.
-//! An MP3 in WAVE of 90 s whose header said 27 kb/s for its 112 read as
-//! 359 s. A file of these four whose header cannot be read states nothing
-//! muman can confirm.
+//! reads these headers itself ([`Stated::Read`]), as ffmpeg reads them: a
+//! WAVE or CAF file by its first `fmt` or `desc` chunk alone, and a CAF
+//! file stating more frames than 64 bits hold as stating none. A WAVE
+//! file states its length for PCM and float audio, whose data size over
+//! its block size is exact, but for compressed audio held in it, as MP3,
+//! only in a `fact` chunk counting its samples: without one, ffmpeg
+//! divides the data's size by the header's average byte rate, which a
+//! muxer may write as anything. An MP3 in WAVE of 90 s whose header said
+//! 27 kb/s for its 112 read as 359 s. A file of these four whose header
+//! cannot be read states nothing muman can confirm.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -461,7 +463,8 @@ const WAVE_EXTENSIBLE: u16 = 0xfffe;
 
 /// The length a WAVE file states before its `data`: of PCM or float audio,
 /// the data's size over the block size, of other audio only a `fact`
-/// chunk's samples. An RF64 or BW64 file's sizes are in its `ds64` chunk.
+/// chunk's samples, by its first `fmt` chunk, as ffmpeg reads no other.
+/// An RF64 or BW64 file's sizes are in its `ds64` chunk.
 /// A RIFF file's data of no size, or of the largest, is written as one
 /// streamed, its end unknown, and ffmpeg reads it to the end of the file.
 /// A file not shaped as one states none muman can confirm.
@@ -473,7 +476,7 @@ fn wave_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
         return Ok(Stated::Unstated);
     }
     let (mut tag, mut rate, mut align) = (None, 0_u32, 0_u16);
-    let (mut samples, mut wide_data) = (0_u64, None);
+    let (mut samples, mut wide_data, mut formatted) = (0_u64, None, false);
     loop {
         let mut chunk = [0_u8; 8];
         if file.read_exact(&mut chunk).is_err() {
@@ -499,7 +502,8 @@ fn wave_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
                     Stated::Unstated
                 });
             }
-            b"fmt " => {
+            b"fmt " if !formatted => {
+                formatted = true;
                 let mut fmt = vec![0_u8; size.min(64) as usize];
                 file.read_exact(&mut fmt)?;
                 let word = |at: usize| {
@@ -548,17 +552,20 @@ fn past<F: Seek>(file: &mut F, size: u64, read: usize) -> std::io::Result<()> {
 }
 
 /// The length a CAF file states: of audio in packets of one size, as PCM,
-/// its `data` chunk's size in packets, over its `desc` chunk's rate; none
-/// where that size is unknown, the file written as a stream. Packets of
-/// many sizes, as ALAC's or AAC's, its `pakt` chunk lists, and ffmpeg
-/// reads its length from them.
+/// its `data` chunk's size in packets, over its first `desc` chunk's
+/// rate, as ffmpeg skips any later one; none where that size is unknown,
+/// the file written as a stream, or its frames run past 64 bits. Packets
+/// of many sizes, as ALAC's or AAC's, its `pakt` chunk lists, and ffmpeg
+/// reads its length from them. ffmpeg reads a packet's bytes and frames
+/// as an `int`, and refuses a file whose count past it reads negative.
 fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
     let mut head = [0_u8; 8];
     file.read_exact(&mut head)?;
     if &head[..4] != b"caff" {
         return Ok(Stated::Unstated);
     }
-    let (mut rate, mut packet_bytes, mut packet_frames) = (0.0, 0_u64, 0_u64);
+    let (mut rate, mut packet_bytes, mut packet_frames) = (0.0, 0_i64, 0_i64);
+    let mut described = false;
     loop {
         let mut chunk = [0_u8; 12];
         if file.read_exact(&mut chunk).is_err() {
@@ -568,17 +575,21 @@ fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
         size.copy_from_slice(&chunk[4..]);
         let size = i64::from_be_bytes(size);
         match &chunk[..4] {
-            b"desc" => {
+            b"desc" if !described => {
+                described = true;
                 let mut desc = [0_u8; 32];
                 file.read_exact(&mut desc)?;
                 let word = |at: usize| {
-                    u64::from(u32::from_be_bytes([
+                    i64::from(i32::from_be_bytes([
                         desc[at],
                         desc[at + 1],
                         desc[at + 2],
                         desc[at + 3],
                     ]))
                 };
+                if word(16) < 0 || word(20) < 0 {
+                    return Ok(Stated::Unstated);
+                }
                 let mut hz = [0_u8; 8];
                 hz.copy_from_slice(&desc[..8]);
                 (rate, packet_bytes, packet_frames) = (f64::from_be_bytes(hz), word(16), word(20));
@@ -587,11 +598,13 @@ fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
             b"data" if packet_bytes == 0 || packet_frames == 0 => return Ok(Stated::Probed),
             b"data" => {
                 // The data begins with an edit count; -1 is a size unknown.
-                let Some(bytes) = u64::try_from(size).ok().and_then(|s| s.checked_sub(4)) else {
+                let Some(bytes) = size.checked_sub(4).filter(|b| *b >= 0) else {
                     return Ok(Stated::Unstated);
                 };
-                let frames = bytes / packet_bytes * packet_frames;
-                return Ok(Stated::Read(frames as f64 / rate));
+                return Ok(match (bytes / packet_bytes).checked_mul(packet_frames) {
+                    Some(frames) => Stated::Read(frames as f64 / rate),
+                    None => Stated::Unstated,
+                });
             }
             _ if size < 0 => return Ok(Stated::Unstated),
             _ => {
@@ -1023,6 +1036,74 @@ mod tests {
             "packets listed"
         );
         assert_eq!(header("caf", b"caff".to_vec()), Stated::Unstated);
+    }
+
+    /// A CAF file's header at 44.1 kHz, a `desc` chunk of each packet size
+    /// and frames a packet in turn, its data chunk `data` bytes long.
+    fn caf_described(descs: &[(u32, u32)], data: i64) -> Vec<u8> {
+        let mut file = b"caff\0\x01\0\0".to_vec();
+        for (packet_bytes, packet_frames) in descs {
+            file.extend(b"desc");
+            file.extend(32_i64.to_be_bytes());
+            file.extend(44_100.0_f64.to_be_bytes());
+            file.extend(b"lpcm");
+            for word in [0, *packet_bytes, *packet_frames, 2, 16] {
+                file.extend(word.to_be_bytes());
+            }
+        }
+        file.extend(b"data");
+        file.extend(data.to_be_bytes());
+        file.extend([0; 12]);
+        file
+    }
+
+    #[test]
+    fn a_caf_states_what_its_first_desc_says_and_overflows_nothing() {
+        let forty = 4 + 4 * 44_100 * 40;
+        assert_eq!(
+            header("caf", caf_described(&[(4, 1), (1, 2)], forty)),
+            Stated::Read(40.0),
+            "ffmpeg skips a second desc"
+        );
+        assert_eq!(
+            header(
+                "caf",
+                caf_described(&[(4, 1), (1, u32::MAX)], (1 << 40) + 4)
+            ),
+            Stated::Read(f64::from(1_u32 << 30) * 256.0 / 44_100.0),
+        );
+        assert_eq!(
+            header("caf", caf_described(&[(1, 1 << 31)], 12)),
+            Stated::Unstated,
+            "ffmpeg reads a count past its int as negative, and refuses it"
+        );
+        assert_eq!(
+            header(
+                "caf",
+                caf_described(&[(1, i32::MAX.cast_unsigned())], i64::MAX)
+            ),
+            Stated::Unstated,
+            "frames past what 64 bits hold"
+        );
+    }
+
+    #[test]
+    fn a_wave_states_what_its_first_fmt_says() {
+        let mut twice = cut_wave(44_100 * 40);
+        let mut fmt = b"fmt ".to_vec();
+        fmt.extend(16_u32.to_le_bytes());
+        fmt.extend(1_u16.to_le_bytes());
+        fmt.extend(2_u16.to_le_bytes());
+        fmt.extend(88_200_u32.to_le_bytes());
+        fmt.extend(3375_u32.to_le_bytes());
+        fmt.extend(1_u16.to_le_bytes());
+        fmt.extend(0_u16.to_le_bytes());
+        twice.splice(36..36, fmt);
+        assert_eq!(
+            header("wav", twice),
+            Stated::Read(40.0),
+            "ffmpeg reads the first fmt alone"
+        );
     }
 
     /// An ASF header holding file properties of `play` 100 ns, `preroll`

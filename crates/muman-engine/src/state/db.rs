@@ -25,6 +25,13 @@
 //! make it once: each reads the header again in the transaction that
 //! would make the tables, and the second finds them made.
 //!
+//! A value holding a number that is not finite is refused, and the save
+//! with it ([`json`]): JSON holds no such number, and `serde_json` writes
+//! one as `null`, which no `f64` reads back. Such a row was dropped at the
+//! next load without a word: a source whose true peak passed what an
+//! `f32` holds was decoded whole again on every run. The measures keep
+//! their numbers finite, so a refusal names a fault in one of them.
+//!
 //! The journal is WAL, so a reader is never blocked by a writer, and a
 //! commit waits for the disk: `synchronous` is `FULL`, with `fullfsync`
 //! on Apple platforms, whose `fsync` does not reach the disk. A writer
@@ -494,6 +501,7 @@ fn each<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
 pub(crate) struct Loaded(BTreeMap<(&'static str, String), [u8; 16]>, i64);
 
 fn json(value: &impl Serialize) -> Result<String> {
+    value.serialize(Finite)?;
     Ok(serde_json::to_string(value)?)
 }
 
@@ -723,9 +731,12 @@ fn cache_rows(state: &State) -> Result<Vec<(&'static Table, Vec<Row>)>> {
     let facts: Vec<(&SourceKey, &Facts)> = state.facts.iter().collect();
     tables.push((
         &FACTS,
-        each(&facts, |(k, f)| Ok(Row::new(vec![key(k)], Some(json(f)?))))
-            .into_iter()
-            .collect::<Result<_>>()?,
+        each(&facts, |(k, f)| {
+            let value = json(f).with_context(|| format!("keeping the facts of {k}"))?;
+            Ok(Row::new(vec![key(k)], Some(value)))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?,
     ));
     tables.push((
         &ALIGNMENTS,
@@ -1016,6 +1027,213 @@ fn delete_row(tx: &Transaction<'_>, table: &Table, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// A serializer that writes nothing, and fails on a number that is not
+/// finite.
+struct Finite;
+
+/// What [`Finite`] fails with.
+#[derive(Debug)]
+struct NotFinite(String);
+
+impl std::fmt::Display for NotFinite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFinite {}
+
+impl serde::ser::Error for NotFinite {
+    fn custom<T: std::fmt::Display>(message: T) -> Self {
+        Self(message.to_string())
+    }
+}
+
+type Checked = std::result::Result<(), NotFinite>;
+
+macro_rules! finite_as_any {
+    ($($method:ident: $value:ty),*) => {
+        $(fn $method(self, _: $value) -> Checked {
+            Ok(())
+        })*
+    };
+}
+
+impl serde::Serializer for Finite {
+    type Ok = ();
+    type Error = NotFinite;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    finite_as_any!(
+        serialize_bool: bool, serialize_i8: i8, serialize_i16: i16, serialize_i32: i32,
+        serialize_i64: i64, serialize_i128: i128, serialize_u8: u8, serialize_u16: u16,
+        serialize_u32: u32, serialize_u64: u64, serialize_u128: u128, serialize_char: char,
+        serialize_str: &str, serialize_bytes: &[u8], serialize_unit_struct: &'static str
+    );
+
+    fn serialize_f32(self, value: f32) -> Checked {
+        self.serialize_f64(f64::from(value))
+    }
+
+    fn serialize_f64(self, value: f64) -> Checked {
+        if value.is_finite() {
+            Ok(())
+        } else {
+            Err(NotFinite(format!(
+                "a value holding {value}, a number that is not finite, which JSON cannot hold"
+            )))
+        }
+    }
+
+    fn serialize_none(self) -> Checked {
+        Ok(())
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Checked {
+        value.serialize(self)
+    }
+
+    fn serialize_unit(self) -> Checked {
+        Ok(())
+    }
+
+    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Checked {
+        Ok(())
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Checked {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        value: &T,
+    ) -> Checked {
+        value.serialize(self)
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_tuple(self, _: usize) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> std::result::Result<Self, NotFinite> {
+        Ok(self)
+    }
+}
+
+macro_rules! finite_parts {
+    ($($kind:ident: $method:ident),*) => {
+        $(impl serde::ser::$kind for Finite {
+            type Ok = ();
+            type Error = NotFinite;
+
+            fn $method<T: ?Sized + Serialize>(&mut self, value: &T) -> Checked {
+                value.serialize(Finite)
+            }
+
+            fn end(self) -> Checked {
+                Ok(())
+            }
+        })*
+    };
+}
+
+finite_parts!(
+    SerializeSeq: serialize_element,
+    SerializeTuple: serialize_element,
+    SerializeTupleStruct: serialize_field,
+    SerializeTupleVariant: serialize_field
+);
+
+impl serde::ser::SerializeMap for Finite {
+    type Ok = ();
+    type Error = NotFinite;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Checked {
+        key.serialize(Finite)
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Checked {
+        value.serialize(Finite)
+    }
+
+    fn end(self) -> Checked {
+        Ok(())
+    }
+}
+
+macro_rules! finite_fields {
+    ($($kind:ident),*) => {
+        $(impl serde::ser::$kind for Finite {
+            type Ok = ();
+            type Error = NotFinite;
+
+            fn serialize_field<T: ?Sized + Serialize>(
+                &mut self,
+                _: &'static str,
+                value: &T,
+            ) -> Checked {
+                value.serialize(Finite)
+            }
+
+            fn end(self) -> Checked {
+                Ok(())
+            }
+        })*
+    };
+}
+
+finite_fields!(SerializeStruct, SerializeStructVariant);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,6 +1477,29 @@ mod tests {
             "nothing differs"
         );
         assert_eq!(db.conn.total_changes(), before);
+    }
+
+    #[test]
+    fn a_number_that_is_not_finite_is_refused_not_kept_as_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path(), WAIT).unwrap();
+        for bad in [f64::INFINITY, f64::NAN] {
+            let mut state = every_row();
+            state.alignments[0].score = bad;
+            let e = db.save_diff(&state, &mut Loaded::default()).unwrap_err();
+            assert!(format!("{e:#}").contains("not finite"), "{e:#}");
+        }
+        let mut facts = crate::facts::Facts::unreadable("10:20".into());
+        facts.duration = Some(f64::NEG_INFINITY);
+        let mut state = every_row();
+        state.facts.insert(SourceKey::youtube("ccccccccccc"), facts);
+        let e = db.save_diff(&state, &mut Loaded::default()).unwrap_err();
+        assert!(format!("{e:#}").contains("ccccccccccc"), "{e:#}");
+        let (back, _) = db.snapshot().unwrap();
+        assert!(
+            back.facts.is_empty() && back.alignments.is_empty(),
+            "nothing kept"
+        );
     }
 
     #[test]

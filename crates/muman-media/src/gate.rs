@@ -89,7 +89,9 @@ impl Gate {
 
 /// The version of [`analyze`]: raised whenever what it finds of the same
 /// copies changes, so a gate kept from an earlier one is made again.
-pub const VERSION: u32 = 1;
+/// Version 2 takes a sample that is no number as silence, and one past
+/// [`crate::analysis::LOUDEST`] as that loud ([`frames`]).
+pub const VERSION: u32 = 2;
 
 /// The least correlation peak against the anchor of a copy compared at
 /// all; under it, its audio is unrelated.
@@ -206,7 +208,8 @@ pub fn pcm_command(path: &Path, soxr: bool) -> Vec<OsString> {
     cmd
 }
 
-/// The frames of what [`pcm_command`] wrote.
+/// The frames of what [`pcm_command`] wrote, each sample as
+/// [`crate::analysis::clean`] takes it.
 #[must_use]
 pub fn frames(pcm: &[u8]) -> Frames {
     frames_of_f32le(pcm)
@@ -429,7 +432,9 @@ fn env(x: &[[f64; 2]]) -> Vec<f64> {
 }
 
 /// Runs of windows 50 dB under the loudest that fall `DROP_DB` under the
-/// medians of the 100 ms before and after them: candidate gaps.
+/// medians of the 100 ms before and after them: candidate gaps. A run
+/// holds at least the window it starts at, so the search moves on past a
+/// level that is no number, which is neither over nor under any.
 fn gaps(levels: &[f64], min_w: usize, max_w: usize) -> Vec<(usize, usize)> {
     let count = levels.len();
     let loud = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -441,7 +446,7 @@ fn gaps(levels: &[f64], min_w: usize, max_w: usize) -> Vec<(usize, usize)> {
             i += 1;
             continue;
         }
-        let mut j = i;
+        let mut j = i + 1;
         while j < count && levels[j] <= loud - 50.0 {
             j += 1;
         }
