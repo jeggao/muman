@@ -38,9 +38,24 @@
 //! table alone, [`built_in`], reads an extractor's key wherever a key is
 //! read, without the song list.
 //!
-//! A source of yt-dlp's generic extractor, a file at any address, is
-//! named by its page's domain only where no table describes the domain:
-//! a described site's kinds would read its ID, a file's name, as theirs.
+//! A file yt-dlp's generic extractor fetched from its address is named by
+//! the address, not by yt-dlp's ID, which is the file's name alone and so
+//! names every file of that name on the host: two files `01.mp3` in two
+//! folders would be one key, the second fetched over the first's file. An
+//! address a kind's `fetch` makes names that kind's key, its `{id}` read
+//! back, so a site describing its files by their addresses fetches them
+//! again under the keys its songs list. Any other names the file by its
+//! path, decoded, as `files.example:disc1/01 Lantern.mp3`; a port or a
+//! query tells two files apart too, and a query may hold a token, so an
+//! address with either, or with a path no key holds or one longer than
+//! `PATH_BYTES`, names it by the digest of all after its host instead. The
+//! path is under the page's domain only where no table describes the
+//! domain, and else under `generic`, after the domain: a described site's
+//! kinds would read it as theirs. An earlier muman named such a file by
+//! yt-dlp's ID, as `files.example:01` or `generic:01`: a key so named is
+//! the file's where its song records the address fetched
+//! ([`Sites::fetched_as`]), and yt-dlp's archive is given no line for
+//! `generic:<id>`, which every generic file of that name has.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -52,6 +67,14 @@ use serde::Deserialize;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
 
 use crate::source::{SourceKey, domain_of};
+
+/// yt-dlp's extractor of a file at any address, lower-cased.
+const GENERIC: &str = "generic";
+
+/// The most bytes of an address's path a key holds as it is: a key is
+/// read in the song list and in what muman says, where a longer path, a
+/// generated one more often than not, reads no better than its digest.
+const PATH_BYTES: usize = 200;
 
 /// One site as the song list writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -342,26 +365,99 @@ impl Sites {
     /// What yt-dlp fetched, by the extractor key it printed, the page
     /// [`crate::source::page`] picks and the ID: named by the site that
     /// lists the extractor, else the site of the page's domain, else the
-    /// extractor. The one place a fetched source is named.
+    /// extractor; a file of yt-dlp's generic extractor by its page, as the
+    /// module docs say. The one place a fetched source is named.
     #[must_use]
     pub fn fetched(&self, extractor: &str, page: Option<&str>, id: &str) -> Option<SourceKey> {
         let extractor = extractor.to_ascii_lowercase();
+        match page {
+            Some(page) if extractor == GENERIC && self.of_extractor(GENERIC).is_none() => {
+                self.direct(page)
+            }
+            _ => self.by_id(&extractor, page, id),
+        }
+    }
+
+    /// [`Self::fetched`], read as a song lists it: a file of yt-dlp's
+    /// generic extractor that an earlier muman named by yt-dlp's ID is
+    /// that key's where `recorded`, the address a listed key records it
+    /// came from, says the key came from `page`, so it is fetched again
+    /// under the key its song lists.
+    #[must_use]
+    pub fn fetched_as<'r>(
+        &self,
+        extractor: &str,
+        page: Option<&str>,
+        id: &str,
+        recorded: impl Fn(&SourceKey) -> Option<&'r str>,
+    ) -> Option<SourceKey> {
+        let now = self.fetched(extractor, page, id)?;
+        let before = self
+            .by_id(&extractor.to_ascii_lowercase(), page, id)
+            .filter(|before| *before != now && page.is_some() && recorded(before) == page);
+        Some(match before {
+            Some(before) if recorded(&now) != page => before,
+            _ => now,
+        })
+    }
+
+    /// What yt-dlp fetched, named by its ID, as [`Self::fetched`] names it
+    /// but a file of yt-dlp's generic extractor, which this names as an
+    /// earlier muman did.
+    fn by_id(&self, extractor: &str, page: Option<&str>, id: &str) -> Option<SourceKey> {
         let listed = self
-            .of_extractor(&extractor)
+            .of_extractor(extractor)
             .map(|(domain, prefix)| (domain.to_string(), prefix.to_string()));
         let paged = page.and_then(domain_of).map(|d| self.site_of_domain(d));
         let (site, prefix) = match (listed, paged) {
             (Some(listed), _) => listed,
             // A file of any address, read by yt-dlp's generic extractor, is
             // none of a described site's kinds, which would misread its ID.
-            (None, Some(d)) if extractor == "generic" && self.sites.contains_key(&d) => {
-                (extractor, String::new())
+            (None, Some(d)) if extractor == GENERIC && self.sites.contains_key(&d) => {
+                (extractor.to_string(), String::new())
             }
             (None, Some(d)) => (d, String::new()),
-            (None, None) => (extractor, String::new()),
+            (None, None) => (extractor.to_string(), String::new()),
         };
         let key = SourceKey::parse(&format!("{site}:{prefix}{id}")).ok()?;
         self.accepts(&key).then_some(key)
+    }
+
+    /// The key of a file yt-dlp's generic extractor fetched from `page`,
+    /// the address it was given, as the module docs say.
+    fn direct(&self, page: &str) -> Option<SourceKey> {
+        if let Some(key) = self.by_fetch(page) {
+            return Some(key);
+        }
+        let text = match domain_of(page) {
+            Some(domain)
+                if self
+                    .sites
+                    .contains_key(&self.site_of_domain(domain.clone())) =>
+            {
+                format!("{GENERIC}:{domain}/{}", file_id(page))
+            }
+            Some(domain) => format!("{domain}:{}", file_id(page)),
+            None => {
+                let whole = page.split('#').next().unwrap_or_default();
+                format!("{GENERIC}:{}", crate::hash::digest(whole.as_bytes()))
+            }
+        };
+        let key = SourceKey::parse(&text).ok()?;
+        self.accepts(&key).then_some(key)
+    }
+
+    /// The key of the kind whose `fetch` address `page` is, its `{id}`
+    /// read back.
+    fn by_fetch(&self, page: &str) -> Option<SourceKey> {
+        self.sites.iter().find_map(|(domain, site)| {
+            site.kinds.iter().find_map(|kind| {
+                let (head, tail) = kind.fetch.as_deref()?.split_once("{id}")?;
+                let id = decoded(page.strip_prefix(head)?.strip_suffix(tail)?)?;
+                let key = SourceKey::parse(&format!("{domain}:{}{id}", kind.prefix)).ok()?;
+                (self.accepts(&key) && self.fetch_url(&key).as_deref() == Some(page)).then_some(key)
+            })
+        })
     }
 
     /// The address a key's kind is fetched again from, if it has one.
@@ -394,7 +490,9 @@ impl Sites {
 
     /// yt-dlp's `--download-archive` lines for a key, `<extractor> <id>`:
     /// a key of a kind without a prefix, by each of its site's extractors
-    /// of no prefix, or one an earlier muman named by its extractor, as is.
+    /// of no prefix, or one an earlier muman named by its extractor, as is,
+    /// but for the generic extractor's, whose ID, a file's name, every file
+    /// of that name has.
     #[must_use]
     pub fn archive_line(&self, key: &SourceKey) -> Option<String> {
         let SourceKey::Remote { site, id } = key else {
@@ -402,7 +500,7 @@ impl Sites {
         };
         key.site()?;
         if !site.contains('.') {
-            return Some(format!("{site} {id}\n"));
+            return (site != GENERIC).then(|| format!("{site} {id}\n"));
         }
         let (described, kind, _) = self.kind_of(key)?;
         if kind.is_some_and(|k| !k.prefix.is_empty()) {
@@ -418,6 +516,41 @@ impl Sites {
             });
         (!lines.is_empty()).then_some(lines)
     }
+}
+
+/// What tells the file at the address `page` from every other file of
+/// its host: the address's path, decoded, where that is all that follows
+/// the host and a key holds it in at most [`PATH_BYTES`]; else the digest
+/// of all that follows the host, its fragment aside, which no server is
+/// sent.
+fn file_id(page: &str) -> String {
+    let rest = page.split_once("://").map_or(page, |(_, r)| r);
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (host, after) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let port = host.find(':').map_or("", |at| &host[at..]);
+    port.is_empty()
+        .then(|| after.strip_prefix('/'))
+        .flatten()
+        .filter(|path| !path.contains('?'))
+        .and_then(decoded)
+        .filter(|path| path.len() <= PATH_BYTES && crate::source::is_remote_id(path))
+        .unwrap_or_else(|| crate::hash::digest(format!("{port}{after}").as_bytes()))
+}
+
+/// `path` with each part percent-decoded, where each is UTF-8 holding no
+/// `/` of its own, which would read as two parts.
+fn decoded(path: &str) -> Option<String> {
+    let parts = path
+        .split('/')
+        .map(|part| {
+            let part = percent_encoding::percent_decode_str(part)
+                .decode_utf8()
+                .ok()?;
+            (!part.contains('/')).then(|| part.into_owned())
+        })
+        .collect::<Option<Vec<String>>>()?;
+    Some(parts.join("/"))
 }
 
 #[cfg(test)]
@@ -484,12 +617,119 @@ mod tests {
         let mirror = "https://archive.org/download/item-1/01.mp3";
         assert_eq!(
             sites.fetched("Generic", Some(mirror), "01"),
-            Some(key("generic:01")),
-            "an archive.org kind would read `01` as an item"
+            Some(key("generic:archive.org/download/item-1/01.mp3")),
+            "an archive.org kind would read `download` as an item"
         );
         assert_eq!(
             sites.fetched("Generic", Some("https://tunes.example/01.mp3"), "01"),
-            Some(key("tunes.example:01"))
+            Some(key("tunes.example:01.mp3"))
+        );
+    }
+
+    #[test]
+    fn two_files_of_one_name_on_one_host_are_two_sources() {
+        let sites = Sites::default();
+        let at = |page: &str, id| sites.fetched("Generic", Some(page), id).unwrap();
+        let (one, two) = (
+            at("https://files.example/disc1/01.mp3", "01"),
+            at("https://files.example/disc2/01.mp3", "01"),
+        );
+        assert_ne!(one, two);
+        assert_eq!(one, key("files.example:disc1/01.mp3"));
+        assert_eq!(
+            at("https://archive.org/download/item-1/01.mp3", "01"),
+            key("generic:archive.org/download/item-1/01.mp3")
+        );
+        assert_ne!(
+            at("https://archive.org/download/item-1/01.mp3", "01"),
+            at("https://archive.org/download/item-2/01.mp3", "01")
+        );
+        assert_ne!(
+            at("http://files.example:8001/disc1/01.mp3", "01"),
+            at("http://files.example:8002/disc1/01.mp3", "01")
+        );
+        assert_ne!(
+            at("https://files.example/get.php?file=1", "get"),
+            at("https://files.example/get.php?file=2", "get")
+        );
+    }
+
+    #[test]
+    fn an_address_tells_a_file_by_its_path_else_a_digest() {
+        let sites = Sites::default();
+        let at = |page: &str| sites.fetched("Generic", Some(page), "x").unwrap();
+        assert_eq!(
+            at("https://user:pass@files.example/Marlo%20Venn/01%20Lantern.mp3#t=5"),
+            key("files.example:Marlo Venn/01 Lantern.mp3")
+        );
+        for page in [
+            "https://files.example/a%2Fb.mp3",
+            "https://files.example/a/../b.mp3",
+            "https://files.example/a//b.mp3",
+            "https://files.example/",
+            "https://files.example",
+            "https://files.example/a.mp3?token=secret0001",
+            "https://files.example:8001/a.mp3",
+            &format!("https://files.example/{}.mp3", "a".repeat(PATH_BYTES)),
+        ] {
+            let id = at(page).id().unwrap().to_string();
+            assert!(
+                id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{page}: {id}"
+            );
+        }
+        assert_ne!(
+            at("https://files.example/a%2Fb.mp3"),
+            at("https://files.example/a/b.mp3")
+        );
+        assert_eq!(at("http://localhost:8001/a.mp3").site(), Some("generic"));
+    }
+
+    #[test]
+    fn a_file_an_earlier_muman_named_by_its_name_alone_keeps_that_key() {
+        let sites = Sites::default();
+        let page = "https://files.example/disc1/01.mp3";
+        let old = key("files.example:01");
+        let recorded = |k: &SourceKey| (*k == old).then_some(page);
+        assert_eq!(
+            sites.fetched_as("Generic", Some(page), "01", recorded),
+            Some(old.clone())
+        );
+        let other = "https://files.example/disc2/01.mp3";
+        assert_eq!(
+            sites.fetched_as("Generic", Some(other), "01", recorded),
+            Some(key("files.example:disc2/01.mp3")),
+            "another address of the name is another file"
+        );
+        assert_eq!(
+            sites.fetched_as("Generic", Some(page), "01", |_| None),
+            Some(key("files.example:disc1/01.mp3"))
+        );
+        let mirror = "https://archive.org/download/item-1/01.mp3";
+        let old = key("generic:01");
+        assert_eq!(
+            sites.fetched_as("Generic", Some(mirror), "01", |k| (*k == old)
+                .then_some(mirror)),
+            Some(old.clone())
+        );
+    }
+
+    #[test]
+    fn a_file_a_kinds_fetch_address_names_is_that_kinds_source() {
+        let written: BTreeMap<String, Written> = toml::from_str(
+            r#"
+            ["tunes.example"]
+            kinds = [{ prefix = "", fetch = "http://tunes.example:8001/files/{id}.mp3" }]
+            "#,
+        )
+        .unwrap();
+        let sites = Sites::try_from(written).unwrap();
+        let listed = key("tunes.example:Night Ferry");
+        let page = sites.fetch_url(&listed).unwrap();
+        assert_eq!(page, "http://tunes.example:8001/files/Night%20Ferry.mp3");
+        assert_eq!(
+            sites.fetched("Generic", Some(&page), "Night Ferry"),
+            Some(listed)
         );
     }
 
@@ -525,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             at("Generic", Some("https://www.files.example/a.mp3"), "a"),
-            "files.example:a"
+            "files.example:a.mp3"
         );
         assert_eq!(at("Funkwhale", None, "b"), "funkwhale:b");
         assert!(sites.fetched("Youtube", None, "short").is_none());
@@ -594,6 +834,11 @@ mod tests {
         assert_eq!(line("files.example:a"), None);
         assert_eq!(line("youtube.com:playlist/OLAK5uy_x"), None);
         assert_eq!(line("lrclib:7"), None);
+        assert_eq!(
+            line("generic:01"),
+            None,
+            "it would skip every file named 01"
+        );
     }
 
     #[test]

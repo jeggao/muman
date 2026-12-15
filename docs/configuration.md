@@ -170,11 +170,11 @@ Each `[sites."<domain>"]` table describes a site yt-dlp fetches from:
 - `extractors` maps each of yt-dlp's extractors, in lower case, to the
   prefix its IDs take in a key. YouTube's tab extractor fetches
   playlists, so a playlist is `youtube.com:playlist/<id>`.
-- `kinds` lists the kinds of source the site holds, each with its
-  `prefix`, an `id` regular expression its IDs match, and a `fetch`
-  address with `{id}` where the ID goes, percent-encoded except for
-  `/`. A source gone from the store is fetched again from that address.
-  A song list naming a key that no kind of its site takes is refused.
+- `kinds` lists the kinds of source the site holds, each with its `prefix`, an
+  `id` regular expression its IDs match, and a `fetch` address with `{id}`
+  where the ID goes, percent-encoded except for `/`. A source gone from the
+  store is fetched again from that address, and a file fetched from it is the
+  kind's. A song list naming a key that no kind of its site takes is refused.
 - `aliases` lists other domains the site's sources were named by before
   it had a table. A fetch from one is named by the site, and a sync
   renames a listed key of one, moving its file without fetching again.

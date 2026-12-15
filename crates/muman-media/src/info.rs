@@ -320,6 +320,23 @@ impl VideoInfo {
         )
     }
 
+    /// [`Self::key`], as a song lists it where `recorded` gives the
+    /// address a listed key came from
+    /// ([`crate::sites::Sites::fetched_as`]).
+    #[must_use]
+    pub fn key_as<'r>(
+        &self,
+        sites: &crate::sites::Sites,
+        recorded: impl Fn(&crate::source::SourceKey) -> Option<&'r str>,
+    ) -> Option<crate::source::SourceKey> {
+        sites.fetched_as(
+            self.extractor_key.as_deref()?,
+            self.page(),
+            self.id.as_deref()?,
+            recorded,
+        )
+    }
+
     /// The page it names its site by and is fetched again from, as
     /// [`crate::source::page`] picks it.
     #[must_use]
@@ -525,7 +542,7 @@ mod tests {
                 .key(&crate::sites::Sites::default())
                 .unwrap()
                 .to_string(),
-            "files.example:a"
+            "files.example:download/a.mp3"
         );
         let site = info(
             r#"{"id": "a", "extractor_key": "Funkwhale",

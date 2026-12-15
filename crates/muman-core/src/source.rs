@@ -10,10 +10,12 @@
 //! video found at `music.youtube.com`, `m.youtube.com` or `youtu.be` is
 //! the one `youtube.com:<id>`, a track at `<artist>.bandcamp.com` is
 //! `bandcamp.com:<id>`, and a file in an archive.org item of several is
-//! `archive.org:<item>/<file>`. Which extractor names which site, what
-//! IDs a site takes and where a source is fetched again from is the song
-//! list's `[sites]` ([`crate::sites`]); a key read here is checked for its
-//! shape alone, and against those where the song list is read.
+//! `archive.org:<item>/<file>`. A file yt-dlp's generic extractor fetched
+//! from its address, whose ID is the file's name alone, is named by the
+//! address instead. Which extractor names which site, what IDs a site
+//! takes and where a source is fetched again from is the song list's
+//! `[sites]` ([`crate::sites`]); a key read here is checked for its shape
+//! alone, and against those where the song list is read.
 //!
 //! A key's ID is the one yt-dlp gives, as it is: the name of a file in
 //! an archive.org item may hold a space, `#`, `?` or `%`, and a letter
@@ -351,7 +353,7 @@ fn is_token(s: &str) -> bool {
 /// joined by `/` as archive.org's `<item>/<file>`, none empty, `.` or
 /// `..`, and no control character. Its file in the store is named by
 /// [`crate::store::fetched_path`], which spells it for every system.
-fn is_remote_id(s: &str) -> bool {
+pub(crate) fn is_remote_id(s: &str) -> bool {
     s.split('/').all(|part| {
         !part.is_empty() && part != "." && part != ".." && !part.chars().any(char::is_control)
     })

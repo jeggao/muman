@@ -958,8 +958,8 @@ fn what_muman_says_is_never_read_back() {
 }
 
 /// Where a fetched source's key is worked out, and why: by
-/// `Sites::fetched` alone, so a source is named alike however it was
-/// reached.
+/// `Sites::fetched` alone, or `Sites::fetched_as`, which reads it as a
+/// song lists it, so a source is named alike however it was reached.
 const NAMED: &[(&str, &str)] = &[
     (
         "crates/muman-core/src/sites.rs",
@@ -985,7 +985,7 @@ fn a_fetched_source_is_named_in_one_place() {
     let allowed: Vec<&str> = NAMED.iter().map(|(f, _)| *f).collect();
     let mut wrong = Vec::new();
     for (file, text) in sources() {
-        for line in lines_with(&text, &[".fetched("]) {
+        for line in lines_with(&text, &[".fetched(", ".fetched_as("]) {
             if !allowed.contains(&file.as_str()) {
                 wrong.push(format!("{file}: {}", line.trim()));
             }

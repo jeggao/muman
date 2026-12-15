@@ -46,6 +46,8 @@ pub struct Fetcher<'a> {
     pub passed: &'a Passed,
     /// The song list's `[sites]`, which name what is fetched.
     pub sites: &'a Sites,
+    /// The address each listed source records it came from ([`recorded`]).
+    pub recorded: &'a BTreeMap<SourceKey, String>,
     /// Whether output goes to a terminal, where progress is one line.
     pub live: bool,
     pub runs: Cell<usize>,
@@ -153,8 +155,9 @@ impl Fetcher<'_> {
                 ),
             )?;
         }
+        let recorded = |key: &SourceKey| self.recorded.get(key).map(String::as_str);
         let mut fetched = std::fs::read_to_string(&done)
-            .map(|s| download::finished(&s, self.sites))
+            .map(|s| download::finished(&s, self.sites, recorded))
             .unwrap_or_default();
         let mut arrived = Vec::new();
         for mut f in fetched.drain(..) {
@@ -202,6 +205,19 @@ impl Fetcher<'_> {
         let ok = runner.stream(&cmd, &mut |line| relay.line(line))?;
         Ok((ok, relay.flags()))
     }
+}
+
+/// The address each source a song lists records it came from: a file
+/// fetched from it again is read under the key its song lists, as an
+/// earlier muman named it ([`Sites::fetched_as`]).
+#[must_use]
+pub fn recorded(manifest: &Manifest) -> BTreeMap<SourceKey, String> {
+    manifest
+        .songs
+        .iter()
+        .flat_map(|song| &song.held)
+        .filter_map(|(key, held)| Some((key.clone(), held.url.clone()?)))
+        .collect()
 }
 
 /// Sources that belong to one song, with what is known of its album.
@@ -347,6 +363,11 @@ pub struct Listed {
     pub places: BTreeMap<String, (SourceKey, u32)>,
     /// Videos a URL named alone, not by a playlist.
     pub named: BTreeSet<SourceKey>,
+    /// Addresses of files yt-dlp's generic extractor gives the ID of a file
+    /// listed before them, each fetched in a run of its own: yt-dlp names
+    /// such a file by its name alone, in its archive and its folders, so in
+    /// one run it would take the second file of a name for the first.
+    pub apart: Vec<String>,
 }
 
 /// List each URL once, yt-dlp deciding what it names. A playlist goes to
@@ -375,11 +396,20 @@ pub fn list<R: Runner, W: Write>(
     });
     let mut listed = Listed::default();
     let mut seen = HashSet::new();
+    let mut generic = HashSet::new();
     for (url, found) in urls.iter().zip(found) {
         let videos = match found {
             Ok((Listing::Video(video), _)) => {
-                listed.urls.push(url.clone());
-                listed.named.extend(video.key(sites, Some(url)));
+                let key = video.key(sites, Some(url));
+                let alike = video.is_generic()
+                    && !generic.insert(video.id.clone())
+                    && key.as_ref().is_some_and(|k| !listed.named.contains(k));
+                if alike {
+                    listed.apart.push(url.clone());
+                } else {
+                    listed.urls.push(url.clone());
+                }
+                listed.named.extend(key);
                 vec![*video]
             }
             Ok((
@@ -502,9 +532,16 @@ impl<R: Runner, W: Write> Acquire<'_, R, W> {
         let archive = self.temp().join("archive");
         let skip: Vec<SourceKey> = self.known.iter().cloned().collect();
         std::fs::write(&archive, download::archive_lines(&skip, self.fetcher.sites))?;
-        let (fine, fetched) =
+        let (mut fine, mut fetched) =
             self.fetcher
                 .fetch(self.runner, self.out, Some(&archive), &listed.urls)?;
+        for url in &listed.apart {
+            let (alone, got) =
+                self.fetcher
+                    .fetch(self.runner, self.out, None, std::slice::from_ref(url))?;
+            fine &= alone;
+            fetched.extend(got);
+        }
         if !fine {
             ok = false;
             crate::ui::warning(

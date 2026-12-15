@@ -315,7 +315,7 @@ fn served<R: Runner, W: Write>(
     }
     let mut lines = Vec::new();
     let mut same = 0;
-    for (key, held, _) in &asked {
+    for (key, held, url) in &asked {
         let SourceKey::Remote { site, id } = key else {
             continue;
         };
@@ -326,12 +326,13 @@ fn served<R: Runner, W: Write>(
             ));
             continue;
         }
+        let recorded = |k: &SourceKey| (k == *key).then_some(url.as_str());
         let info = listed.iter().find(|(i, _)| {
-            i.id.as_deref() == Some(id.as_str())
-                && (i.key(&manifest.settings.sites).as_ref() == Some(key)
-                    || i.extractor_key
+            i.key_as(&manifest.settings.sites, recorded).as_ref() == Some(*key)
+                || i.id.as_deref() == Some(id.as_str())
+                    && i.extractor_key
                         .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(site)))
+                        .is_some_and(|e| e.eq_ignore_ascii_case(site))
         });
         let Some((info, tags)) = info else {
             let why = errors
@@ -487,6 +488,57 @@ mod tests {
             .find(|c| c.iter().any(|a| a == "--skip-download"))
             .unwrap();
         assert!(!asked.iter().any(|a| a == "--format"), "nothing fetched");
+    }
+
+    #[test]
+    fn upstream_finds_a_file_fetched_from_its_address_by_its_key_old_or_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            home: dir.path().join("home"),
+            library: dir.path().join("lib"),
+            locks: Some(dir.path().to_path_buf()),
+        };
+        std::fs::create_dir_all(&dirs.home).unwrap();
+        let song = |key: &str, url: &str| {
+            format!(
+                "[[song]]\nsources = [\"{key}\"]\nheld.\"{key}\" = \
+                 {{ audio = \"0123456789abcdef\", format = \"mp3\", size = 100, url = \"{url}\" }}\n"
+            )
+        };
+        let (one, two) = (
+            "https://files.example/disc1/01.mp3",
+            "https://files.example/disc2/02.mp3",
+        );
+        let list = format!(
+            "version = 1\n{}{}",
+            song("files.example:disc1/01.mp3", one),
+            song("files.example:02", two)
+        );
+        std::fs::write(dirs.manifest(), list).unwrap();
+        let listing = |id: &str, url: &str| {
+            format!(
+                r#"{{"id": "{id}", "extractor_key": "Generic", "webpage_url": "{url}", "original_url": "{url}", "formats": [{{"format_id": "mp3", "filesize": 100, "acodec": "mp3", "vcodec": "none"}}]}}"#
+            )
+        };
+        let fake = Fake {
+            lines: vec![listing("01", one), listing("02", two)],
+            ..Fake::default()
+        };
+        let (mut out, mut report) = (Vec::new(), Vec::new());
+        check(
+            &fake,
+            (&dirs, std::time::Duration::ZERO),
+            (false, true),
+            &mut out,
+            &mut report,
+        )
+        .unwrap();
+        let text = crate::ui::plain(&String::from_utf8(report).unwrap());
+        assert!(!text.contains("Not served now"), "{text}");
+        assert!(
+            text.contains("2 of 2 source(s) served as fetched"),
+            "{text}"
+        );
     }
 
     #[test]

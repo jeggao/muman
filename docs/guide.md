@@ -152,8 +152,7 @@ tables.
 
 ### Source keys
 
-A song has no ID of its own. It is its sources, and any of their keys
-names it:
+A song has no ID of its own. It is its sources, and any of their keys names it:
 
 | Key | Names |
 |---|---|
@@ -164,32 +163,34 @@ names it:
 | `musicbrainz:<id>` | A recording kept from MusicBrainz |
 | `coverart:<id>` | An album cover kept from the Cover Art Archive |
 
-A fetched source is named by the site it came from and the ID yt-dlp
-gives it there. A site reached at several addresses has one name: a
-video from YouTube Music, `youtu.be` or `m.youtube.com` is
-`youtube.com:<id>`, and a track on `<artist>.bandcamp.com` is
-`bandcamp.com:<id>`. A file in an archive.org item of several is
-`archive.org:<item>/<file>`, its name kept as it is, as
-`archive.org:<item>/01 Lantern #2.mp3`, and is fetched again alone.
-The song list's `[sites]` says which sites muman knows, the IDs each
-takes and where a source is fetched again from
-([sites](configuration.md#sites)). A source of any other site is named
-by its page's domain, without `www.`.
+A fetched source is named by the site it came from and the ID yt-dlp gives it
+there. A site reached at several addresses has one name: a video from YouTube
+Music, `youtu.be` or `m.youtube.com` is `youtube.com:<id>`, and a track on
+`<artist>.bandcamp.com` is `bandcamp.com:<id>`. A file in an archive.org item
+of several is `archive.org:<item>/<file>`, its name kept as it is, as
+`archive.org:<item>/01 Lantern #2.mp3`, and is fetched again alone. The song
+list's `[sites]` says which sites muman knows, the IDs each takes and where a
+source is fetched again from ([sites](configuration.md#sites)). A source of any
+other site is named by its page's domain, without `www.`.
 
-A torrent's file is named by the torrent's v1 hash, or its v2 hash if
-it has no v1, then its path inside the torrent without the torrent's
-own folder: `torrent:<hash>/CD1/01 Paper Comets.flac`. A torrent of one
-file names it by its name. A part starting with a letter and a colon,
-which Windows reads as a drive, is named with the colon's lookalike:
-`a:b.flac` is `a：b.flac`. The hash covers every byte, so a torrent's
-files never change.
+A file fetched from its own address, which yt-dlp names by its name alone, is
+named by the address's path, as `files.example:disc1/01.mp3`, or by a digest of
+all after the domain where that has a port or a query, and on a site `[sites]`
+describes as `generic:<domain>/<path>`.
 
-An earlier muman named sources by yt-dlp's extractor, as
-`youtube:<id>`. muman reads such a key as its site's where the
-built-in `[sites]` knows the extractor, and the next write renames it
-without writing any song again. Any other keeps its name until a sync
-renames it by the page its source came from, except a file yt-dlp's
-generic extractor fetched from its address, which keeps it for good.
+A torrent's file is named by the torrent's v1 hash, or its v2 hash if it has no
+v1, then its path inside the torrent without the torrent's own folder:
+`torrent:<hash>/CD1/01 Paper Comets.flac`. A torrent of one file names it by
+its name. A part starting with a letter and a colon, which Windows reads as a
+drive, is named with the colon's lookalike: `a:b.flac` is `a：b.flac`. The hash
+covers every byte, so a torrent's files never change.
+
+An earlier muman named sources by yt-dlp's extractor, as `youtube:<id>`. muman
+reads such a key as its site's where the built-in `[sites]` knows the
+extractor, and the next write renames it without writing any song again. Any
+other keeps its name until a sync renames it by the page its source came from,
+except a file of yt-dlp's generic extractor, which keeps it for good, even
+named by its name alone, as `files.example:01`.
 
 ### Tags
 

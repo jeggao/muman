@@ -479,16 +479,22 @@ fn reports(done: &str) -> impl Iterator<Item = Report<'_>> {
 }
 
 /// The files in yt-dlp's `--print-to-file` output, keyed as `sites` names
-/// them, each once: yt-dlp reports a file it finds finished already
-/// again, as a second run over the same folder does.
+/// them, and as a song lists one where `recorded` gives the address a
+/// listed key came from ([`Sites::fetched_as`]), each once: yt-dlp
+/// reports a file it finds finished already again, as a second run over
+/// the same folder does.
 #[must_use]
-pub fn finished(done: &str, sites: &Sites) -> Vec<Fetched> {
+pub fn finished<'r>(
+    done: &str,
+    sites: &Sites,
+    recorded: impl Fn(&SourceKey) -> Option<&'r str>,
+) -> Vec<Fetched> {
     let mut seen = HashSet::new();
     reports(done)
         .filter_map(|r| {
             let page =
                 crate::source::page(r.extractor, r.webpage.as_deref(), r.original.as_deref());
-            let key = sites.fetched(r.extractor, page, &r.id)?;
+            let key = sites.fetched_as(r.extractor, page, &r.id, &recorded)?;
             Some(Fetched {
                 key,
                 path: PathBuf::from(r.file),
@@ -932,7 +938,7 @@ mod tests {
                     \"https://www.youtube.com/watch?v=vid00000001\"\n";
         let other = "Youtube \"vid00000002\" \"/o/Youtube/vid00000002.mkv\" NA NA\n";
         let done = format!("{line}{other}{line}");
-        let paths: Vec<PathBuf> = finished(&done, &Sites::default())
+        let paths: Vec<PathBuf> = finished(&done, &Sites::default(), |_| None)
             .into_iter()
             .map(|f| f.path)
             .collect();
@@ -976,14 +982,14 @@ mod tests {
                     ArchiveOrg \"i/01 Lantern #2.mp3\" \"/o/ArchiveOrg/i\\u29f801 Lantern #2.mp3.mp3\" \
                     \"https://archive.org/details/i\" NA\n";
         assert_eq!(
-            finished(done, &Sites::default()),
+            finished(done, &Sites::default(), |_| None),
             vec![
                 Fetched {
                     key: SourceKey::youtube("aaaaaaaaaaa"),
                     path: PathBuf::from("/o/r/雨 ⧸ x [aaaaaaaaaaa].mkv"),
                 },
                 Fetched {
-                    key: SourceKey::parse("files.example:a").unwrap(),
+                    key: SourceKey::parse("files.example:download/a.mp3").unwrap(),
                     path: PathBuf::from("/o/x/a [a].mp3"),
                 },
                 Fetched {

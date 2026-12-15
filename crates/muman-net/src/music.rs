@@ -135,6 +135,16 @@ impl Entry {
             .is_none_or(|k| k == "Youtube")
     }
 
+    /// Whether yt-dlp's generic extractor read it: a file at its own
+    /// address, its ID the file's name alone.
+    #[must_use]
+    pub fn is_generic(&self) -> bool {
+        self.extractor_key
+            .as_deref()
+            .or(self.ie_key.as_deref())
+            .is_some_and(|k| k.eq_ignore_ascii_case("generic"))
+    }
+
     /// Whether it is one video or track a source key can name, as
     /// `sites` takes its ID. A channel's tab or playlist is none.
     #[must_use]
@@ -152,13 +162,15 @@ impl Entry {
 
     /// Its key, as a fetch of it names it ([`Sites::fetched`]): by its
     /// extractor, YouTube's where it names none, and its page, else
-    /// `given`, the address it was listed from.
+    /// `given`, the address it was listed from, which a file of yt-dlp's
+    /// generic extractor is named by before its page, as a fetch names it.
     #[must_use]
     pub fn key(&self, sites: &Sites, given: Option<&str>) -> Option<SourceKey> {
         let extractor = (self.extractor_key.as_deref())
             .or(self.ie_key.as_deref())
             .unwrap_or("Youtube");
-        sites.fetched(extractor, self.webpage_url.as_deref().or(given), &self.id)
+        let page = crate::source::page(extractor, self.webpage_url.as_deref(), given).or(given);
+        sites.fetched(extractor, page, &self.id)
     }
 
     /// Whether a person wrote subtitles for it; `None` when the entry

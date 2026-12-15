@@ -350,6 +350,7 @@ pub(crate) fn network<R: Runner, W: Write, T>(
         _ => None,
     };
     let passed = crate::download::Passed::write(&manifest.settings.ytdlp, temp.path())?;
+    let recorded = crate::acquire::recorded(&manifest);
     let fetcher = Fetcher {
         store: &ytdlp,
         temp: temp.path(),
@@ -358,6 +359,7 @@ pub(crate) fn network<R: Runner, W: Write, T>(
         options: &manifest.settings.ytdlp,
         passed: &passed,
         sites: &manifest.settings.sites,
+        recorded: &recorded,
         live: job.live,
         runs: Cell::new(0),
     };

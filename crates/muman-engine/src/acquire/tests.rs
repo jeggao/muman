@@ -198,6 +198,7 @@ fn acquire_urls(
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -300,6 +301,7 @@ fn missing_sources_are_fetched_again_without_the_archive() {
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -348,6 +350,7 @@ fn a_source_fetched_again_as_another_video_is_not_kept() {
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -390,6 +393,7 @@ fn a_removed_video_is_skipped_in_a_playlist_and_listed_again_named_alone() {
             partial: &temp,
             plugins: None,
             sites: &crate::sites::Sites::default(),
+            recorded: &BTreeMap::new(),
             options: &crate::settings::Ytdlp::default(),
             passed: &crate::download::Passed::default(),
             live: false,
@@ -430,6 +434,7 @@ fn an_address_naming_no_video_adds_nothing_and_fails() {
             partial: &temp,
             plugins: None,
             sites: &crate::sites::Sites::default(),
+            recorded: &BTreeMap::new(),
             options: &crate::settings::Ytdlp::default(),
             passed: &crate::download::Passed::default(),
             live: false,
@@ -480,6 +485,7 @@ fn a_fetched_file_its_place_cannot_take_fails_the_fetch_and_is_not_left() {
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -517,6 +523,7 @@ fn nothing_a_fetch_left_beside_what_it_placed_outlives_it() {
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -563,6 +570,7 @@ fn a_source_fetched_again_asks_for_the_format_and_page_its_song_records() {
         partial: &temp,
         plugins: None,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -660,6 +668,7 @@ fn fetch_urls<R: Runner>(
         partial: &temp,
         plugins,
         sites: &crate::sites::Sites::default(),
+        recorded: &BTreeMap::new(),
         options: &crate::settings::Ytdlp::default(),
         passed: &crate::download::Passed::default(),
         live: false,
@@ -921,4 +930,219 @@ fn a_release_naming_its_version_is_found_by_its_audio() {
     let aligned = aligned.expect("compared by its audio");
     assert!(aligned.fits(), "{aligned:?}");
     assert_eq!(aligned.offset_ms, 1000);
+}
+
+/// yt-dlp's generic extractor, each address a file of its own holding the
+/// address, named as yt-dlp names one, by the last part of its path
+/// without its extension: a run skips a file whose ID the archive names,
+/// or an earlier file of the run had, as yt-dlp records each it fetches
+/// there.
+#[derive(Default)]
+struct Files {
+    runs: Mutex<Vec<Vec<String>>>,
+}
+
+fn generic_id(url: &str) -> String {
+    let name = url.rsplit('/').next().unwrap_or(url);
+    name.split('.').next().unwrap_or(name).replace("%20", " ")
+}
+
+impl Runner for Files {
+    fn run(&self, _: &[OsString]) -> Result<()> {
+        anyhow::bail!("not in tests")
+    }
+
+    fn output(&self, cmd: &[OsString]) -> Result<Vec<u8>> {
+        if cmd[0] == "ffprobe" {
+            return Ok(br#"{"streams": []}"#.to_vec());
+        }
+        let url = cmd.last().and_then(|u| u.to_str()).unwrap_or_default();
+        let entry = serde_json::json!({
+            "_type": "video", "id": generic_id(url), "extractor_key": "Generic",
+            "webpage_url": url,
+        });
+        Ok(entry.to_string().into_bytes())
+    }
+
+    fn stream(&self, cmd: &[OsString], on_line: &mut dyn FnMut(Line<'_>)) -> Result<bool> {
+        let args: Vec<String> = cmd
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        self.runs.lock().unwrap().push(args.clone());
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|i| args[i + 1].clone())
+        };
+        let store = PathBuf::from(after("--paths").unwrap());
+        let done =
+            PathBuf::from(&args[args.iter().position(|a| a == "--print-to-file").unwrap() + 2]);
+        let mut archived: Vec<String> = after("--download-archive")
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let mut lines = String::new();
+        for url in &args[args.iter().position(|a| a == "--").unwrap() + 1..] {
+            let id = generic_id(url);
+            if archived.contains(&format!("generic {id}")) {
+                on_line(Line::Out(&format!(
+                    "[download] {id} has already been recorded in the archive"
+                )));
+                continue;
+            }
+            archived.push(format!("generic {id}"));
+            let path = store.join("Generic").join(format!("{id}.mkv"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, url).unwrap();
+            let quoted = serde_json::to_string(url).unwrap();
+            let _ = writeln!(
+                lines,
+                "Generic {} {} {quoted} {quoted}",
+                serde_json::to_string(&id).unwrap(),
+                serde_json::to_string(&path).unwrap()
+            );
+        }
+        std::fs::write(done, lines).unwrap();
+        Ok(true)
+    }
+}
+
+/// What a file's key holds in the store, the address it was fetched from.
+fn fetched_from(s: &Setup, key: &SourceKey) -> String {
+    let path = crate::store::fetched_path(&s.dirs.ytdlp(), key, "mkv").unwrap();
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+#[test]
+fn two_files_of_one_name_on_one_host_are_both_added() {
+    let urls = [
+        "https://files.example/disc1/01.mp3",
+        "https://files.example/disc2/01.mp3",
+    ];
+    for apart in [false, true] {
+        let s = setup();
+        let runner = Files::default();
+        let mut keys = Vec::new();
+        let batches: Vec<&[&str]> = if apart {
+            urls.iter().map(std::slice::from_ref).collect()
+        } else {
+            vec![&urls[..]]
+        };
+        for batch in batches {
+            let store = Store::scan(&s.dirs).unwrap();
+            let ytdlp = s.dirs.ytdlp();
+            let temp = s.dir.path().join("temp");
+            let fetcher = Fetcher {
+                store: &ytdlp,
+                temp: &temp,
+                partial: &temp,
+                plugins: None,
+                sites: &crate::sites::Sites::default(),
+                recorded: &BTreeMap::new(),
+                options: &crate::settings::Ytdlp::default(),
+                passed: &crate::download::Passed::default(),
+                live: false,
+                runs: Cell::new(0),
+            };
+            let mut out = Vec::new();
+            let batch: Vec<String> = batch.iter().map(|u| (*u).to_string()).collect();
+            let (ok, add) = Acquire {
+                runner: &runner,
+                fetcher: &fetcher,
+                out: &mut out,
+                known: keys.iter().cloned().collect(),
+                removed: BTreeSet::new(),
+                store: &store,
+            }
+            .urls(&batch, false)
+            .unwrap();
+            assert!(ok, "{}", String::from_utf8(out).unwrap());
+            keys.extend(add.proposals.into_iter().flat_map(|p| p.sources));
+        }
+        assert_eq!(keys.len(), 2, "apart: {apart}, {keys:?}");
+        assert_ne!(keys[0], keys[1], "apart: {apart}");
+        for (key, url) in keys.iter().zip(urls) {
+            assert_eq!(fetched_from(&s, key), url, "apart: {apart}");
+        }
+    }
+}
+
+/// `missing` over the song list `songs`, its files fetched by `Files`:
+/// whether all arrived, and what it said.
+fn missing_files(s: &Setup, songs: &str) -> (bool, String) {
+    std::fs::create_dir_all(&s.dirs.home).unwrap();
+    std::fs::write(s.dirs.manifest(), songs).unwrap();
+    let manifest = Manifest::load(&s.dirs.home).unwrap();
+    let store = Store::scan(&s.dirs).unwrap();
+    let ytdlp = s.dirs.ytdlp();
+    let temp = s.dir.path().join("temp");
+    let fetcher = Fetcher {
+        store: &ytdlp,
+        temp: &temp,
+        partial: &temp,
+        plugins: None,
+        sites: &manifest.settings.sites,
+        recorded: &recorded(&manifest),
+        options: &crate::settings::Ytdlp::default(),
+        passed: &crate::download::Passed::default(),
+        live: false,
+        runs: Cell::new(0),
+    };
+    let mut out = Vec::new();
+    let (ok, _) = Acquire {
+        runner: &Files::default(),
+        fetcher: &fetcher,
+        out: &mut out,
+        known: manifest.keys(),
+        removed: BTreeSet::new(),
+        store: &store,
+    }
+    .missing(&manifest, &BTreeMap::new(), false)
+    .unwrap();
+    (ok, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn a_file_of_a_kinds_fetch_address_is_fetched_again_under_its_key() {
+    let s = setup();
+    let (ok, text) = missing_files(
+        &s,
+        "version = 1\n\
+         [sites.\"tunes.example\"]\n\
+         kinds = [{ fetch = \"http://tunes.example:8001/files/{id}.mp3\" }]\n\
+         [[song]]\nsources = [\"tunes.example:Night Ferry\"]\n",
+    );
+    assert!(ok, "{text}");
+    assert_eq!(
+        fetched_from(&s, &SourceKey::parse("tunes.example:Night Ferry").unwrap()),
+        "http://tunes.example:8001/files/Night%20Ferry.mp3"
+    );
+}
+
+#[test]
+fn a_file_an_earlier_muman_named_by_its_name_alone_is_fetched_again_under_that_key() {
+    let s = setup();
+    let (ok, text) = missing_files(
+        &s,
+        "version = 1\n\
+         [[song]]\nsources = [\"files.example:01\"]\n\
+         held.\"files.example:01\" = { audio = \"0123456789abcdef\", format = \"mp3\", \
+         url = \"https://files.example/disc1/01.mp3\" }\n\
+         [[song]]\nsources = [\"generic:02\"]\n\
+         held.\"generic:02\" = { audio = \"0123456789abcdef\", format = \"mp3\", \
+         url = \"https://archive.org/download/item-1/02.mp3\" }\n",
+    );
+    assert!(ok, "{text}");
+    assert!(!text.contains("not asked for"), "{text}");
+    assert_eq!(
+        fetched_from(&s, &SourceKey::parse("files.example:01").unwrap()),
+        "https://files.example/disc1/01.mp3"
+    );
+    assert_eq!(
+        fetched_from(&s, &SourceKey::parse("generic:02").unwrap()),
+        "https://archive.org/download/item-1/02.mp3"
+    );
 }
