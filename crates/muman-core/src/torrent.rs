@@ -51,9 +51,11 @@
 //! so the files a piece spans, to check it or to take up what shares it,
 //! are found by binary search over their offsets ([`sharing`] takes the
 //! pieces of all its files at once, in runs), and each file of a hybrid
-//! finds its `pieces root` by its path in a map. Reading a torrent then
-//! takes time in proportion to its files, and checking one file time in
-//! proportion to the pieces and files it spans.
+//! finds its `pieces root` by binary search over its file tree's paths,
+//! sorted once. Reading a torrent then takes time little more than in
+//! proportion to its files, and checking one file little more than in
+//! proportion to the pieces and files it spans. Tests count each file a
+//! search compares, so a pass over all of them fails one.
 //!
 //! Of a torrent's files, muman fetches its songs and what they bring
 //! ([`selected`]): each `.lrc` and picture named as a song file is, and
@@ -287,10 +289,18 @@ impl Metainfo {
     /// found by their offsets rather than among all it holds.
     #[deny(clippy::arithmetic_side_effects)]
     fn holding(&self, start: u64, end: u64) -> impl Iterator<Item = &File> {
-        let first = (self.files).partition_point(|f| f.offset.saturating_add(f.length) <= start);
+        let first = (self.files).partition_point(|f| {
+            #[cfg(test)]
+            tests::compared_one();
+            f.offset.saturating_add(f.length) <= start
+        });
         self.files[first..]
             .iter()
-            .take_while(move |f| f.offset < end)
+            .take_while(move |f| {
+                #[cfg(test)]
+                tests::compared_one();
+                f.offset < end
+            })
             .filter(|f| f.length > 0)
     }
 }
@@ -510,11 +520,20 @@ pub fn sharing<'m>(meta: &'m Metainfo, files: &[&File]) -> Vec<&'m File> {
 /// torrent of one file by its name.
 #[deny(clippy::arithmetic_side_effects)]
 fn v1_list(info: &[(&[u8], Value<'_>)], name: &str, roots: &[Rooted]) -> Result<(Vec<File>, u64)> {
-    let mut by_path = std::collections::HashMap::new();
-    for (path, _, root) in roots {
-        by_path.entry(path.as_slice()).or_insert(root.as_ref());
-    }
-    let root_of = |named: &[String]| by_path.get(named).copied().flatten().cloned();
+    let mut by_path: Vec<(&[String], Option<&String>)> = (roots.iter())
+        .map(|(path, _, root)| (path.as_slice(), root.as_ref()))
+        .collect();
+    // Stable, so of two files of one path the first is found, as the tree lists them.
+    by_path.sort_by_key(|(path, _)| *path);
+    let root_of = |named: &[String]| {
+        let at = by_path.partition_point(|(path, _)| {
+            #[cfg(test)]
+            tests::compared_one();
+            *path < named
+        });
+        let (path, root) = by_path.get(at)?;
+        root.filter(|_| *path == named).cloned()
+    };
     let Some(Value::List(list)) = get(info, "files") else {
         let Some(Value::Int(length)) = get(info, "length") else {
             bail!("not a torrent: its `info` has neither `files` nor `length`");

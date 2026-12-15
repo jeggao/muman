@@ -83,9 +83,12 @@
 //! one, with each file sharing a piece with it, so its pieces check whole
 //! when it resumes, until `[torrent] keep_partial` clears them: a song,
 //! or what one brings, that the store lacks and the folder held before
-//! the fetch ran. One the store holds, as a damaged copy fetched again
-//! is, is not told from a copy made to check a piece, and begins again
-//! from the store's copy.
+//! the fetch ran. It is looked for among all the folder holds, not only
+//! beside the files fetched: a file the fetch wrote for a piece it shares
+//! with one of them may share another with an unfinished file past it.
+//! One the store holds, as a damaged copy fetched again is, is not told
+//! from a copy made to check a piece, and begins again from the store's
+//! copy.
 //!
 //! Each second aria2c says how far each download has got, as
 //! `20MiB/40MiB(50%)`: the bytes it has, of how many, and their share.
@@ -885,7 +888,7 @@ pub fn fetch_all<R: Runner, W: Write>(
         let beside = crate::torrent::sharing(meta, &wanted[n].files);
         let metainfo = crate::store::metainfo_path(places.store, meta.hash());
         entries.push(fetch_entry(&metainfo, &dir, &wanted[n].files, &beside));
-        let left = unfinished(places, meta, &beside);
+        let left = unfinished(places, meta, &wanted[n].files);
         besides.push((beside, left));
     }
     let labels: Vec<String> = asked.iter().map(|&n| wanted[n].meta.name.clone()).collect();
@@ -914,16 +917,17 @@ pub fn fetch_all<R: Runner, W: Write>(
     Ok(fetched)
 }
 
-/// Of `beside`, the files sharing a piece with those a fetch of `meta`
-/// asks for, each another fetch left unfinished, as an `add` whose fetch
-/// stalled leaves one, to be resumed: a song or what one brings that the
-/// store lacks and the torrent's folder holds already.
-fn unfinished<'m>(places: &Places<'_>, meta: &Metainfo, beside: &[&'m File]) -> Vec<&'m File> {
-    let dir = places.partial.join(meta.hash());
-    let held: Vec<&File> = (beside.iter().copied())
+/// The files of `meta` another fetch left unfinished, as an `add` whose
+/// fetch stalled leaves one, to be resumed: of all the torrent's folder
+/// holds, wherever each lies, a song or what one brings that the store
+/// lacks, but those of `asked`, which this fetch finishes.
+fn unfinished<'m>(places: &Places<'_>, meta: &'m Metainfo, asked: &[&File]) -> Vec<&'m File> {
+    let asked: HashSet<usize> = asked.iter().map(|f| f.index).collect();
+    let held: Vec<&File> = in_folder(&places.partial.join(meta.hash()), meta)
+        .into_iter()
         .filter(|f| match meta.key(f) {
             SourceKey::Torrent(key) => {
-                dir.join(index_path(f)).is_file()
+                !asked.contains(&f.index)
                     && !crate::store::torrent_path(places.store, &key).is_file()
             }
             _ => false,
@@ -937,6 +941,28 @@ fn unfinished<'m>(places: &Places<'_>, meta: &Metainfo, beside: &[&'m File]) -> 
         .collect();
     held.into_iter()
         .filter(|f| selected.contains(&f.index))
+        .collect()
+}
+
+/// The files of `meta` that `dir`, its folder of unfinished fetches,
+/// holds at their [`index_path`], read from one listing of the folder
+/// rather than looked for one by one among the torrent's.
+fn in_folder<'m>(dir: &Path, meta: &'m Metainfo) -> Vec<&'m File> {
+    let Ok(listed) = std::fs::read_dir(dir.join(FILES)) else {
+        return Vec::new();
+    };
+    listed
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let index: usize = name.to_str()?.split('.').next()?.parse().ok()?;
+            let at = (meta.files)
+                .binary_search_by_key(&index, |f| f.index)
+                .ok()?;
+            let file = &meta.files[at];
+            let named = index_path(file).file_name() == Some(name.as_os_str());
+            (named && entry.path().is_file()).then_some(file)
+        })
         .collect()
 }
 
@@ -1979,6 +2005,52 @@ mod tests {
         let fetched = fetch(&fake, &mut Vec::new(), &places, &meta, &[paper, rooms]).unwrap();
         assert_eq!(fetched.failure, None);
         assert_eq!(fetched.arrived, [meta.key(paper), meta.key(rooms)]);
+        assert!(!folder.exists(), "nothing is left to resume");
+    }
+
+    #[test]
+    fn a_fetch_finished_keeps_what_shares_a_piece_with_a_file_left_unfinished_far_from_its_own() {
+        let tracks: [(&str, &[u8]); 3] = [
+            ("01 Glass Orchard.flac", b"orchar"),
+            ("02 Liner Notes.txt", b"notes"),
+            ("03 Salt Rooms.flac", b"saltrooms!"),
+        ];
+        // In pieces of 8 bytes the notes, which no fetch selects, share
+        // piece 0 with Glass Orchard and piece 1 with Salt Rooms, and those
+        // two share none.
+        let meta = torrent_of(&tracks, 8);
+        let [orchard, notes, rooms] = [0, 1, 2].map(|n| &meta.files[n]);
+        assert_eq!(crate::torrent::sharing(&meta, &[orchard]), [notes]);
+        assert_eq!(crate::torrent::sharing(&meta, &[rooms]), [notes]);
+        let dir = tempfile::tempdir().unwrap();
+        let (store, partial) = (dir.path().join("store"), dir.path().join("partial"));
+        let options = Torrent::default();
+        let places = Places {
+            store: &store,
+            partial: &partial,
+            options: &options,
+        };
+        let folder = partial.join(meta.hash());
+        let at = |f: &File| folder.join(index_path(f));
+        // What an `add` left once Salt Rooms stalled: its start, and the
+        // notes, whose end its piece 1 holds.
+        std::fs::create_dir_all(at(rooms).parent().unwrap()).unwrap();
+        std::fs::write(at(rooms), b"saltr").unwrap();
+        std::fs::write(at(notes), b"notes").unwrap();
+        let fake = aria2c_of(tracks.iter().map(|(_, b)| b.to_vec()).collect());
+
+        let fetched = fetch(&fake, &mut Vec::new(), &places, &meta, &[orchard]).unwrap();
+        assert_eq!(fetched.failure, None);
+        assert_eq!(fetched.arrived, [meta.key(orchard)]);
+        assert_eq!(std::fs::read(at(rooms)).unwrap(), b"saltr");
+        assert_eq!(
+            std::fs::read(at(notes)).ok().as_deref(),
+            Some(&b"notes"[..]),
+            "Salt Rooms' piece 1 checks only with the notes beside it"
+        );
+
+        let fetched = fetch(&fake, &mut Vec::new(), &places, &meta, &[rooms]).unwrap();
+        assert_eq!(fetched.arrived, [meta.key(rooms)]);
         assert!(!folder.exists(), "nothing is left to resume");
     }
 }

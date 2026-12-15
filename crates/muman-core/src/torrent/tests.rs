@@ -687,9 +687,45 @@ fn a_folder_another_client_left_is_read_in_the_spelling_it_holds() {
     assert!(at.exists(), "a client that composed the names is read too");
 }
 
-#[test]
-fn a_hybrid_torrent_of_many_files_reads_in_time_linear_in_their_number() {
-    let n = 40_000;
+thread_local! {
+    /// How many of a torrent's files this thread compared in looking for
+    /// one, by the bytes it holds or a hybrid's by its path: a test holds
+    /// what reading and checking a torrent compare to its number of files.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One more of a torrent's files compared on this thread.
+pub(super) fn compared_one() {
+    COMPARED.set(COMPARED.get() + 1);
+}
+
+/// What `run` gives, and how many of a torrent's files it compared.
+fn counting<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    let before = COMPARED.get();
+    let given = run();
+    (given, COMPARED.get() - before)
+}
+
+/// Assert that `compare(n)`, the files compared over a torrent of `n`,
+/// grows with their number, not its square: each compared at least once,
+/// so none was looked for where nothing counts, and twice as many files
+/// compare little more than twice as many.
+fn assert_linear(compare: impl Fn(usize) -> usize, n: usize) {
+    let (few, more) = (compare(n), compare(2 * n));
+    assert!(
+        few >= n,
+        "{few} files compared for {n}: they were looked for uncounted"
+    );
+    assert!(
+        more <= few * 5 / 2,
+        "{few} files compared for {n}, {more} for {}: each looked for among all",
+        2 * n
+    );
+}
+
+/// The paths compared reading a hybrid torrent of `n` files, each with a
+/// `pieces root` of its own, to find each one's.
+fn hybrid_read(n: usize) -> usize {
     let root = |i: usize| [&[0; 28][..], &u32::try_from(i).unwrap().to_be_bytes()].concat();
     // A file tree is keyed by the files' names, and `B` by static names
     // alone, so the torrent is written out here.
@@ -716,12 +752,19 @@ fn a_hybrid_torrent_of_many_files_reads_in_time_linear_in_their_number() {
         b"e",
     ]
     .concat();
-    let meta = Metainfo::read(&[&b"d4:info"[..], &info, b"e"].concat()).unwrap();
+    let bytes = [&b"d4:info"[..], &info, b"e"].concat();
+    let (meta, compared) = counting(|| Metainfo::read(&bytes).unwrap());
     assert!(meta.v1.is_some() && meta.v2.is_some());
     assert_eq!(meta.files.len(), n);
     for (i, f) in meta.files.iter().enumerate() {
         assert_eq!(f.root, Some(hex(&root(i))), "{}", f.path.display());
     }
+    compared
+}
+
+#[test]
+fn a_hybrid_torrent_of_many_files_reads_in_time_linear_in_their_number() {
+    assert_linear(hybrid_read, 4_000);
 }
 
 /// A v1 torrent of `n` files `length` bytes long, in pieces of `piece`,
@@ -742,9 +785,10 @@ fn many(n: usize, length: i64, piece: i64, pieces: Vec<u8>) -> Metainfo {
     Metainfo::read(&torrent(info, &[]).0).unwrap()
 }
 
-#[test]
-fn the_files_of_a_torrent_of_many_are_checked_in_time_linear_in_their_number() {
-    let n = 20_000;
+/// The files compared checking every file of a torrent of `n` files of 6
+/// bytes in pieces of 4, its piece 7 damaged, to find those each piece
+/// spans.
+fn every_checked(n: usize) -> usize {
     let mut pieces: Vec<u8> = (b"abcdef".repeat(n).chunks(4))
         .flat_map(|p| Sha1::digest(p).to_vec())
         .collect();
@@ -753,26 +797,43 @@ fn the_files_of_a_torrent_of_many_are_checked_in_time_linear_in_their_number() {
     let dir = tempfile::tempdir().unwrap();
     let every = dir.path().join("every.flac");
     std::fs::write(&every, b"abcdef").unwrap();
-    let failing: Vec<usize> = (meta.files.iter())
-        .filter(|f| !checks(&meta, f, |_| every.clone()))
-        .map(|f| f.index)
-        .collect();
+    let (failing, compared) = counting(|| {
+        (meta.files.iter())
+            .filter(|f| !checks(&meta, f, |_| every.clone()))
+            .map(|f| f.index)
+            .collect::<Vec<usize>>()
+    });
     assert_eq!(
         failing,
         [5, 6],
         "piece 7, bytes 28 to 32, spans the fifth and sixth"
     );
+    compared
+}
+
+#[test]
+fn the_files_of_a_torrent_of_many_are_checked_in_time_linear_in_their_number() {
+    assert_linear(every_checked, 2_000);
+}
+
+/// The files compared finding those of a torrent of `n` files of 2 bytes,
+/// in pieces of 4, that share a piece with every other one, and then with
+/// the rest.
+fn half_shared(n: usize) -> usize {
+    let meta = many(n, 2, 4, vec![0; 20 * n / 2]);
+    let (first, second): (Vec<&File>, Vec<&File>) =
+        meta.files.iter().partition(|f| f.index % 2 == 1);
+    let (beside, compared) = counting(|| sharing(&meta, &first));
+    assert_eq!(beside, second);
+    let backwards: Vec<&File> = second.iter().rev().copied().collect();
+    let (beside, more) = counting(|| sharing(&meta, &backwards));
+    assert_eq!(beside, first, "in the torrent's order");
+    compared + more
 }
 
 #[test]
 fn the_files_sharing_a_piece_with_many_are_found_in_time_linear_in_their_number() {
-    let n = 40_000;
-    let meta = many(n, 2, 4, vec![0; 20 * n / 2]);
-    let (first, second): (Vec<&File>, Vec<&File>) =
-        meta.files.iter().partition(|f| f.index % 2 == 1);
-    assert_eq!(sharing(&meta, &first), second);
-    let backwards: Vec<&File> = second.iter().rev().copied().collect();
-    assert_eq!(sharing(&meta, &backwards), first, "in the torrent's order");
+    assert_linear(half_shared, 4_000);
 }
 
 #[test]
