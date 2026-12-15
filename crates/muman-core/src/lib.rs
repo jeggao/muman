@@ -28,6 +28,7 @@ pub mod provider;
 pub mod relpath;
 pub mod runner;
 pub mod secret;
+pub mod sets;
 pub mod sites;
 pub mod source;
 pub mod store;

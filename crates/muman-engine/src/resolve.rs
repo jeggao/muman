@@ -242,6 +242,7 @@ use crate::naming::{self, Naming};
 use crate::parts;
 use crate::picture::{self, Alike};
 use crate::quality::{AudioQuality, ImageQuality, Rect};
+use crate::sets::Sets;
 use crate::settings::{Audio, LyricsPlacement, Prefer, To};
 use crate::similar;
 use crate::source::SourceKey;
@@ -2490,15 +2491,6 @@ struct Candidate<'a> {
     grouping: bool,
 }
 
-/// The group `i` joins, its members' first.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
 /// A source's rank once vetting is unsure of it: after every kind.
 const UNSURE_RANK: u8 = 4;
 
@@ -2533,7 +2525,6 @@ const NAMED: [Field; 5] = [
 /// that name the same versions, so `Song (Live)` keeps apart from `Song`.
 /// Groups are connected, so the order offers come in changes none.
 fn groups(offers: &[&Candidate<'_>], field: Field) -> Vec<usize> {
-    let mut parent: Vec<usize> = (0..offers.len()).collect();
     let letters: Vec<String> = offers
         .iter()
         .map(|c| tags::normalized(&c.offer.values))
@@ -2548,18 +2539,12 @@ fn groups(offers: &[&Candidate<'_>], field: Field) -> Vec<usize> {
             })
         })
         .collect();
-    for i in 0..offers.len() {
-        for j in i + 1..offers.len() {
-            let alike = letters[i] == letters[j]
-                || matches!((&names[i], &names[j]), (Some((a, va)), Some((b, vb)))
-                    if va == vb && similar::agree(a, b) == Some(true));
-            if alike {
-                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
-                parent[a.max(b)] = a.min(b);
-            }
-        }
-    }
-    (0..offers.len()).map(|i| root(&mut parent, i)).collect()
+    Sets::by_pairs(offers.len(), |i, j| {
+        letters[i] == letters[j]
+            || matches!((&names[i], &names[j]), (Some((a, va)), Some((b, vb)))
+                if va == vb && similar::agree(a, b) == Some(true))
+    })
+    .of_each()
 }
 
 /// The names the song's sources and its hand-set tags credit, which

@@ -117,7 +117,7 @@ crates/muman-core/src/   the lowest layer, which every other module builds on
   given.rs          folders given to `add`: walked and copied, links followed inside
   fingerprint.rs    Chromaprint prints and their comparison
   lang.rs           language tags: their spellings, ISO 639 codes, preferences, roles
-  progress.rs, parallel.rs   a long step's progress on stderr; threads over a list
+  progress.rs, parallel.rs, sets.rs   a long step's progress on stderr; threads over a list; disjoint sets
   testing.rs        the fake runner and the fixtures tests share; kill.rs, the kill hooks
   template.rs       the path template; portable.rs, what no system refuses in a name
   store.rs, source.rs, provider.rs, atomic.rs, hash.rs, defaults.rs, errors.rs, ui.rs, http.rs

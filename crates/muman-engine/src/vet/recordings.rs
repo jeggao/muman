@@ -53,6 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::CLOSE_MS;
+use crate::sets::Sets;
 use crate::source::SourceKey;
 use crate::state::Aligned;
 
@@ -151,20 +152,12 @@ impl Recordings {
         let joined = |a: &Audible<'_>, b: &Audible<'_>| {
             same(a, b) || fits(a.key, b.key).is_some() || fits(b.key, a.key).is_some()
         };
-        let mut root: Vec<usize> = (0..sorted.len()).collect();
-        for i in 0..sorted.len() {
-            for j in i + 1..sorted.len() {
-                if joined(sorted[i], sorted[j]) {
-                    let (a, b) = (top(&root, i), top(&root, j));
-                    root[a.max(b)] = a.min(b);
-                }
-            }
-        }
+        let set_of = Sets::by_pairs(sorted.len(), |i, j| joined(sorted[i], sorted[j])).of_each();
         let mut groups: Vec<Vec<SourceKey>> = Vec::new();
         let mut index: BTreeMap<usize, usize> = BTreeMap::new();
         let mut of = BTreeMap::new();
         for (i, a) in sorted.iter().enumerate() {
-            let group = *index.entry(top(&root, i)).or_insert_with(|| {
+            let group = *index.entry(set_of[i]).or_insert_with(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
             });
@@ -367,14 +360,6 @@ pub fn one<'x>(
         return None;
     }
     Some(!found.several())
-}
-
-/// The root of `i`'s set, each set rooted at its smallest member.
-fn top(root: &[usize], mut i: usize) -> usize {
-    while root[i] != i {
-        i = root[i];
-    }
-    i
 }
 
 /// The song's recording among `groups`, and what decided it: a record

@@ -48,6 +48,7 @@ use crate::query::{self, Query, View};
 use crate::reconcile;
 use crate::rows;
 use crate::runner::Runner;
+use crate::sets::Sets;
 use crate::state::State;
 use crate::store::Store;
 use crate::ui::Prompter;
@@ -742,26 +743,11 @@ fn ratio(a: usize, b: usize) -> f64 {
 /// The groups of more than one that `links` make of `count` songs, each
 /// in song-list order, ordered by their first song.
 fn groups(count: usize, links: impl IntoIterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
-    let mut root: Vec<usize> = (0..count).collect();
+    let mut sets = Sets::new(count);
     for (a, b) in links {
-        let (a, b) = (root_of(&mut root, a), root_of(&mut root, b));
-        root[a.max(b)] = a.min(b);
+        sets.join(a, b);
     }
-    let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for n in 0..count {
-        let r = root_of(&mut root, n);
-        by_root.entry(r).or_default().push(n);
-    }
-    by_root.into_values().filter(|g| g.len() > 1).collect()
-}
-
-/// The first song of `n`'s group, shortening the path to it on the way.
-fn root_of(root: &mut [usize], mut n: usize) -> usize {
-    while root[n] != n {
-        root[n] = root[root[n]];
-        n = root[n];
-    }
-    n
+    sets.sets().into_iter().filter(|g| g.len() > 1).collect()
 }
 
 #[cfg(test)]

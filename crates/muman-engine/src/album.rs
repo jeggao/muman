@@ -75,6 +75,7 @@ use crate::facts::Facts;
 use crate::manifest::Song;
 use crate::picture::{self, Alike, Look};
 use crate::resolve::{self, Resolved};
+use crate::sets::Sets;
 use crate::similar;
 use crate::source::SourceKey;
 use crate::tags::Field;
@@ -439,42 +440,24 @@ fn shown(r: &Resolved, facts: &BTreeMap<SourceKey, Facts>) -> Option<(Look, u32)
 /// groups alike in size, the one holding the most detail, then the one
 /// whose [`hashes`] come first; its sharpest cover stands for it.
 fn design(shown: &[Option<(Look, u32)>]) -> Option<Look> {
-    let mut group: Vec<usize> = (0..shown.len()).collect();
-    for i in 0..shown.len() {
-        for j in i + 1..shown.len() {
-            if let (Some((a, _)), Some((b, _))) = (shown[i], shown[j])
-                && picture::alike(&a, &b) == Alike::Same
-            {
-                let (gi, gj) = (group[i], group[j]);
-                let low = gi.min(gj);
-                for g in &mut group {
-                    if *g == gi || *g == gj {
-                        *g = low;
-                    }
-                }
-            }
-        }
-    }
-    let has = |i: usize| shown[i].is_some();
-    let size = |g: usize| {
-        (0..shown.len())
-            .filter(|&i| has(i) && group[i] == g)
-            .count()
-    };
-    let sharpest = |g: usize| {
-        (0..shown.len())
-            .filter(|&i| group[i] == g)
-            .filter_map(|i| shown[i])
-            .max_by_key(|(look, detail)| (*detail, std::cmp::Reverse(hashes(look))))
-    };
-    let best = (0..shown.len())
-        .filter(|&i| has(i))
-        .map(|i| group[i])
-        .max_by_key(|&g| {
-            let (look, detail) = sharpest(g).unzip();
-            (size(g), detail, std::cmp::Reverse(look.map(|l| hashes(&l))))
-        })?;
-    sharpest(best).map(|(look, _)| look)
+    let groups = Sets::by_pairs(shown.len(), |i, j| match (shown[i], shown[j]) {
+        (Some((a, _)), Some((b, _))) => picture::alike(&a, &b) == Alike::Same,
+        _ => false,
+    });
+    groups
+        .sets()
+        .into_iter()
+        .filter_map(|members| {
+            let looks: Vec<(Look, u32)> = members.iter().filter_map(|&i| shown[i]).collect();
+            let (look, detail) = (looks.iter().copied())
+                .max_by_key(|(look, detail)| (*detail, std::cmp::Reverse(hashes(look))))?;
+            Some((
+                (looks.len(), detail, std::cmp::Reverse(hashes(&look))),
+                look,
+            ))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, look)| look)
 }
 
 /// Every hash of a look, and whether it is flat.
@@ -1308,6 +1291,20 @@ mod tests {
             "of groups alike in size, the sharpest"
         );
         assert_eq!(design(&[None, None]), None);
+    }
+
+    #[test]
+    fn covers_alike_in_a_chain_are_one_design() {
+        let (a, b, c, other) = (look(0), look(0xff), look(0xffff), look(u64::MAX));
+        assert_ne!(picture::alike(&a, &c), Alike::Same);
+        let shown = [
+            Some((c, 100)),
+            Some((other, 900)),
+            Some((a, 100)),
+            Some((other, 900)),
+            Some((b, 100)),
+        ];
+        assert_eq!(design(&shown), Some(a));
     }
 
     #[test]
