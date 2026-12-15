@@ -4692,6 +4692,139 @@ fn a_mix_whose_decode_a_signal_stopped_is_analyzed_by_the_next_sync() {
     assert_eq!(State::load(&h.dirs.home).unwrap().mixes.len(), 1);
 }
 
+/// A runner whose runs exit as ffmpeg does when the disk it writes to is
+/// full, where `.1` says so of the command's arguments; and runs every
+/// other command as `Fake` does.
+struct Full<'a>(&'a Fake, fn(&[String]) -> bool);
+
+impl Full<'_> {
+    fn full(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        let args: Vec<String> = cmd
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if (self.1)(&args) {
+            return Err(anyhow::Error::new(crate::runner::Exited {
+                program: "ffmpeg".into(),
+                code: Some(228),
+                said: String::new(),
+            }));
+        }
+        Ok(())
+    }
+}
+
+impl crate::runner::Runner for Full<'_> {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.full(cmd)?;
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        self.full(cmd)?;
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+/// Whether a run measures a picture, which it writes in gray.
+fn grays(args: &[String]) -> bool {
+    args.iter().any(|a| a == "pam")
+}
+
+#[test]
+fn a_measure_a_full_disk_fails_records_nothing_and_the_next_sync_takes_it() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs(ONE);
+    let fake = infos(&["aaaaaaaaaaa"]);
+    let key = SourceKey::youtube("aaaaaaaaaaa");
+    let text = synced(&h, &Full(&fake, grays));
+    assert!(
+        text.contains("Could not read youtube.com:aaaaaaaaaaa this time"),
+        "{text}"
+    );
+    assert!(!text.contains("does not decode whole"), "{text}");
+    let state = State::load(&h.dirs.home).unwrap();
+    assert!(!state.facts.contains_key(&key) && state.failures.is_empty());
+
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok, "no --retry needed: {text}");
+    let facts = &State::load(&h.dirs.home).unwrap().facts[&key];
+    assert_eq!((facts.covers.len(), &facts.unkept[..]), (1, &[][..]));
+}
+
+#[test]
+fn a_hash_a_full_disk_fails_is_taken_again_by_the_next_sync() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs(ONE);
+    let fake = infos(&["aaaaaaaaaaa"]);
+    let key = SourceKey::youtube("aaaaaaaaaaa");
+    assert!(h.run_plain(&fake, Options::default()).0);
+    unhashed(State::load(&h.dirs.home).unwrap())
+        .save(&h.dirs.home)
+        .unwrap();
+    let hashes = |args: &[String]| args.iter().any(|a| a == "hash");
+    let text = synced(&h, &Full(&fake, hashes));
+    assert!(
+        text.contains("Could not hash youtube.com:aaaaaaaaaaa this time"),
+        "{text}"
+    );
+    assert!(!State::load(&h.dirs.home).unwrap().facts[&key].hashed());
+
+    let (ok, text) = h.run_plain(&fake, Options::default());
+    assert!(ok && text.contains("Hashing 1 source(s)"), "{text}");
+    assert!(State::load(&h.dirs.home).unwrap().facts[&key].hashed());
+}
+
+#[test]
+fn looks_a_full_disk_kept_from_being_taken_are_taken_by_the_next_look() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs(ONE);
+    let fake = infos(&["aaaaaaaaaaa"]);
+    let key = SourceKey::youtube("aaaaaaaaaaa");
+    assert!(h.run_plain(&fake, Options::default()).0);
+    let mut state = State::load(&h.dirs.home).unwrap();
+    let facts = state.facts.get_mut(&key).unwrap();
+    facts.picture_method.clear();
+    facts.covers[0].look = None;
+    let store = Store::scan(&h.dirs).unwrap();
+    let keys = BTreeSet::from([key.clone()]);
+    let scratch = tempfile::tempdir().unwrap();
+    let mut out = Vec::new();
+    let full = Full(&fake, grays);
+    assert!(look(&full, &store, &keys, &mut state, scratch.path(), &mut out).unwrap());
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("this time"), "{text}");
+    assert!(!state.facts[&key].pictured());
+
+    let sink = &mut std::io::sink();
+    assert!(look(&fake, &store, &keys, &mut state, scratch.path(), sink).unwrap());
+    assert!(state.facts[&key].pictured());
+    assert!(state.facts[&key].covers[0].look.is_some());
+}
+
 #[test]
 fn a_subtitle_of_only_notes_is_no_lyrics_and_old_facts_learn_it() {
     let h = home();

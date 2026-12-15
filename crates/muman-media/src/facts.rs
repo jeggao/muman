@@ -22,6 +22,18 @@
 //! run of its own, [`analyze`], measuring nothing else again; the Opus
 //! header's gain, which ffprobe does not show, is read beside it.
 //!
+//! An output of those runs that fails is a fact of the file, recorded
+//! with it while its revision holds: a picture that does not decode is
+//! no cover, audio no excerpt of which decodes has no quality. A failure
+//! that says nothing of the file ([`crate::runner::by_chance`]), as a
+//! full scratch disk or a signal, fails the whole measure instead, so
+//! nothing is recorded and the next run measures the file again; taken
+//! as a fact, it would cost the song its cover, its audio's rank or its
+//! fingerprint until the file changed. Every ffmpeg run of a measure or
+//! a catch-up, the dump of its attachments too, is judged by the one
+//! rule, [`wrote`]; a picture of its tags that cannot be written out to
+//! be read fails the measure alike.
+//!
 //! Each audio stream, picture and lyrics a source offers is also known
 //! by a digest of its content, which plans name it by, so a source
 //! fetched again or copied without its file times is the same source
@@ -893,7 +905,7 @@ pub fn gather<R: Runner>(
             });
             facts.tags_method = tags_method(Kind::Lyrics);
         }
-        Kind::Image => match image_file(runner, located, scratch) {
+        Kind::Image => match image_file(runner, located, scratch)? {
             Some((quality, look)) => facts.covers.push(CoverFacts {
                 at: CoverAt::File,
                 mimetype: mimetype_of(&located.path),
@@ -963,7 +975,7 @@ pub fn retag<R: Runner>(runner: &R, located: &Located, scratch: &Path) -> Result
     }
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let probed = probe::parse(&runner.output(&probe::ffprobe_command(&located.path))?)?;
-    let info = dump_attachments(runner, located, &probed, scratch, false);
+    let info = dump_attachments(runner, located, &probed, scratch, false)?;
     Ok(Reread {
         tags: tags_of(info.as_ref(), &probed, &located.path),
         release: info.as_ref().is_some_and(VideoInfo::is_release),
@@ -1016,12 +1028,9 @@ pub fn relyric<R: Runner>(
         })
         .collect();
     let inputs = [Input::from(located.path.as_path())];
-    for ((index, output), result) in streams
-        .iter()
-        .zip(&outputs)
-        .zip(ffmpeg::run(runner, &inputs, &outputs))
-    {
-        if let Some(text) = result.ok().and_then(|()| read_text(&output.path).ok()) {
+    let wrote = written(runner, &inputs, &outputs)?;
+    for ((index, output), wrote) in streams.iter().zip(&outputs).zip(wrote) {
+        if let Some(text) = wrote.then(|| read_text(&output.path).ok()).flatten() {
             found.push((LyricsAt::Stream { index: *index }, lyrics::sings(&text)));
         }
     }
@@ -1179,28 +1188,26 @@ fn image_file<R: Runner>(
     runner: &R,
     located: &Located,
     scratch: &Path,
-) -> Option<(Option<ImageQuality>, Option<Look>)> {
+) -> Result<Option<(Option<ImageQuality>, Option<Look>)>> {
     let out = scratch.join("file.pam");
     let outputs = [Output::new(quality::gray_output(0, "v:0"), &out)];
     let input = picture_input(&located.path, picture::sniff_file(&located.path));
-    let ok = ffmpeg::run(runner, &[input], &outputs);
-    match ok.into_iter().next() {
-        Some(Ok(())) => Some(measure_image(&out)),
-        _ => None,
-    }
+    let wrote = written(runner, &[input], &outputs)?;
+    Ok((wrote == [true]).then(|| measure_image(&out)))
 }
 
 /// The outputs writing each picture `probed` holds, and those dumped
 /// from its attachments into `scratch`, in gray, each input it
 /// needs added to `inputs`; where ffprobe shows the pictures of `path`'s
 /// own tags otherwise than their bytes are ([`streams_agree`]), those
-/// pictures as `lofty` reads them, each decoded as its bytes say.
+/// pictures as `lofty` reads them, each decoded as its bytes say, written
+/// into `scratch` first.
 fn cover_outputs(
     probed: &Probed,
     path: &Path,
     scratch: &Path,
     inputs: &mut Vec<Input>,
-) -> Vec<(Output, CoverAt, String, bool)> {
+) -> Result<Vec<(Output, CoverAt, String, bool)>> {
     let mut outputs = Vec::new();
     let tagged = tags::reads_as(path, probed)
         .then(|| picture::tag_pictures(path))
@@ -1247,12 +1254,8 @@ fn cover_outputs(
         tagged.unwrap_or_default()
     };
     for (index, (bytes, other)) in atoms.into_iter().enumerate() {
-        let Ok(name) = crate::atomic::Name::new(format!("atom{index}")) else {
-            continue;
-        };
-        if crate::atomic::write(scratch, &name, &bytes).is_err() {
-            continue;
-        }
+        let name = crate::atomic::Name::new(format!("atom{index}"))?;
+        crate::atomic::write(scratch, &name, &bytes)?;
         let file = scratch.join(name.as_str());
         inputs.push(picture_input(&file, picture::sniff(&bytes)));
         outputs.push((
@@ -1267,7 +1270,7 @@ fn cover_outputs(
             other,
         ));
     }
-    outputs
+    Ok(outputs)
 }
 
 /// Whether ffprobe's picture `streams` are the pictures a file's tags
@@ -1280,25 +1283,22 @@ fn streams_agree(streams: &[probe::Picture], tagged: &[(Vec<u8>, bool)]) -> bool
         })
 }
 
-/// The run writing the `n`th picture beside a manual file in gray;
-/// each has one of its own, since an ffmpeg that cannot open one input
-/// fails every output.
+/// The run writing the `n`th picture beside a manual file in gray, and
+/// whether it wrote; each has one of its own, since an ffmpeg that
+/// cannot open one input fails every output.
 fn sidecar_cover<R: Runner>(
     runner: &R,
     cover: &Path,
     n: usize,
     scratch: &Path,
-) -> (Output, Result<()>) {
+) -> Result<(Output, bool)> {
     let output = Output::new(
         quality::gray_output(0, "v:0"),
         &scratch.join(format!("side{n}.pam")),
     );
     let input = picture_input(cover, picture::sniff_file(cover));
-    let result = ffmpeg::run(runner, &[input], std::slice::from_ref(&output))
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Err(anyhow::anyhow!("no run")));
-    (output, result)
+    let wrote = written(runner, &[input], std::slice::from_ref(&output))?;
+    Ok((output, wrote == [true]))
 }
 
 /// How each picture of `located` looks, measuring nothing else: one
@@ -1314,26 +1314,26 @@ pub fn look<R: Runner>(
     match located.kind {
         Kind::Image => Ok(vec![(
             CoverAt::File,
-            image_file(runner, located, scratch).and_then(|(_, look)| look),
+            image_file(runner, located, scratch)?.and_then(|(_, look)| look),
         )]),
         Kind::Media => {
             let probed = probe::parse(&runner.output(&probe::ffprobe_command(&located.path))?)?;
-            dump_attachments(runner, located, &probed, scratch, true);
+            dump_attachments(runner, located, &probed, scratch, true)?;
             let mut inputs = vec![Input::from(located.path.as_path())];
-            let covers = cover_outputs(&probed, &located.path, scratch, &mut inputs);
+            let covers = cover_outputs(&probed, &located.path, scratch, &mut inputs)?;
             let mut looks = Vec::new();
             if !covers.is_empty() {
                 let plain: Vec<Output> = covers.iter().map(|(o, ..)| o.clone()).collect();
-                let results = ffmpeg::run(runner, &inputs, &plain);
-                for ((output, at, ..), result) in covers.into_iter().zip(results) {
-                    looks.push((at, result.ok().and_then(|()| measure_image(&output.path).1)));
+                let wrote = written(runner, &inputs, &plain)?;
+                for ((output, at, ..), wrote) in covers.into_iter().zip(wrote) {
+                    looks.push((at, wrote.then(|| measure_image(&output.path).1).flatten()));
                 }
             }
             for (n, cover) in located.covers.iter().enumerate() {
-                let (output, result) = sidecar_cover(runner, cover, n, scratch);
+                let (output, wrote) = sidecar_cover(runner, cover, n, scratch)?;
                 looks.push((
                     CoverAt::Sidecar(n),
-                    result.ok().and_then(|()| measure_image(&output.path).1),
+                    wrote.then(|| measure_image(&output.path).1).flatten(),
                 ));
             }
             Ok(looks)
@@ -1477,12 +1477,12 @@ pub fn hash<R: Runner>(
     }
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let probed = probe::parse(&runner.output(&probe::ffprobe_command(&located.path))?)?;
-    let info = dump_attachments(runner, located, &probed, scratch, true);
+    let info = dump_attachments(runner, located, &probed, scratch, true)?;
     let outputs = hash_outputs(&probed, scratch);
     let plain: Vec<Output> = outputs.iter().map(|(o, _)| o.clone()).collect();
-    let ran = ffmpeg::run_outputs(runner, &[located.path.as_path()], &plain);
-    for ((output, part), result) in outputs.into_iter().zip(ran) {
-        if result.is_ok() {
+    let wrote = written(runner, &[Input::from(located.path.as_path())], &plain)?;
+    for ((output, part), wrote) in outputs.into_iter().zip(wrote) {
+        if wrote {
             note_hash(&mut digests, part, &output.path);
         }
     }
@@ -1505,7 +1505,7 @@ fn media<R: Runner>(
 ) -> Result<()> {
     let probed = probe::read(runner, &located.path)?;
     facts.duration = probed.duration.filter(|_| !probed.guessed);
-    let info = dump_attachments(runner, located, &probed, scratch, true);
+    let info = dump_attachments(runner, located, &probed, scratch, true)?;
     facts.tags = tags_of(info.as_ref(), &probed, &located.path);
     facts.release = info.as_ref().is_some_and(VideoInfo::is_release);
     facts.chapters.clone_from(&probed.chapters);
@@ -1563,7 +1563,8 @@ fn media<R: Runner>(
             ));
         }
     }
-    for (output, at, mimetype, other) in cover_outputs(&probed, &located.path, scratch, &mut inputs)
+    for (output, at, mimetype, other) in
+        cover_outputs(&probed, &located.path, scratch, &mut inputs)?
     {
         outputs.push((output, Measured::Cover(at, mimetype, other)));
     }
@@ -1574,19 +1575,16 @@ fn media<R: Runner>(
     } else {
         Vec::new()
     });
-    let mut results = match probed.audio.as_ref().filter(|_| pass.wants()) {
+    let mut wrote = match probed.audio.as_ref().filter(|_| pass.wants()) {
         Some(a) => {
             let piped = Output::new(analysis_output(0, a.index, None), Path::new(ffmpeg::PIPE));
-            let (results, decoded) =
-                ffmpeg::run_piped(runner, &inputs, &plain, &piped, &mut |p| pass.piped(&p));
-            unless_stopped(decoded)?;
-            results
+            written_piped(runner, &inputs, &plain, &piped, &mut pass)?
         }
-        None => ffmpeg::run(runner, &inputs, &plain),
+        None => written(runner, &inputs, &plain)?,
     };
     for (n, cover) in located.covers.iter().enumerate() {
-        let (output, result) = sidecar_cover(runner, cover, n, scratch);
-        results.push(result);
+        let (output, side_wrote) = sidecar_cover(runner, cover, n, scratch)?;
+        wrote.push(side_wrote);
         plain.push(output.clone());
         outputs.push((
             output,
@@ -1609,8 +1607,8 @@ fn media<R: Runner>(
     let mut digests = Digests::default();
     let mut opus_gain = 0;
     let mut undecoded = false;
-    for ((output, measured), result) in outputs.into_iter().zip(results) {
-        if result.is_err() {
+    for ((output, measured), wrote) in outputs.into_iter().zip(wrote) {
+        if !wrote {
             undecoded |= matches!(measured, Measured::Cover(..));
             continue;
         }
@@ -1693,10 +1691,10 @@ fn media<R: Runner>(
         .get_or_insert_with(|| measured(&segments, a))
         .is_none()
     {
-        segments = measure_segments(runner, located, a, &segment_starts(Some(ends)), scratch);
+        segments = measure_segments(runner, located, a, &segment_starts(Some(ends)), scratch)?;
         quality = None;
     } else if let (Some(ends), Some(a)) = (misplaced, &probed.audio) {
-        segments = measure_segments(runner, located, a, &segment_starts(Some(ends)), scratch);
+        segments = measure_segments(runner, located, a, &segment_starts(Some(ends)), scratch)?;
         quality = None;
     }
     // Excerpts that all fell in silence are taken again where it sounds.
@@ -1706,7 +1704,7 @@ fn media<R: Runner>(
             .is_none()
         && let Some(starts) = sounding_starts(&sounding)
     {
-        segments = measure_segments(runner, located, a, &starts, scratch);
+        segments = measure_segments(runner, located, a, &starts, scratch)?;
         quality = None;
     }
     facts.unkept = unkept(&located.path);
@@ -1828,7 +1826,7 @@ fn measure_segments<R: Runner>(
     audio: &probe::Audio,
     starts: &[f64],
     scratch: &Path,
-) -> Vec<quality::Segment> {
+) -> Result<Vec<quality::Segment>> {
     let inputs: Vec<Input> = starts
         .iter()
         .map(|start| {
@@ -1845,12 +1843,11 @@ fn measure_segments<R: Runner>(
         .map(|(n, path)| Output::new(quality::segment_output(n, audio.index), path))
         .collect();
     let channels = audio.channels as usize;
-    ffmpeg::run(runner, &inputs, &outputs)
-        .into_iter()
-        .zip(paths)
-        .filter(|(result, _)| result.is_ok())
+    let wrote = written(runner, &inputs, &outputs)?;
+    Ok((wrote.into_iter().zip(paths))
+        .filter(|(wrote, _)| *wrote)
         .map(|(_, path)| quality::read_segment(&path, channels))
-        .collect()
+        .collect())
 }
 
 impl Pass {
@@ -1862,14 +1859,44 @@ impl Pass {
     }
 }
 
-/// The failure of a whole-audio decode that says nothing of the file
-/// ([`crate::runner::by_chance`]), and no other: its analyses, recorded,
-/// would hold nothing until the file changes.
-fn unless_stopped(decoded: Result<()>) -> Result<()> {
-    match decoded {
-        Err(e) if crate::runner::by_chance(&e) => Err(e.context("decoding the audio")),
-        _ => Ok(()),
+/// Whether a run, or one output of it, wrote what it measures. Its
+/// failure is a fact of the file, as a picture that does not decode, but
+/// for one that says nothing of the file ([`crate::runner::by_chance`]),
+/// as a full disk or a signal: that fails the whole measure, so nothing
+/// is recorded of the file and the next run measures it again. Every
+/// ffmpeg run a measure makes is judged here, through [`written`] and
+/// [`written_piped`].
+fn wrote(result: Result<()>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(e) if crate::runner::by_chance(&e) => Err(e),
+        Err(_) => Ok(false),
     }
+}
+
+/// [`ffmpeg::run`], each output judged by [`wrote`]: whether each wrote.
+fn written<R: Runner>(runner: &R, inputs: &[Input], outputs: &[Output]) -> Result<Vec<bool>> {
+    ffmpeg::run(runner, inputs, outputs)
+        .into_iter()
+        .map(wrote)
+        .collect()
+}
+
+/// [`ffmpeg::run_piped`], `piped` a whole-audio decode `pass` reads,
+/// each output and the decode judged by [`wrote`]: whether each output
+/// wrote. A decode that fails of the file's fault leaves `pass` with
+/// what it read, its analyses holding nothing where it read nothing.
+fn written_piped<R: Runner>(
+    runner: &R,
+    inputs: &[Input],
+    outputs: &[Output],
+    piped: &Output,
+    pass: &mut Pass,
+) -> Result<Vec<bool>> {
+    let (results, decoded) =
+        ffmpeg::run_piped(runner, inputs, outputs, piped, &mut |p| pass.piped(&p));
+    wrote(decoded).context("decoding the audio")?;
+    results.into_iter().map(wrote).collect()
 }
 
 /// The ffmpeg output options that decode the audio stream `input:index`
@@ -1951,14 +1978,12 @@ pub fn analyze<R: Runner>(
     );
     let mut pass = Pass::new(wanted.to_vec());
     let inputs = [Input::from(located.path.as_path())];
-    let (results, decoded) =
-        ffmpeg::run_piped(runner, &inputs, &outputs, &piped, &mut |p| pass.piped(&p));
-    unless_stopped(decoded)?;
+    let results = written_piped(runner, &inputs, &outputs, &piped, &mut pass)?;
     let wrote = |path: &Path| {
         outputs
             .iter()
             .zip(&results)
-            .any(|(o, r)| o.path == path && r.is_ok())
+            .any(|(o, wrote)| o.path == path && *wrote)
     };
     let gain = if wrote(&head) {
         read_opus_gain(&head)
@@ -2014,12 +2039,14 @@ pub fn integrity<R: Runner>(
     let (listed, decoded) =
         ffmpeg::run_piped(runner, &inputs, &outputs, &piped, &mut |p| pass.piped(&p));
     decoded?;
+    let listed = listed
+        .into_iter()
+        .map(wrote)
+        .collect::<Result<Vec<bool>>>()?;
     if let Some(why) = pass.unread() {
         anyhow::bail!("its audio decoded to no stream that reads: {why}");
     }
-    let timeline = listed
-        .first()
-        .is_some_and(Result::is_ok)
+    let timeline = (listed == [true])
         .then(|| std::fs::read_to_string(&packets).ok())
         .flatten()
         .and_then(|text| Timeline::parse(&text));
@@ -2048,8 +2075,7 @@ pub fn analyze_mix<R: Runner>(
     );
     let mut pass = Pass::new(wanted.to_vec());
     let inputs = [Input::from(located.path.as_path())];
-    let (_, decoded) = ffmpeg::run_piped(runner, &inputs, &[], &piped, &mut |p| pass.piped(&p));
-    unless_stopped(decoded)?;
+    written_piped(runner, &inputs, &[], &piped, &mut pass)?;
     Ok(pass.finish(&Found::default()))
 }
 
@@ -2101,14 +2127,15 @@ pub fn audio_bytes<R: Runner>(
 pub const LRC_ARGS: [&str; 6] = ["-map_metadata", "-1", "-fflags", "+bitexact", "-f", "lrc"];
 
 /// Dump the info JSON, and the image attachments when `images`, into
-/// `scratch`, and read the info JSON. A dump that fails costs those facts only.
+/// `scratch`, and read the info JSON. A dump that fails costs those facts
+/// only, unless it fails by chance ([`wrote`]).
 fn dump_attachments<R: Runner>(
     runner: &R,
     located: &Located,
     probed: &Probed,
     scratch: &Path,
     images: bool,
-) -> Option<VideoInfo> {
+) -> Result<Option<VideoInfo>> {
     let info_json = scratch.join("info.json");
     let mut dumps: Vec<(usize, PathBuf)> = probed
         .image_attachments()
@@ -2119,10 +2146,11 @@ fn dump_attachments<R: Runner>(
         dumps.push((a.ordinal, info_json.clone()));
     }
     if dumps.is_empty() || probed.audio.is_none() {
-        return None;
+        return Ok(None);
     }
-    let _ = runner.run(&ffmpeg::dump_command(&[(located.path.as_path(), dumps)]));
-    info::parse(&std::fs::read(&info_json).ok()?).ok()
+    wrote(runner.run(&ffmpeg::dump_command(&[(located.path.as_path(), dumps)])))?;
+    let read = std::fs::read(&info_json).ok();
+    Ok(read.and_then(|bytes| info::parse(&bytes).ok()))
 }
 
 #[cfg(test)]

@@ -1308,3 +1308,191 @@ fn a_facts_row_an_earlier_muman_wrote_reads_and_writes_back_as_it_was() {
         "read again for what it lacks"
     );
 }
+
+/// [`Fake`], but a run any argument of which `fails` holds exits with
+/// `code`, as ffmpeg does.
+struct Exits {
+    fake: Fake,
+    code: i32,
+    fails: Box<dyn Fn(&str) -> bool + Sync>,
+}
+
+/// A run of `fake` that fails where an argument `fails` holds as ffmpeg
+/// 6.1 does when the disk it writes to is full: AVERROR(ENOSPC), which
+/// says nothing of the file.
+fn disk_full(fake: Fake, fails: impl Fn(&str) -> bool + Sync + 'static) -> Exits {
+    Exits {
+        fake,
+        code: 228,
+        fails: Box::new(fails),
+    }
+}
+
+impl Exits {
+    fn exits(&self, cmd: &[std::ffi::OsString]) -> Result<()> {
+        if cmd.iter().any(|a| (self.fails)(&a.to_string_lossy())) {
+            return Err(anyhow::Error::new(crate::runner::Exited {
+                program: "ffmpeg".into(),
+                code: Some(self.code),
+                said: String::new(),
+            }));
+        }
+        Ok(())
+    }
+}
+
+impl Runner for Exits {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> Result<()> {
+        self.exits(cmd)?;
+        self.fake.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> Result<Vec<u8>> {
+        self.fake.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> Result<bool> {
+        self.fake.stream(cmd, on_line)
+    }
+
+    fn pipe(&self, cmd: &[std::ffi::OsString], on_bytes: &mut dyn FnMut(&[u8])) -> Result<()> {
+        self.exits(cmd)?;
+        self.fake.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> Result<Vec<u32>> {
+        self.fake.fingerprint(pcm)
+    }
+}
+
+fn by_chance(e: &anyhow::Error) -> bool {
+    crate::runner::by_chance(e)
+}
+
+#[test]
+fn a_measure_an_output_of_which_fails_by_chance_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    let decoded = [analysis::Kind::Loudness];
+    for format in [
+        "image2", "f32le", "s16le", "hash", "framecrc", "lrc", "opus",
+    ] {
+        for wanted in [&[][..], &decoded[..]] {
+            // The Opus header's gain is read for loudness alone.
+            if format == "opus" && wanted.is_empty() {
+                continue;
+            }
+            let full = disk_full(Fake::default(), move |a| a == format);
+            let scratch = dir.path().join(format!("{format}-{}", wanted.len()));
+            let e = gather(&full, &source, &scratch, wanted).unwrap_err();
+            assert!(by_chance(&e), "{format}: {e:#}");
+        }
+    }
+}
+
+#[test]
+fn excerpts_taken_again_that_fail_by_chance_record_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    let silent = || Fake {
+        segments: vec![("Song".into(), vec![0; 4 * 2 * 48_000])],
+        wavs: vec![("Song".into(), wav_of(60.0))],
+        ..Fake::default()
+    };
+    let wanted = [analysis::Kind::Loudness];
+    let fake = silent();
+    gather(&fake, &source, &dir.path().join("a"), &wanted).unwrap();
+    assert!(
+        fake.calls().iter().flatten().any(|a| a.ends_with("held0")),
+        "taken again where the audio sounds"
+    );
+    let full = disk_full(silent(), |a| a.ends_with("held0"));
+    let e = gather(&full, &source, &dir.path().join("b"), &wanted).unwrap_err();
+    assert!(by_chance(&e), "{e:#}");
+}
+
+#[test]
+fn a_picture_whose_run_fails_by_chance_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let pictures = || disk_full(Fake::default(), |a| a == "image2");
+    let image = Located {
+        kind: Kind::Image,
+        ..located(dir.path(), "A/cover.jpg")
+    };
+    std::fs::write(&image.path, crate::testing::PIXEL_JPEG).unwrap();
+    assert!(by_chance(
+        &gather(&pictures(), &image, &scratch, &[]).unwrap_err()
+    ));
+    assert!(by_chance(&look(&pictures(), &image, &scratch).unwrap_err()));
+    let fetched = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    assert!(by_chance(
+        &look(&pictures(), &fetched, &scratch).unwrap_err()
+    ));
+
+    let mut song = located(dir.path(), "B/Song.flac");
+    let cover = dir.path().join("B/cover.png");
+    std::fs::write(&cover, b"png").unwrap();
+    song.covers = vec![cover];
+    let beside = || {
+        let fake = Fake::default().probe("Song.flac", FLAC);
+        disk_full(fake, |a| a.ends_with("side0.pam"))
+    };
+    assert!(by_chance(
+        &gather(&beside(), &song, &scratch, &[]).unwrap_err()
+    ));
+    assert!(by_chance(&look(&beside(), &song, &scratch).unwrap_err()));
+}
+
+#[test]
+fn a_catch_up_or_a_dump_that_fails_by_chance_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let source = located(dir.path(), "c/Song [aaaaaaaaaaa].mkv");
+    let failing = |arg: &'static str| disk_full(Fake::default(), move |a| a == arg);
+    assert!(by_chance(
+        &hash(&failing("hash"), &source, &scratch).unwrap_err()
+    ));
+    let stream = [LyricsAt::Stream { index: 2 }];
+    let lrc = relyric(&failing("lrc"), &source, &stream, &scratch);
+    assert!(by_chance(&lrc.unwrap_err()));
+    let facts = gather(&Fake::default(), &source, &scratch, &[]).unwrap();
+    let (audio, whole) = (facts.audio.unwrap(), [analysis::Kind::Integrity]);
+    let listed = analyze(&failing("framecrc"), &source, &audio, &whole, &scratch);
+    assert!(by_chance(&listed.unwrap_err()));
+    let listed = integrity(&failing("framecrc"), &source, &scratch);
+    assert!(by_chance(&listed.unwrap_err()));
+
+    let dumping = || disk_full(Fake::default(), |a| a.starts_with("-dump_attachment"));
+    assert!(by_chance(
+        &gather(&dumping(), &source, &scratch, &[]).unwrap_err()
+    ));
+    assert!(by_chance(
+        &retag(&dumping(), &source, &scratch).unwrap_err()
+    ));
+    assert!(by_chance(&hash(&dumping(), &source, &scratch).unwrap_err()));
+    assert!(by_chance(&look(&dumping(), &source, &scratch).unwrap_err()));
+}
+
+#[test]
+fn a_picture_ffmpeg_cannot_open_is_no_cover_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut song = located(dir.path(), "B/Song.flac");
+    let cover = dir.path().join("B/cover.png");
+    std::fs::write(&cover, b"").unwrap();
+    song.covers = vec![cover];
+    // ffmpeg 6.1 exits so, AVERROR_INVALIDDATA, on an empty picture.
+    let empty = Exits {
+        fake: Fake::default().probe("Song.flac", FLAC),
+        code: 183,
+        fails: Box::new(|a| a.ends_with("side0.pam")),
+    };
+    let facts = gather(&empty, &song, &dir.path().join("scratch"), &[]).unwrap();
+    let at: Vec<&CoverAt> = facts.covers.iter().map(|c| &c.at).collect();
+    assert_eq!(at, [&CoverAt::Picture { index: 1 }]);
+    assert_eq!(facts.unkept, [Unkept::Picture]);
+}

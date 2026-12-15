@@ -484,13 +484,30 @@ pub struct Exited {
 
 impl Exited {
     /// Whether it ended for no fault of what it read: stopped by a
-    /// signal, or exiting with a code past 128, as a shell says a program
-    /// a signal stopped did. The same file may read the next time.
+    /// signal, as the system says, as a shell says (128 and the signal's
+    /// number) or as ffmpeg says (255); or short of what the machine
+    /// lends it, as ffmpeg says by the error's number ([`SHORT`]). The
+    /// same file may read the next time. ffmpeg exits with the low byte
+    /// of any other error it meets, past 128 too, and those say something
+    /// of the file: 183 for data it cannot read, 234 for a stream it
+    /// cannot map, 254 for a file that is not there. Windows gives the
+    /// error whole, as -28, whose low byte is the same.
     #[must_use]
     pub fn by_chance(&self) -> bool {
-        self.code.is_none_or(|c| c > 128)
+        self.code.is_none_or(|c| {
+            let low = c & 0xff;
+            (129..=159).contains(&low) || low == 255 || SHORT.contains(&low)
+        })
     }
 }
+
+/// What ffmpeg exits with when the machine runs short, the low byte of
+/// the negated error number, the same on Linux, macOS and Windows: no
+/// space left on the disk (`ENOSPC`), memory (`ENOMEM`), too many files
+/// open (`EMFILE`, `ENFILE`), or a disk that failed to read or write
+/// (`EIO`). A full quota, Linux's `EDQUOT`, exits 134, among a shell's
+/// signals.
+const SHORT: [i32; 5] = [256 - 28, 256 - 12, 256 - 24, 256 - 23, 256 - 5];
 
 impl std::fmt::Display for Exited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -508,7 +525,9 @@ impl std::fmt::Display for Exited {
 impl std::error::Error for Exited {}
 
 /// Whether `e` says nothing of the file a program read: a program a
-/// signal stopped, or one that could not be started.
+/// signal stopped or the machine ran short for ([`Exited::by_chance`]),
+/// or an error of the system's, as a program that could not be started
+/// or a file that could not be written.
 #[must_use]
 pub fn by_chance(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
@@ -787,6 +806,29 @@ mod tests {
             without_addresses("[mp3 @ 0x558127e226c0] Invalid frame size (176)"),
             "[mp3] Invalid frame size (176)"
         );
+    }
+
+    #[test]
+    fn only_a_stop_or_a_machine_short_of_room_fails_by_chance() {
+        let exited = |code| Exited {
+            program: "ffmpeg".into(),
+            code,
+            said: String::new(),
+        };
+        // A signal as the system, a shell and ffmpeg say it; then ffmpeg's
+        // ENOSPC, ENOMEM, EMFILE and EIO, as Unix and Windows give them.
+        for code in [None, Some(130), Some(137), Some(143), Some(255)] {
+            assert!(exited(code).by_chance(), "{code:?}");
+        }
+        for code in [228, 244, 232, 251, -28] {
+            assert!(exited(Some(code)).by_chance(), "{code}");
+        }
+        // What ffmpeg 6.1 exits with for what it read: an error, too many
+        // errors, no encoder, invalid data, its end, an unsupported codec,
+        // a stream that is not there, a file that is not there.
+        for code in [1, 69, 8, 183, 187, 218, 234, 254, -1_094_995_529] {
+            assert!(!exited(Some(code)).by_chance(), "{code}");
+        }
     }
 
     #[test]

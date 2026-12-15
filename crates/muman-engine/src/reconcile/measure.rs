@@ -599,6 +599,17 @@ pub(super) fn hash<R: Runner, W: Write>(
                 new.take(&digests, served);
                 new.content = facts::content_of(located);
             }
+            // No fault of the source's: recorded, it would not be tried again.
+            Err(e) if crate::runner::by_chance(&e) => {
+                crate::ui::warning(
+                    out,
+                    &format!(
+                        "Could not hash {} this time, the next sync tries again: {e:#}",
+                        located.key
+                    ),
+                )?;
+                continue;
+            }
             Err(e) => {
                 crate::ui::warning(out, &format!("Could not hash {}: {e:#}", located.key))?;
                 new.hash_method = facts::HASH_METHOD.to_string();
@@ -649,6 +660,16 @@ pub fn look<R: Runner, W: Write>(
         };
         match result {
             Ok(looks) => f.take_looks(&looks),
+            Err(e) if crate::runner::by_chance(&e) => {
+                crate::ui::warning(
+                    out,
+                    &format!(
+                        "Could not read the covers of {} this time, the next picture `add` \
+                         is given reads them again: {e:#}",
+                        located.key
+                    ),
+                )?;
+            }
             Err(e) => {
                 crate::ui::warning(
                     out,
