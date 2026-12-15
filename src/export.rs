@@ -100,6 +100,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -347,7 +348,7 @@ struct Entry {
 
 /// What the zip spends on an entry of `bytes` named `name`.
 fn entry_size(name: &str, bytes: u64) -> u64 {
-    bytes + ENTRY + 2 * name.len() as u64
+    bytes.saturating_add(ENTRY + 2 * name.len() as u64)
 }
 
 /// What the export is written as, by what each file takes in it.
@@ -398,10 +399,11 @@ fn size_of(path: &Path) -> u64 {
 
 /// What `files` take in `target`, each as big as its file.
 fn entries_size(target: Target, files: &[Entry]) -> u64 {
-    files
-        .iter()
-        .map(|e| target.takes(&e.name, size_of(&e.from)))
-        .sum()
+    limit::total(
+        files
+            .iter()
+            .map(|e| target.takes(&e.name, size_of(&e.from))),
+    )
 }
 
 /// Export the song list and the library in `dirs` into the zip or folder
@@ -459,7 +461,7 @@ pub fn export<R: Runner, W: Write>(
     let scratch = crate::atomic::Scratch::within(&beside)?;
     let list_entry = list_entry(list, options.redact, scratch.path(), out)?;
     let (choice, mut made) = if let Some(max) = options.max_size {
-        let fixed = entries_size(target, std::slice::from_ref(&list_entry)) + target.end();
+        let fixed = entries_size(target, slice::from_ref(&list_entry)).saturating_add(target.end());
         let budget = max
             .checked_sub(fixed)
             .ok_or_else(|| anyhow!("{} cannot hold even the song list", crate::ui::bytes(max)))?;
@@ -589,10 +591,11 @@ fn write<'a>(
 ) -> Result<u64> {
     if let Target::Folder { .. } = target {
         let entries: Vec<&Entry> = entries.collect();
-        let size = entries
-            .iter()
-            .map(|e| target.takes(&e.name, size_of(&e.from)))
-            .sum();
+        let size = limit::total(
+            entries
+                .iter()
+                .map(|e| target.takes(&e.name, size_of(&e.from))),
+        );
         write_folder(&scratch.join("export"), output, entries.into_iter())?;
         return Ok(size);
     }
@@ -1092,7 +1095,7 @@ fn fit_into<R: Runner, W: Write>(
         fit::Settled::Over(floor) => bail!(
             "{} cannot hold the export: at the lowest bitrates it takes {}",
             crate::ui::bytes(max),
-            crate::ui::bytes(floor + (max - budget))
+            crate::ui::bytes(floor.saturating_add(max - budget))
         ),
     };
     let formats: Vec<Format> = (items.iter().zip(&fit.choice))
@@ -1309,10 +1312,9 @@ fn item(
             Path::new(&format!("_.{}", plan.format.extension())),
         );
         let names = crate::artifact::parts(plan).files(&audio);
-        let beside: u64 = (names.iter().zip(beside))
-            .map(|(name, bytes)| target.takes(&name_in_zip(name), *bytes))
-            .sum();
-        target.takes(&name_in_zip(&audio), file) + beside
+        let beside = (names.iter().zip(beside))
+            .map(|(name, bytes)| target.takes(&name_in_zip(name), *bytes));
+        limit::total(std::iter::once(target.takes(&name_in_zip(&audio), file)).chain(beside))
     };
     let facts = state.facts.get(&song.plan.audio.key);
     Item {

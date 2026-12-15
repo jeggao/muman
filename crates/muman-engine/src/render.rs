@@ -191,10 +191,7 @@ impl Rendered {
     /// bytes each, as a filesystem spends them.
     #[must_use]
     pub fn beside_blocks(&self, block: u64) -> u64 {
-        self.beside
-            .iter()
-            .map(|(_, bytes)| crate::limit::blocks(*bytes, block))
-            .sum()
+        crate::limit::in_blocks(self.beside.iter().map(|(_, bytes)| *bytes), block)
     }
 }
 

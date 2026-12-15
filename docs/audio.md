@@ -21,6 +21,12 @@ Every lossy encode costs a generation, so list every codec your players
 read. Setting `lossless` to a lossy codec makes a library with no
 lossless files.
 
+Each bitrate in `[audio]` is set for two channels, and must be one its
+encoder takes for them: `vorbis_bitrate` from 45 to 500 kb/s, the
+stereo modes of libvorbis, which writes nothing at any other, and
+`mp3_bitrate` up to 320. muman refuses a song list that sets another.
+Opus is held to 256 kb/s a channel, and AAC takes any.
+
 ```toml
 [audio]
 # Keep what YouTube and most stores serve; make the rest AAC and ALAC,
@@ -203,12 +209,14 @@ That exactness costs time:
 Each file counts as whole `[library] block_size` blocks. Set
 `block_size` to the allocation unit of the filesystem the library is
 copied to: `"32 KiB"` on a FAT32 card counts every small `.lrc` as 32
-KiB, as the card does.
+KiB, as the card does. muman refuses one over 1 GiB, far past what
+FAT32 or exFAT allocates, as a size written in the wrong unit.
 
 When even the lowest bitrates cannot fit, `sync` says how much room the
-library needs and whether `min_bitrate` or the codec stops it, and
-leaves songs out, the last listed first, until the rest fit. muman
-removes their files, and the run exits with code 4.
+whole library needs, the files kept for songs that failed included, and
+whether `min_bitrate` or the codec stops it, and leaves songs out, the
+last listed first, until the rest fit. muman removes their files, and
+the run exits with code 4.
 `status` shows each lowered song's format and why, and what the library
 would take; `info` shows what it takes against `max_size`. `check`,
 `info` and `remove` fit the songs as the next sync does, from the sizes

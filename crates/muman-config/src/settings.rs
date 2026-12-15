@@ -414,7 +414,8 @@ impl Audio {
     pub fn kbps(&self, codec: Codec, channels: u32) -> Option<u32> {
         let scaled = |kbps: u32| {
             if channels > 2 {
-                kbps * channels / 2
+                let scaled = u64::from(kbps) * u64::from(channels) / 2;
+                u32::try_from(scaled).unwrap_or(u32::MAX)
             } else {
                 kbps
             }
@@ -512,8 +513,21 @@ impl Audio {
         if let Some((name, _)) = rates.iter().find(|(_, kbps)| *kbps == Some(0)) {
             bail!("[audio] {name} must be above 0");
         }
-        if self.mp3_kbps > 320 {
-            bail!("[audio] mp3_bitrate is over 320 kb/s, the most MP3 holds");
+        let stereo = [
+            ("opus_bitrate", Codec::Opus, self.opus_kbps),
+            ("vorbis_bitrate", Codec::Vorbis, self.vorbis_kbps),
+            ("aac_bitrate", Codec::Aac, self.aac_kbps),
+            ("mp3_bitrate", Codec::Mp3, self.mp3_kbps),
+        ];
+        for (name, codec, kbps) in stereo {
+            if let Some(took) = codec.bitrates().filter(|took| !took.contains(&kbps)) {
+                bail!(
+                    "[audio] {name} must be from {} to {} kb/s, what {} takes for two channels",
+                    took.start(),
+                    took.end(),
+                    codec.label()
+                );
+            }
         }
         self.pick.check()
     }
@@ -1598,6 +1612,13 @@ fn checked(doc: &DocumentMut, overrides: &[Override]) -> Result<Settings> {
     if library.block_size.0 == 0 {
         bail!("[library] block_size must be above 0");
     }
+    if library.block_size.0 > MOST_BLOCK_SIZE {
+        bail!(
+            "[library] block_size must be at most {}: it is what a filesystem allocates a \
+             file in, as \"4 KiB\", or \"32 KiB\" on a FAT32 card",
+            Size(MOST_BLOCK_SIZE).exact()
+        );
+    }
     if !crate::naming::shows(&library.untitled) {
         bail!(
             "[library] untitled names a song with no title, so it must name something seen, \
@@ -1712,6 +1733,12 @@ fn plainly(message: &str) -> String {
 /// The bytes a file or folder name may take on ext4, NTFS, APFS and
 /// FAT alike.
 const MOST_NAME_BYTES: usize = 255;
+
+/// The largest `[library] block_size`: far above the cluster a card's
+/// FAT32 or exFAT allocates a file in, 32 MiB at most, so a size in the
+/// wrong unit, as "4 GiB" for "4 KiB", is refused rather than counting
+/// every file as gigabytes.
+const MOST_BLOCK_SIZE: u64 = 1 << 30;
 
 #[cfg(test)]
 mod naming_tests;
@@ -2233,6 +2260,35 @@ mod tests {
         let e = settings("[library]\nmax_size = \"lots\"\n").unwrap_err();
         assert!(format!("{e:#}").contains("lots"), "{e:#}");
         assert!(settings("[library]\nblock_size = 0\n").is_err());
+    }
+
+    #[test]
+    fn a_block_size_is_one_a_filesystem_could_allocate() {
+        assert!(settings("[library]\nblock_size = \"1 GiB\"\n").is_ok());
+        for block in ["\"8 EiB\"", "\"4 GiB\""] {
+            let e = settings(&format!("[library]\nblock_size = {block}\n")).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("[library] block_size must be at most 1 GiB"),
+                "{e:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bitrate_is_one_its_encoder_takes_for_two_channels() {
+        for (rate, took) in [("1", false), ("44", false), ("45", true), ("500", true)] {
+            let text = format!("[audio]\nvorbis_bitrate = \"{rate} kb/s\"\n");
+            assert_eq!(settings(&text).is_ok(), took, "{rate} kb/s");
+        }
+        let e = settings("[audio]\nvorbis_bitrate = \"1 kb/s\"\n").unwrap_err();
+        assert!(
+            format!("{e:#}").contains("[audio] vorbis_bitrate must be from 45 to 500 kb/s"),
+            "{e:#}"
+        );
+        let e = settings("[audio]\nmp3_bitrate = \"400 kb/s\"\n").unwrap_err();
+        assert!(format!("{e:#}").contains("mp3_bitrate"), "{e:#}");
+        let s = settings("[audio]\naac_bitrate = \"4000000000 kb/s\"\n").unwrap();
+        assert_eq!(s.audio.kbps(Codec::Aac, 8), Some(u32::MAX));
     }
 
     #[test]

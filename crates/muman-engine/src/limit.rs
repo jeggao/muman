@@ -22,9 +22,13 @@
 //! at most, each rung it asks for rendered into a scratch folder to
 //! measure it. Each file counts whole `[library] block_size` blocks, and
 //! two standard deviations of the estimates still in the sum are kept
-//! free. An export under `--max-size` fits from
-//! the same [`rungs`], [`key`]s and [`policy`], counting what its own
-//! files take, so it lowers what a library under that size would.
+//! free. A size counted so, and every sum of sizes ([`total`]), is held at
+//! the most a `u64` holds rather than overflowing: an estimate from the
+//! length a source claims, or a file in large blocks, can come near it,
+//! and a sum past it fits no limit all the same. An export under
+//! `--max-size` fits from the same [`rungs`], [`key`]s and [`policy`],
+//! counting what its own files take, so it lowers what a library under
+//! that size would.
 //!
 //! Real sizes are kept in `state.db` by [`plan_key`], the plan's media
 //! and the ffmpeg version together, and taken from there instead of
@@ -53,7 +57,10 @@
 //! **Too little room.** When even the songs' lowest rungs, measured,
 //! cannot fit, songs are left out, the last listed first, until the rest
 //! fit. A song left out is not written, and its
-//! file goes as a removed song's does.
+//! file goes as a removed song's does. What the library is then said to
+//! take at its least ([`Fitted::floor`]) is the whole of it, the files
+//! failed songs keep included, as first found, not what the songs kept
+//! take.
 //!
 //! Songs changed since muman wrote them, and the files a failed song
 //! keeps, are counted as they are and never moved: they are yours. So is
@@ -115,10 +122,25 @@ fn nominal_kbps(codec: Codec) -> f64 {
     }
 }
 
-/// `bytes` in whole blocks of `block`.
+/// `bytes` in whole blocks of `block`, held at the most a size holds.
 #[must_use]
 pub fn blocks(bytes: u64, block: u64) -> u64 {
-    bytes.div_ceil(block.max(1)) * block.max(1)
+    let block = block.max(1);
+    bytes.div_ceil(block).saturating_mul(block)
+}
+
+/// What `sizes` take together, held at the most a size holds, as the
+/// module docs say.
+#[must_use]
+pub fn total(sizes: impl IntoIterator<Item = u64>) -> u64 {
+    sizes.into_iter().fold(0, u64::saturating_add)
+}
+
+/// What files of `sizes` take, each in whole blocks of `block`, together:
+/// [`blocks`] of each, their [`total`].
+#[must_use]
+pub fn in_blocks(sizes: impl IntoIterator<Item = u64>, block: u64) -> u64 {
+    total(sizes.into_iter().map(|bytes| blocks(bytes, block)))
 }
 
 /// The key a plan's real size is kept under: a 64-bit FNV-1a hash of
@@ -194,7 +216,9 @@ pub struct Fitted {
     pub projected: u64,
     /// The songs left out for want of room, by their place in the list.
     pub left_out: Vec<usize>,
-    /// What the songs would take even at their lowest bitrates.
+    /// What the library would take even at its songs' lowest bitrates,
+    /// the files kept for songs that failed included: all of it, before
+    /// any song was left out.
     pub floor: Option<u64>,
     /// Songs below their best format.
     pub lowered: usize,
@@ -336,7 +360,11 @@ pub fn rungs(
         };
         Rung {
             format,
-            bytes: takes(&plan.with_format(format), bytes as u64 + extras, &beside),
+            bytes: takes(
+                &plan.with_format(format),
+                (bytes as u64).saturating_add(extras),
+                &beside,
+            ),
             loss,
             sigma,
             known: false,
@@ -384,7 +412,7 @@ fn ladder(
         .map(|(path, w)| on_disk(at.library, path, w, block))
         .or(held);
     let takes = |_: &Plan, file: u64, beside: &[u64]| {
-        blocks(file, block) + beside.iter().map(|b| blocks(*b, block)).sum::<u64>()
+        in_blocks(std::iter::once(file).chain(beside.iter().copied()), block)
     };
     let rungs = rungs(
         plan,
@@ -428,7 +456,7 @@ fn ladder(
 /// What a file of the library takes on disk, those beside it included.
 fn on_disk(library: &Path, path: &Path, w: &Written, block: u64) -> u64 {
     let size = |p: &Path| store::stamp(&library.join(p)).map_or(0, |(size, _)| size);
-    w.files(path).map(|p| blocks(size(p), block)).sum()
+    in_blocks(w.files(path).map(size), block)
 }
 
 /// What fitting has learnt in this run: the real sizes the passes asked
@@ -511,7 +539,7 @@ impl Learnt {
                 continue;
             };
             self.rendered += 1;
-            let bytes = blocks(done.audio_bytes, block) + done.beside_blocks(block);
+            let bytes = blocks(done.audio_bytes, block).saturating_add(done.beside_blocks(block));
             self.known.insert(key.clone(), bytes);
             let measured = Measured {
                 source: planned[i].1.plan.audio.key.clone(),
@@ -565,11 +593,11 @@ fn items(ladders: &[Ladder]) -> Vec<Item> {
 /// songs whose plain sizes fit, and leaving none out would ask again for
 /// ever.
 fn kept_of(least: &[u64], max: u64) -> usize {
-    let mut total: u64 = least.iter().sum();
+    let mut total: u128 = least.iter().map(|bytes| u128::from(*bytes)).sum();
     let mut keep = least.len();
-    while keep > 0 && (total > max || keep == least.len()) {
+    while keep > 0 && (total > u128::from(max) || keep == least.len()) {
         keep -= 1;
-        total -= least[keep];
+        total -= u128::from(least[keep]);
     }
     keep
 }
@@ -660,7 +688,7 @@ pub fn fit_library<R: Runner, W: Write>(
         match fit::settle(&mut items, &policy, PASSES, &mut measure)? {
             Settled::Fit(fit) => break fit,
             Settled::Over(at_least) => {
-                floor = Some(at_least);
+                floor.get_or_insert(at_least.saturating_add(at.kept));
                 let least: Vec<u64> = items
                     .iter()
                     .map(|i| i.rungs.iter().map(|r| r.bytes).min().unwrap_or(0))
@@ -694,7 +722,7 @@ pub fn fit_library<R: Runner, W: Write>(
     left_out.sort_unstable();
     let fitted = Fitted {
         max,
-        projected: fit.total + at.kept,
+        projected: fit.total.saturating_add(at.kept),
         left_out,
         floor,
         lowered,
@@ -739,22 +767,17 @@ pub fn as_written(manifest: &Manifest, state: &State, planned: &mut Planned) {
 /// source in `failed`.
 #[must_use]
 pub fn kept(state: &State, library: &Path, failed: &BTreeSet<SourceKey>, block: u64) -> u64 {
-    state
-        .outputs
-        .iter()
-        .filter(|(_, w)| w.sources.iter().any(|k| failed.contains(k)))
-        .map(|(path, w)| on_disk(library, path, w, block))
-        .sum()
+    total(
+        (state.outputs.iter())
+            .filter(|(_, w)| w.sources.iter().any(|k| failed.contains(k)))
+            .map(|(path, w)| on_disk(library, path, w, block)),
+    )
 }
 
 /// What the library's files take, each in whole blocks.
 #[must_use]
 pub fn library_size(state: &State, library: &Path, block: u64) -> u64 {
-    state
-        .outputs
-        .iter()
-        .map(|(path, w)| on_disk(library, path, w, block))
-        .sum()
+    total((state.outputs.iter()).map(|(path, w)| on_disk(library, path, w, block)))
 }
 
 #[cfg(test)]
@@ -779,6 +802,19 @@ mod tests {
         assert_eq!(blocks(4096, 4096), 4096);
         assert_eq!(blocks(4097, 4096), 8192);
         assert_eq!(blocks(0, 4096), 0);
+    }
+
+    #[test]
+    fn sizes_past_what_a_u64_holds_count_as_its_most() {
+        let half = 1 << 63;
+        assert_eq!(blocks(u64::MAX - 1, 4096), u64::MAX);
+        assert_eq!(kept_of(&[half, half, 10], u64::MAX), 1);
+        let measured = Measured {
+            source: SourceKey::youtube("vid00000001"),
+            audio: half,
+            beside: vec![half],
+        };
+        assert_eq!(measured.blocks(half), u64::MAX);
     }
 
     #[test]

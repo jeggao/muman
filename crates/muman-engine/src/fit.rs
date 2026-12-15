@@ -37,7 +37,10 @@
 //! byte saved, and the cheapest is taken until the total fits: a
 //! Lagrangian sweep, `O(n log n)` over every rung of `n` songs, with no
 //! encoding to estimate. Ties go by key, so the songs' order changes
-//! nothing.
+//! nothing. The bytes are summed wider than a size, so no sum of sizes
+//! overflows, and a total past the most a size holds is held there. The
+//! margin is that of the estimates in the sum: once each rung in it is
+//! measured it keeps none, however the variances taken out of it round.
 //!
 //! **Raising.** The step that makes the total fit can free more than was
 //! missing, and songs lowered before it, at less loss per byte or at
@@ -293,7 +296,10 @@ pub fn lower(first: Format, shape: &Shape<'_>, audio: &Audio) -> Vec<Format> {
     let channels = shape.channels;
     let adapt = codec.adapt(&shape).flatten();
     let scale = |kbps: u32| match (audio.kbps(codec, channels), audio.kbps(codec, 2)) {
-        (Some(mine), Some(two)) if two > 0 => kbps * mine / two,
+        (Some(mine), Some(two)) if two > 0 => {
+            let scaled = u64::from(kbps) * u64::from(mine) / u64::from(two);
+            u32::try_from(scaled).unwrap_or(u32::MAX)
+        }
         _ => kbps,
     };
     let below = match first {
@@ -335,11 +341,14 @@ impl Policy {
     }
 }
 
-/// The items' bytes and their estimates' variance, as rungs are chosen.
+/// The items' bytes and their estimates' variance, as rungs are chosen,
+/// as the module docs say: the bytes counted wide enough that no sum
+/// overflows, and the estimates in the sum counted.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sum {
-    bytes: u64,
+    bytes: u128,
     variance: f64,
+    estimates: usize,
 }
 
 impl Sum {
@@ -349,21 +358,37 @@ impl Sum {
 
     fn with(self, r: &Rung) -> Self {
         Self {
-            bytes: self.bytes + r.bytes,
+            bytes: self.bytes + u128::from(r.bytes),
             variance: self.variance + r.sigma * r.sigma,
+            estimates: self.estimates + usize::from(r.sigma > 0.0),
         }
     }
 
     fn moved(self, from: &Rung, to: &Rung) -> Self {
         Self {
-            bytes: self.bytes - from.bytes + to.bytes,
+            bytes: self.bytes - u128::from(from.bytes) + u128::from(to.bytes),
             variance: (self.variance - from.sigma * from.sigma + to.sigma * to.sigma).max(0.0),
+            estimates: self.estimates - usize::from(from.sigma > 0.0) + usize::from(to.sigma > 0.0),
         }
     }
 
-    /// The bytes, with the margin `sigmas` standard deviations make.
-    fn projected(self, sigmas: f64) -> u64 {
-        self.bytes + (sigmas * self.variance.sqrt()).ceil() as u64
+    /// The bytes, with the margin `sigmas` standard deviations of the
+    /// estimates in it make.
+    fn projected(self, sigmas: f64) -> u128 {
+        if self.estimates == 0 {
+            return self.bytes;
+        }
+        self.bytes + (sigmas * self.variance.sqrt()).ceil() as u128
+    }
+
+    /// Whether it fits under `policy`, its margin included.
+    fn fits(self, policy: &Policy) -> bool {
+        self.projected(policy.sigmas) <= u128::from(policy.max)
+    }
+
+    /// [`Self::projected`] as a size, held at the most one holds.
+    fn total(self, sigmas: f64) -> u64 {
+        u64::try_from(self.projected(sigmas)).unwrap_or(u64::MAX)
     }
 }
 
@@ -473,15 +498,15 @@ fn least(item: &Item) -> &Rung {
 pub fn allocate(items: &[Item], policy: &Policy) -> Result<Fit, u64> {
     let mut choice = vec![0; items.len()];
     let mut sum = Sum::of(items.iter().map(|i| &i.rungs[0]));
-    let projected = |s: Sum| s.projected(policy.sigmas);
-    if projected(sum) <= policy.max {
+    if sum.fits(policy) {
         return Ok(Fit {
             choice,
-            total: projected(sum),
+            total: sum.total(policy.sigmas),
         });
     }
-    let floor = projected(Sum::of(items.iter().map(least)));
-    if floor > policy.max {
+    let lowest = Sum::of(items.iter().map(least));
+    let floor = lowest.total(policy.sigmas);
+    if !lowest.fits(policy) {
         return Err(floor);
     }
     let hulls: Vec<Vec<Point>> = items.iter().map(hull).collect();
@@ -489,7 +514,7 @@ pub fn allocate(items: &[Item], policy: &Policy) -> Result<Fit, u64> {
         .filter_map(|i| step(items, &hulls, i, 0))
         .collect();
     let mut last = vec![0.0; items.len()];
-    while projected(sum) > policy.max {
+    while !sum.fits(policy) {
         let Some(next) = heap.pop() else {
             break;
         };
@@ -500,13 +525,13 @@ pub fn allocate(items: &[Item], policy: &Policy) -> Result<Fit, u64> {
         last[next.item] = next.slope;
         heap.extend(step(items, &hulls, next.item, next.to));
     }
-    if projected(sum) > policy.max {
+    if !sum.fits(policy) {
         return Err(floor);
     }
     raise(items, policy, &last, &mut choice, &mut sum);
     Ok(Fit {
         choice,
-        total: projected(sum),
+        total: sum.total(policy.sigmas),
     })
 }
 
@@ -528,7 +553,7 @@ fn raise(items: &[Item], policy: &Policy, last: &[f64], choice: &mut [usize], su
             let from = &rungs[choice[i]];
             let better = (0..choice[i]).find(|c| {
                 (*c == 0 || rungs[*c].bytes < rungs[0].bytes)
-                    && sum.moved(from, &rungs[*c]).projected(policy.sigmas) <= policy.max
+                    && sum.moved(from, &rungs[*c]).fits(policy)
             });
             if let Some(c) = better {
                 *sum = sum.moved(from, &rungs[c]);
@@ -594,7 +619,7 @@ pub fn settle(
     match on_measured(items, policy) {
         Some(fit) => Ok(Settled::Fit(fit)),
         None => Ok(Settled::Over(
-            Sum::of(items.iter().map(least)).projected(policy.sigmas),
+            Sum::of(items.iter().map(least)).total(policy.sigmas),
         )),
     }
 }
@@ -869,6 +894,62 @@ mod tests {
         let items = [song("a", opus(160), 4 * MB, false, 200.0)];
         let floor = items[0].rungs.iter().map(|r| r.bytes).min().unwrap();
         assert_eq!(allocate(&items, &Policy::exact(floor - 1)), Err(floor));
+    }
+
+    #[test]
+    fn sizes_all_measured_keep_no_margin() {
+        let item = |key: &str, sigma: f64| Item {
+            key: key.into(),
+            rungs: vec![
+                Rung {
+                    format: opus(160),
+                    bytes: 1000,
+                    loss: 0.0,
+                    sigma,
+                    known: false,
+                },
+                Rung {
+                    format: opus(64),
+                    bytes: 400,
+                    loss: 1.0,
+                    sigma: 0.0,
+                    known: true,
+                },
+            ],
+        };
+        // Their variances, added and taken away again, leave a rounding error.
+        let items = [item("a", 10.1), item("b", 3.3)];
+        let policy = Policy {
+            max: 800,
+            sigmas: 2.0,
+        };
+        let fit = allocate(&items, &policy).unwrap();
+        assert_eq!((fit.choice, fit.total), (vec![1, 1], 800));
+    }
+
+    #[test]
+    fn songs_past_what_a_u64_holds_fit_no_room() {
+        let rung = |kbps: u32, bytes: u64| Rung {
+            format: opus(kbps),
+            bytes,
+            loss: f64::from(160 - kbps),
+            sigma: 0.0,
+            known: true,
+        };
+        let huge = |key: &str| Item {
+            key: key.into(),
+            rungs: vec![rung(160, 1 << 63), rung(6, 10)],
+        };
+        let items = [huge("a"), huge("b")];
+        let fit = allocate(&items, &Policy::exact((1 << 63) + 10)).unwrap();
+        assert_eq!((fit.choice, fit.total), (vec![1, 0], (1 << 63) + 10));
+        assert_eq!(allocate(&items, &Policy::exact(15)), Err(20));
+        let whole = [items[0].rungs[0].clone()];
+        let items = [0, 1].map(|n| Item {
+            key: n.to_string(),
+            rungs: whole.to_vec(),
+        });
+        assert_eq!(allocate(&items, &Policy::exact(u64::MAX)), Err(u64::MAX));
     }
 
     #[test]

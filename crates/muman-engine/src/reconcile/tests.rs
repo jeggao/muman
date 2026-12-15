@@ -2437,6 +2437,38 @@ fn a_failed_song_s_file_kept_counts_once_against_max_size() {
     assert!(!text.contains("over its max_size"), "{text}");
 }
 
+#[test]
+fn what_a_library_over_its_limit_takes_counts_the_files_failed_songs_keep() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    let b = h.fetched("bbbbbbbbbbb");
+    h.songs(TWO);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    let (ok, text) = h.run(&fake, Options::default());
+    assert!(ok, "{text}");
+    let kept = h.lib("Chan/Title bbbbbbbbbbb/Title bbbbbbbbbbb.opus");
+    std::fs::write(&kept, vec![0; 900 * 1024]).unwrap();
+    h.songs(&format!("[library]\nmax_size = \"901 KiB\"\n{TWO}"));
+    std::fs::remove_file(&b).unwrap();
+    let (ok, text) = h.run(&infos(&["aaaaaaaaaaa"]), Options::default());
+    assert!(
+        !ok && text.contains("left out: Title aaaaaaaaaaa"),
+        "{text}"
+    );
+    let state = State::load(&h.dirs.home).unwrap();
+    let least = (state.sizes.values())
+        .filter(|m| m.source.to_string().contains("aaaaaaaaaaa"))
+        .map(|m| m.blocks(4096))
+        .min()
+        .unwrap();
+    let whole = least + crate::limit::library_size(&state, &h.dirs.library, 4096);
+    let said = format!(
+        "at the lowest bitrates it takes {};",
+        crate::ui::bytes(whole)
+    );
+    assert!(text.contains(&said), "{said}: {text}");
+}
+
 fn flac_home(settings: &str) -> Home {
     let h = home();
     let path = h.dirs.manual().join("Song.flac");
@@ -2694,6 +2726,38 @@ fn a_song_left_as_built_counts_against_the_limit_as_its_file_is() {
         })
         .sum();
     assert!(total <= max, "{total} > {max}: {text}");
+}
+
+#[test]
+fn a_library_over_its_limit_says_what_it_takes_whole_and_leaves_out_no_more() {
+    // Estimates whose variances, added and taken away again, leave a rounding error.
+    let fake = || {
+        let mut fake = three_flacs();
+        fake.packets[0].1 = 31_000;
+        fake
+    };
+    let h = home();
+    listing(&h, &limit(1), &["a", "b", "c"]);
+    let (ok, text) = h.run(&fake(), Options::default());
+    assert!(!ok, "{text}");
+    let sizes = State::load(&h.dirs.home).unwrap().sizes;
+    let least = |name: &str| {
+        (sizes.values())
+            .filter(|m| m.source.to_string().ends_with(&format!(":{name}.flac")))
+            .map(|m| m.blocks(1))
+            .min()
+            .unwrap()
+    };
+    let whole = least("a") + least("b") + least("c");
+    listing(&h, &limit(least("a") + least("b")), &["a", "b", "c"]);
+    let (ok, text) = h.run(&fake(), Options::default());
+    assert!(!ok, "{text}");
+    let said = format!(
+        "at the lowest bitrates it takes {};",
+        crate::ui::bytes(whole)
+    );
+    assert!(text.contains(&said), "{said}: {text}");
+    assert_eq!(formats(&h).len(), 2, "the two that fit are kept: {text}");
 }
 
 #[test]

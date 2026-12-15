@@ -625,10 +625,8 @@ impl Measured {
     /// What it takes in whole blocks of `block` bytes, file by file.
     #[must_use]
     pub fn blocks(&self, block: u64) -> u64 {
-        std::iter::once(self.audio)
-            .chain(self.beside.iter().copied())
-            .map(|bytes| crate::limit::blocks(bytes, block))
-            .sum()
+        let files = std::iter::once(self.audio).chain(self.beside.iter().copied());
+        crate::limit::in_blocks(files, block)
     }
 }
 

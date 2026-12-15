@@ -5983,7 +5983,13 @@ fn a_setting_that_does_not_read_is_invalid_and_a_song_that_does_not_is_a_failure
         listed.replacen("skip = []", "skip = [\"artst:Marlo\"]", 1),
         listed.replace("recheck = \"7 days\"", "recheck = \"a while\""),
         listed.replace("max_name_bytes = 200", "max_name_bytes = 3"),
+        listed.replace("block_size = \"4 KiB\"", "block_size = \"8 EiB\""),
+        listed.replace(
+            "vorbis_bitrate = \"192 kb/s\"",
+            "vorbis_bitrate = \"1 kb/s\"",
+        ),
     ] {
+        assert_ne!(setting, listed);
         let e = error(&setting);
         assert!(e.downcast_ref::<crate::cli::Invalid>().is_some(), "{e:#}");
     }

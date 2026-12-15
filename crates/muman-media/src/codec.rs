@@ -13,6 +13,13 @@
 //! encode at a set bitrate, constant for MP3 so its size is known before
 //! it is written.
 //!
+//! A bitrate set for two channels is one its encoder takes for them at
+//! 44.1 and 48 kHz ([`Codec::bitrates`]), or the song list is refused:
+//! libvorbis takes 45 to 500 kbit/s, its stereo modes there, and writes
+//! nothing at any other, and MP3 holds 320 at most. libopus takes 256 a
+//! channel at most, which a bitrate set higher is held to where it is
+//! used, and ffmpeg's AAC any, writing no more than it can.
+//!
 //! # What each codec holds
 //!
 //! Before any codec, audio in a [`Layout`] `[audio] layouts` takes not
@@ -57,6 +64,7 @@
 //! were written as other bytes without a processor's vector instructions.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -459,6 +467,19 @@ impl Codec {
             Self::Mp3 if sample_rate < 16_000 => kbps.min(64),
             Self::Mp3 if sample_rate < 32_000 => kbps.min(160),
             _ => kbps,
+        }
+    }
+
+    /// The bitrates in kbit/s a setting of this codec's bitrate for two
+    /// channels may name, as the module docs say; none for a lossless
+    /// codec.
+    #[must_use]
+    pub fn bitrates(self) -> Option<RangeInclusive<u32>> {
+        match self {
+            Self::Vorbis => Some(45..=500),
+            Self::Mp3 => Some(1..=320),
+            Self::Opus | Self::Aac => Some(1..=u32::MAX),
+            Self::Flac | Self::Alac | Self::WavPack => None,
         }
     }
 

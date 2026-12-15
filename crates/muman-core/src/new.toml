@@ -41,7 +41,8 @@ touch_root = false
 # lower bitrates of `[audio] lossy` to fit, the least audible first.
 # Unset, there is no limit.
 # max_size = "32 GiB"
-# Each file counts rounded up to this: "32 KiB" on a FAT32 card.
+# Each file counts rounded up to this, the filesystem's allocation unit,
+# 1 GiB at most: "32 KiB" on a FAT32 card.
 block_size = "4 KiB"
 
 [tags]
@@ -120,9 +121,10 @@ words = true
 codecs = ["opus", "vorbis", "aac", "mp3", "flac"]
 lossy = "opus"
 lossless = "flac"
-# Bitrates for audio that is encoded rather than copied. Vorbis and AAC
-# are raised in proportion past two channels; MP3 holds two, and Opus at
-# most 256 kb/s a channel.
+# Bitrates for audio that is encoded rather than copied, each for two
+# channels one its encoder takes: Vorbis from 45 to 500 kb/s, MP3 320 at
+# most. Vorbis and AAC are raised in proportion past two channels; MP3
+# holds two, and Opus at most 256 kb/s a channel.
 opus_bitrate = "160 kb/s"
 opus_surround_bitrate = "256 kb/s"
 vorbis_bitrate = "192 kb/s"
