@@ -83,11 +83,14 @@
 //!
 //! A YouTube Music track found later is fetched beside its upload and
 //! joins the song; the upload stays a source when the two are one
-//! recording, else the track takes its key. An LRCLIB or MusicBrainz
-//! record found is kept in the store and joins the song, even when
-//! another song lists it already, as another release of one recording
-//! does: a record is data songs share. A video the run already knows,
-//! listed, removed or replaced, is recorded found but never added again.
+//! recording, else the track takes its key, and what the round's other
+//! lookups from the upload found joins the song under it, as the song
+//! list follows a key renamed by an edit of the same save. An LRCLIB or
+//! MusicBrainz record found is kept in the store and joins the song, even
+//! when another song lists it already, as another release of one
+//! recording does: a record is data songs share. A video the run already
+//! knows, listed, removed or replaced, is recorded found but never added
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -1668,7 +1671,9 @@ pub fn refetch(
 }
 
 /// Each record of `moved` listed under its new key in place of its old
-/// one, in every song listing it, the song list saved as `run` records.
+/// one, in every song listing it, each song named by the key only it
+/// lists ([`crate::manifest::Song::id`]), the song list saved as `run`
+/// records.
 fn list_in_place(
     home: &Path,
     moved: &[(SourceKey, SourceKey)],
@@ -1686,7 +1691,7 @@ fn list_in_place(
                 .iter()
                 .filter(|s| s.has(old))
                 .map(move |s| Edit::Supersede {
-                    song: s.sources.iter().find(|k| *k != old).unwrap_or(old).clone(),
+                    song: s.id().unwrap_or(old).clone(),
                     old: old.clone(),
                     new: Some(new.clone()),
                 })

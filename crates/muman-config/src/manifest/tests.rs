@@ -805,6 +805,100 @@ fn a_record_superseded_in_one_song_stays_in_another() {
 }
 
 #[test]
+fn edits_made_from_one_read_find_their_song_before_or_after_a_rename_of_its_key() {
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let (upload, track) = (yt("vid00000001"), yt("vid00000002"));
+    let old = key("musicbrainz:00000000-0000-0000-0000-000000000001");
+    let new = key("musicbrainz:00000000-0000-0000-0000-000000000002");
+    let folk = vec![("genre".to_string(), vec!["Folk".to_string()])];
+    let rename = Edit::Rename {
+        from: upload.clone(),
+        to: track.clone(),
+    };
+    let others = [
+        Edit::Add {
+            sources: vec![upload.clone(), key("lrclib:7")],
+            album: None,
+        },
+        Edit::Supersede {
+            song: upload.clone(),
+            old: old.clone(),
+            new: Some(new.clone()),
+        },
+        Edit::Tag {
+            key: upload.clone(),
+            tags: folk.clone(),
+        },
+        Edit::Release {
+            key: upload.clone(),
+            release: Some("00000000-0000-0000-0000-000000000003".into()),
+        },
+    ];
+    let mut joined = vec![track.clone(), key("lrclib:7"), new.clone()];
+    joined.sort();
+    let backwards: Vec<Edit> = others.iter().rev().cloned().collect();
+    let mut orders = Vec::new();
+    for others in [others.to_vec(), backwards] {
+        for at in 0..=others.len() {
+            let mut order = others.clone();
+            order.insert(at, rename.clone());
+            orders.push(order);
+        }
+    }
+    for order in orders {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            &format!(
+                "[[song]]\nsources = [\"{upload}\", \"{old}\"]\n\n\
+                 [[song]]\nsources = [\"manual:b.flac\", \"{old}\"]\n"
+            ),
+        );
+        let mut m = Manifest::load(dir.path()).unwrap();
+        for edit in &order {
+            m.edit(edit.clone());
+        }
+        m.save(&mut Unrecorded).unwrap();
+        let mut sources = m.songs[0].sources.clone();
+        sources.sort();
+        assert_eq!(
+            (m.songs.len(), &sources, &m.songs[0].tags),
+            (2, &joined, &folk),
+            "{order:?}:\n{}",
+            text(dir.path())
+        );
+        assert!(m.songs[0].release.is_some(), "{order:?}");
+        assert_eq!(m.songs[1].sources, [key("manual:b.flac"), old.clone()]);
+    }
+}
+
+#[test]
+fn a_song_is_found_by_a_record_an_earlier_edit_of_the_save_replaced_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let old = key("musicbrainz:00000000-0000-0000-0000-000000000001");
+    let new = key("musicbrainz:00000000-0000-0000-0000-000000000002");
+    write(
+        dir.path(),
+        &format!("[[song]]\nsources = [\"lrclib:1\", \"{old}\"]\n"),
+    );
+    let mut m = Manifest::load(dir.path()).unwrap();
+    m.edit(Edit::Supersede {
+        song: old.clone(),
+        old: key("lrclib:1"),
+        new: Some(key("lrclib:2")),
+    });
+    m.edit(Edit::Supersede {
+        song: key("lrclib:1"),
+        old: old.clone(),
+        new: Some(new.clone()),
+    });
+    m.save(&mut Unrecorded).unwrap();
+    assert_eq!(m.songs.len(), 1);
+    assert_eq!(m.songs[0].sources, [key("lrclib:2"), new]);
+}
+
+#[test]
 fn an_album_is_added_once_with_its_template() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = Manifest::load(dir.path()).unwrap();

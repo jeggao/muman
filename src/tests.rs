@@ -2579,6 +2579,115 @@ fn add_looks_no_track_up_on_youtube_music_while_it_is_off() {
     );
 }
 
+/// [`Fake`], but for yt-dlp, which finds `vid00000002` on YouTube Music
+/// for the upload `vid00000001`, a track of its length the upload has no
+/// subtitles beside.
+struct Topic(Fake);
+
+impl Runner for Topic {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.0.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        let last = cmd.last().map(|a| a.to_string_lossy()).unwrap_or_default();
+        if last.starts_with("https://music.youtube.com/search") {
+            return Ok(b"vid00000002\n".to_vec());
+        }
+        if cmd
+            .iter()
+            .any(|a| a == "--dump-json" || a == "--dump-single-json")
+        {
+            if last.contains("vid00000001") {
+                return Ok(concat!(
+                    r#"{"_type": "video", "id": "vid00000001", "extractor_key": "Youtube", "#,
+                    r#""title": "Marlo Venn - Lantern Weather", "uploader": "Marlo Venn", "#,
+                    r#""duration": 200, "subtitles": {}}"#,
+                )
+                .into());
+            }
+            if last.contains("vid00000002") {
+                return Ok(concat!(
+                    r#"{"_type": "video", "id": "vid00000002", "extractor_key": "Youtube", "#,
+                    r#""title": "Lantern Weather", "track": "Lantern Weather", "#,
+                    r#""artists": ["Marlo Venn"], "channel": "Marlo Venn - Topic", "duration": 200}"#,
+                )
+                .into());
+            }
+        }
+        self.0.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.0.stream(cmd, on_line)
+    }
+
+    fn pipe(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_bytes: &mut dyn FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        self.0.pipe(cmd, on_bytes)
+    }
+
+    fn fingerprint(&self, pcm: &Path) -> anyhow::Result<Vec<u32>> {
+        self.0.fingerprint(pcm)
+    }
+}
+
+#[test]
+fn a_round_that_puts_a_track_in_place_of_its_upload_gives_the_track_what_the_upload_found() {
+    let s = Setup::new();
+    s.written(
+        "home/songs.toml",
+        "version = 1\n\
+         [providers.youtube]\nenabled = false\n\
+         [providers.acoustid]\nenabled = false\n\
+         [providers.musicbrainz]\nenabled = false\n\
+         [providers.coverart]\nenabled = false\n\n\
+         [[song]]\nsources = [\"youtube.com:vid00000001\"]\n",
+    );
+    let upload = s.file("home/sources/yt-dlp/youtube.com/vid00000001.mkv");
+    s.file("home/sources/yt-dlp/youtube.com/vid00000002.mkv");
+    let probe = r#"{"streams": [
+        {"index": 0, "codec_type": "audio", "codec_name": "opus", "channels": 2,
+         "sample_rate": "48000"},
+        {"index": 1, "codec_type": "attachment",
+         "tags": {"filename": "info.json", "mimetype": "application/json"}}],
+        "format": {"format_name": "matroska,webm", "duration": "200.0"}}"#;
+    let fake = Topic(Fake::default().probe(".mkv", probe).info(
+        "vid00000001",
+        r#"{"id": "vid00000001", "title": "Marlo Venn - Lantern Weather",
+            "uploader": "Marlo Venn"}"#,
+    ));
+    let server = Server::default().answer(
+        "/api/search?",
+        r#"[{"id": 7, "trackName": "Lantern Weather", "artistName": "Marlo Venn",
+            "albumName": "Lantern Weather", "duration": 200.0,
+            "syncedLyrics": "[00:01.00] la la\n[00:30.00] la"}]"#,
+    );
+    let mut out = Vec::new();
+    let job = s.job(&["sync"]);
+    run_with(&job, &fake, &server, None, &mut out, &mut Vec::new()).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("kept in place of the upload"), "{text}");
+    assert!(text.contains("lyrics from LRCLIB, lrclib:7"), "{text}");
+    assert_eq!(
+        s.songs(),
+        [vec![
+            SourceKey::youtube("vid00000002"),
+            SourceKey::parse("lrclib:7").unwrap()
+        ]],
+        "{text}"
+    );
+    assert!(!Path::new(&upload).exists(), "{text}");
+    crate::reconcile::invariant(&job.dirs).unwrap();
+}
+
 #[test]
 fn a_url_is_fetched_into_the_store_and_yt_dlp_is_never_shown_raw() {
     let s = Setup::new();

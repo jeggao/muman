@@ -34,6 +34,16 @@
 //! still listed as it was: a song changed meanwhile, by hand or by
 //! another run, refuses the save and nothing is written.
 //!
+//! An edit names its song by a key the song listed when the edit was
+//! made, and an edit saved before it may since have taken that key out of
+//! the songs listing it, another put in its place: an upload renamed to
+//! the YouTube Music track that replaces it, a record superseded in its
+//! song, a file moved. A key no song lists any more then names the song
+//! listing the key put in its place, and a song gains that key rather
+//! than the one it gave up, so the edits made from one read land on
+//! their songs in whatever order they are saved, and none is split in
+//! two.
+//!
 //! A save reads the keys of every song and removed song once, into an
 //! index of their tables by key, which each edit keeps in step as it
 //! adds, takes or changes a table. An edit finds its song there by a
@@ -84,6 +94,7 @@
 //! video alone lists it again. A key a song lists wins over a tombstone
 //! that also names it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1944,13 +1955,135 @@ fn joined(gone: &str, next: &str) -> String {
     }
 }
 
-/// `edits` applied to `doc` in order, over one [`Index`] of it.
+/// `edits` applied to `doc` in order, over one [`Index`] of it, each
+/// finding its song past the keys the edits before it renamed.
 fn apply_all(doc: &mut DocumentMut, edits: &[Edit]) -> Result<()> {
     let mut index = Index::read(doc);
+    let mut renamed = Renamed::default();
     for edit in edits {
-        apply(doc, &mut index, edit)?;
+        renamed.apply(doc, &mut index, edit)?;
     }
     Ok(())
+}
+
+/// The keys the edits of one save so far took out of the songs that
+/// listed them, each by the key put in its place, as the spelling the
+/// [`Index`] holds names them.
+#[derive(Debug, Default)]
+struct Renamed(BTreeMap<String, SourceKey>);
+
+impl Renamed {
+    /// `edit` applied as [`Self::followed`] reads it, and each key it took
+    /// out of every song listing it, putting another in its place, noted.
+    fn apply(&mut self, doc: &mut DocumentMut, index: &mut Index, edit: &Edit) -> Result<()> {
+        let edit = self.followed(edit, index);
+        let renames: Vec<(String, &SourceKey)> = match edit.as_ref() {
+            Edit::Rename { from, to } | Edit::Respell { from, to } => vec![(from.to_string(), to)],
+            Edit::Supersede {
+                old,
+                new: Some(new),
+                ..
+            } => vec![(old.to_string(), new)],
+            Edit::Moved(moved) => (moved.iter())
+                .map(|(from, to)| (from.to_string(), to))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let listed: Vec<bool> = (renames.iter())
+            .map(|(from, _)| !index.song.listing(from).is_empty())
+            .collect();
+        apply(doc, index, &edit)?;
+        for ((from, to), was) in renames.into_iter().zip(listed) {
+            if was && index.song.listing(&from).is_empty() {
+                self.0.insert(from, to.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// `edit` as made after the edits noted: each key it finds its song by
+    /// that no song lists now read as the key put in its place, among the
+    /// keys an `Add` adds too, so the song gains no key it gave up.
+    fn followed<'e>(&self, edit: &'e Edit, index: &Index) -> Cow<'e, Edit> {
+        if self.0.is_empty() {
+            return Cow::Borrowed(edit);
+        }
+        let follow = |key: &SourceKey| self.follow(key, &index.song);
+        let followed = match edit {
+            Edit::Add { sources, album } => {
+                let to: Vec<Option<SourceKey>> = (sources.iter())
+                    .map(|k| if shareable(k) { None } else { follow(k) })
+                    .collect();
+                to.iter().any(Option::is_some).then(|| {
+                    let mut keys: Vec<SourceKey> = Vec::new();
+                    for k in sources
+                        .iter()
+                        .zip(to)
+                        .map(|(k, to)| to.unwrap_or_else(|| k.clone()))
+                    {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                    Edit::Add {
+                        sources: keys,
+                        album: album.clone(),
+                    }
+                })
+            }
+            Edit::Supersede { song, old, new } => follow(song).map(|song| Edit::Supersede {
+                song,
+                old: old.clone(),
+                new: new.clone(),
+            }),
+            Edit::Tag { key, tags } => follow(key).map(|key| Edit::Tag {
+                key,
+                tags: tags.clone(),
+            }),
+            Edit::Release { key, release } => follow(key).map(|key| Edit::Release {
+                key,
+                release: release.clone(),
+            }),
+            Edit::Remove { key, note } => follow(key).map(|key| Edit::Remove {
+                key,
+                note: note.clone(),
+            }),
+            Edit::Hold { song, key, held } => follow(song).map(|song| Edit::Hold {
+                song,
+                key: key.clone(),
+                held: held.clone(),
+            }),
+            Edit::Rewrite { songs, new } if songs.iter().any(|(k, _)| follow(k).is_some()) => {
+                Some(Edit::Rewrite {
+                    songs: (songs.iter())
+                        .map(|(k, to)| (follow(k).unwrap_or_else(|| k.clone()), to.clone()))
+                        .collect(),
+                    new: new.clone(),
+                })
+            }
+            _ => None,
+        };
+        followed.map_or(Cow::Borrowed(edit), Cow::Owned)
+    }
+
+    /// The key put in the place of `key`, followed through each edit noted
+    /// after, when no song of `songs` lists `key` and one lists that key.
+    fn follow(&self, key: &SourceKey, songs: &Places) -> Option<SourceKey> {
+        let listed = |k: &str| !songs.listing(k).is_empty();
+        let mut text = key.to_string();
+        if listed(&text) {
+            return None;
+        }
+        // Keys renamed round a ring lead back: no longer than the renames.
+        for _ in 0..self.0.len() {
+            let to = self.0.get(&text)?;
+            text = to.to_string();
+            if listed(&text) {
+                return Some(to.clone());
+            }
+        }
+        None
+    }
 }
 
 // One match over every kind of edit.

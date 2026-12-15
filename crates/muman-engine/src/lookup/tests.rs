@@ -862,3 +862,25 @@ fn a_rematch_fetches_a_full_record_again_and_asks_acoustid_again_for_its_own() {
     assert_eq!(again(&printed[0].1), Some((record, 0)), "{printed:?}");
     assert!(again(&printed[1].1).is_none(), "{printed:?}");
 }
+
+#[test]
+fn records_refetched_under_new_ids_take_their_places_in_a_song_listing_them_first() {
+    let key = |k: &str| SourceKey::parse(k).unwrap();
+    let old = key("musicbrainz:00000000-0000-0000-0000-000000000001");
+    let new = key("musicbrainz:00000000-0000-0000-0000-000000000002");
+    let (dir, ..) = setup(
+        &format!(
+            "[[song]]\nsources = [\"manual:b.flac\", \"lrclib:1\"]\n\n\
+             [[song]]\nsources = [\"{old}\", \"lrclib:1\", \"manual:a.flac\"]\n"
+        ),
+        &[],
+    );
+    let moved = [(key("lrclib:1"), key("lrclib:2")), (old, new.clone())];
+    list_in_place(dir.path(), &moved, &mut crate::manifest::Unrecorded).unwrap();
+    let m = Manifest::load(dir.path()).unwrap();
+    assert_eq!(m.songs[0].sources, [key("manual:b.flac"), key("lrclib:2")]);
+    assert_eq!(
+        m.songs[1].sources,
+        [new, key("lrclib:2"), key("manual:a.flac")]
+    );
+}
