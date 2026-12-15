@@ -3842,6 +3842,124 @@ fn a_value_alike_but_for_case_is_spelled_as_most_sources_spell_it_in_any_order()
     );
 }
 
+/// Every order of `0..n`.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    let mut all = Vec::new();
+    for rest in orders(n - 1) {
+        for at in 0..=rest.len() {
+            let mut order = rest.clone();
+            order.insert(at, n - 1);
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// What files of one recording titled and credited as `spellings`
+/// resolve to as a new song list believes them, the same in every order
+/// of them: the song's stem, title and artist, and why each field
+/// contested is.
+fn in_every_order(
+    spellings: &[(&str, &str)],
+) -> (PathBuf, Option<String>, Option<String>, Vec<String>) {
+    let keys: Vec<SourceKey> = (0..spellings.len())
+        .map(|i| manual(&format!("{}.flac", char::from(b'a' + i as u8))))
+        .collect();
+    let mut facts = BTreeMap::new();
+    for (key, (title, artist)) in keys.iter().zip(spellings) {
+        let mut f = audio("flac", 22.0);
+        f.rev = key.to_string();
+        tag(&mut f, Field::Title, &[title], true);
+        tag(&mut f, Field::Artist, &[artist], true);
+        facts.insert(key.clone(), f);
+    }
+    let mut alignments = Vec::new();
+    for (i, a) in keys.iter().enumerate() {
+        for b in &keys[i + 1..] {
+            alignments.extend(both(&facts, a, b, 0, 0.99));
+        }
+    }
+    let made: BTreeSet<_> = orders(keys.len())
+        .into_iter()
+        .map(|order| {
+            let sources: Vec<SourceKey> = order.iter().map(|i| keys[*i].clone()).collect();
+            let s = song(&sources);
+            let r = resolve(&Input {
+                alignments: &alignments,
+                ..defaults(&s, &facts)
+            })
+            .unwrap();
+            let doubted = (r.why.doubts.iter())
+                .filter(|d| matches!(d, Doubt::Contested { .. }))
+                .count();
+            assert_eq!(doubted, r.why.contested.len(), "{:?}", r.why.doubts);
+            (
+                r.stem.clone(),
+                value(&r, Field::Title),
+                value(&r, Field::Artist),
+                r.why.contested.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    made.into_iter().next().unwrap()
+}
+
+#[test]
+fn spellings_in_other_letters_settle_in_any_order_and_a_tie_is_contested() {
+    let (stem, title, _, contested) = in_every_order(&[
+        ("Lantern Weather", "Marlo Venn"),
+        ("Lantern Wether", "Marlo Venn"),
+    ]);
+    assert_eq!(title.as_deref(), Some("Lantern Weather"));
+    assert_eq!(
+        stem,
+        ["Marlo Venn", "Lantern Weather", "Lantern Weather"]
+            .iter()
+            .collect::<PathBuf>()
+    );
+    assert_eq!(
+        contested,
+        [
+            "TITLE “Lantern Weather” from manual:a.flac over “Lantern Wether” from \
+             manual:b.flac, spelled each way by as many sources"
+        ]
+    );
+    for credits in [
+        ["Marlo Venn feat. Kiri Hoshino", "Marlo Venn"],
+        ["Marlo Venn", "Marlo Ven"],
+    ] {
+        let (_, _, _, contested) = in_every_order(&[
+            ("Lantern Weather", credits[0]),
+            ("Lantern Weather", credits[1]),
+        ]);
+        assert_eq!(contested.len(), 1, "{credits:?}");
+        assert!(contested[0].starts_with("ARTIST "), "{contested:?}");
+    }
+
+    let (_, title, _, contested) = in_every_order(&[
+        ("Lantern Wether", "Marlo Venn"),
+        ("Lantern Weather", "Marlo Venn"),
+        ("Lantern Weather", "Marlo Venn"),
+    ]);
+    assert_eq!(title.as_deref(), Some("Lantern Weather"));
+    assert!(contested.is_empty(), "{contested:?}");
+    let (_, title, _, contested) = in_every_order(&[
+        ("Lantern Weather", "Marlo Venn"),
+        ("Lantern Wether", "Marlo Venn"),
+        ("lantern wether", "Marlo Venn"),
+    ]);
+    assert_eq!(
+        title.as_deref(),
+        Some("Lantern Wether"),
+        "two of three write its letters"
+    );
+    assert!(contested.is_empty(), "{contested:?}");
+}
+
 #[test]
 fn a_version_one_title_names_keeps_it_whatever_the_order() {
     let (file, record, facts) = file_and_record(

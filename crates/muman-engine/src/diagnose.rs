@@ -439,7 +439,7 @@ pub fn diagnose<R: Runner>(runner: &R, dirs: &Dirs, settling: Duration) -> Resul
                 for doubt in &resolved.why.doubts {
                     match doubt {
                         Doubt::Contested { why, .. } => said.warning(format!(
-                            "Won by its place in `sources` alone: {song}: {why}; \
+                            "A title or artist its sources leave open: {song}: {why}; \
                              set the tag to settle it"
                         ))?,
                         Doubt::Recording { key, why } => said.warning(format!(

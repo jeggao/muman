@@ -74,9 +74,9 @@ YouTube Music track, and an upload; `files-first` puts files first;
 The kind believed first decides:
 
 - how a value its sources agree on is spelled, so a file's typo gives
-  way to MusicBrainz's spelling. Of sources believed alike that spell
-  it alike but for case and punctuation, the spelling most of them
-  write wins, then as an album's tie goes, whatever their order;
+  way to MusicBrainz's spelling. Of sources believed alike, the letters
+  most of the song's sources write win, then the spelling of those
+  letters most write, then as an album's tie goes, whatever their order;
 - which artists a song credits when its sources credit others, so a
   concert's record crediting each singer wins over a file crediting its
   star; a record vetting is unsure of never does, nor one crediting no
@@ -86,8 +86,10 @@ Other fields rank as before: a field kept for it over one read off a
 video's title, plain over decorated, agreed on by more sources; and of
 two titles that differ only by a version one names, as `(Live)`, the one
 naming it, whatever their order. A title or artist still won by the
-order of `sources` alone is contested: `muman status` and `muman check`
-name it, so you can set it by hand.
+order of `sources` alone, or spelled in other letters by as many
+sources believed alike, as `Lantern Weather` and `Lantern Wether`, is
+contested: `muman status` and `muman check` name it, so you can set it
+by hand.
 
 ## One name for each artist
 

@@ -51,13 +51,15 @@
 //!   gives way to MusicBrainz's spelling while a file's `Song (Live)`
 //!   stays apart from MusicBrainz's `Song`, and of two such the one
 //!   naming the version wins whatever their order. Of sources believed
-//!   alike that spell a value alike in its letters, as `Night Ferry` and
-//!   `night ferry`, the spelling most of the song's sources write wins,
-//!   a tie going as an album's spellings tie ([`crate::album`]),
-//!   then by its text: never by the order of `sources`, which would move
-//!   the song's file as that order changes. A field won by the
-//!   order of `sources` alone over another value is contested, which
-//!   `status` and `check` name. The
+//!   alike, the letters most of the song's sources write win, as
+//!   `Lantern Weather` written twice over `Lantern Wether` once, then the
+//!   spelling of them most write, as `Night Ferry` over `night ferry`, a
+//!   tie going as an album's spellings tie ([`crate::album`]), then by
+//!   its text: never by the order of `sources`, which would move the
+//!   song's file as that order changes ([`spelling`]). A title or artist
+//!   won by the order of `sources` alone over another value, or by its
+//!   text alone over other letters as many write, is contested, which
+//!   `status` and `check` name ([`Choice`]). The
 //!   release fields come together from one source so a song's release
 //!   never mixes with another's. Each field's [`tags::Scope`] says which
 //!   it is. A source [`crate::vet`] finds names another recording gives
@@ -921,8 +923,9 @@ pub struct Why {
     /// Each value dropped for saying nothing of the song
     /// ([`crate::detect`]), as `<FIELD> “<value>” from <key>: <why>`.
     pub dropped: Vec<String>,
-    /// Each field whose value won by the order of `sources` alone over
-    /// another its sources offer.
+    /// Each title or artist won by the order of `sources` alone over
+    /// another value its sources offer, or over a spelling in other
+    /// letters as many of them write.
     pub contested: Vec<String>,
     /// Each other audio source of another recording than the chosen
     /// audio's, or at another speed than the rest of its own
@@ -942,8 +945,9 @@ pub struct Why {
 /// `review` walks: each holds what it is about and why, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doubt {
-    /// Its title or artist, won by the order of `sources` alone from the
-    /// source `key`.
+    /// Its title or artist, as the source `key` offers it, won by the
+    /// order of `sources` alone or over a spelling in other letters as
+    /// many of its sources write.
     Contested {
         field: Field,
         key: SourceKey,
@@ -2862,37 +2866,87 @@ fn best_offer_then<'c, 'a, K: Ord>(
         .iter()
         .filter(|c| from(c.key))
         .collect();
-    let group = groups(&offers, field);
-    let ranked = ranked(&offers, &group, field, &then);
-    let best = *ranked.first()?;
+    Some(offers[choose(&offers, field, &then)?.at])
+}
+
+/// Which of a field's offers is written, and what it won over by nothing
+/// its sources agree on, chosen once so that what [`contested`] names is
+/// what is written.
+struct Choice {
+    /// The offer written: of the best group ([`ranked`]), as [`spelling`]
+    /// spells it.
+    at: usize,
+    /// The best offer of another group that ranks alike in all else, put
+    /// after it by the order of `sources` alone.
+    by_order: Option<usize>,
+    /// The best offer of its own group in other letters, which as many of
+    /// the group write.
+    by_spelling: Option<usize>,
+}
+
+/// The offer of `field` among `offers` written, and what it won over by
+/// nothing its sources agree on.
+fn choose<K: Ord>(
+    offers: &[&Candidate<'_>],
+    field: Field,
+    then: &impl Fn(&SourceKey) -> K,
+) -> Option<Choice> {
+    let group = groups(offers, field);
+    let ranked = ranked(offers, &group, field, then);
+    let (&best, rest) = ranked.split_first()?;
+    let alike = |i: usize| rank_of(offers, &group, field, then, i);
+    let top = alike(best);
+    let by_order = (rest.iter().copied()).find(|&i| group[i] != group[best] && alike(i) == top);
+    let (at, by_spelling) = spelling(offers, &group, best, then)?;
+    Some(Choice {
+        at,
+        by_order,
+        by_spelling,
+    })
+}
+
+/// The offer `best`'s group is written as, and the best of the group in
+/// other letters that as many of it write. Of the group's offers its
+/// sources believe first (a field kept for it, the kind `[tags] believe`
+/// puts first, plain, as `then` ranks the source), the letters most of the
+/// group write win, then the spelling of them most write, then as an
+/// album's spellings tie ([`crate::album::cased`]), then by its text. No
+/// spelling follows the order of `sources`, which would move the song's
+/// file as that order changes; it only says which of the offers spelled
+/// alike is written.
+fn spelling<K: Ord>(
+    offers: &[&Candidate<'_>],
+    group: &[usize],
+    best: usize,
+    then: &impl Fn(&SourceKey) -> K,
+) -> Option<(usize, Option<usize>)> {
+    let members: Vec<usize> = (0..offers.len())
+        .filter(|&i| group[i] == group[best])
+        .collect();
     let standing = |i: usize| {
         let c = offers[i];
         (!c.offer.structured, c.rank, decorated(c), then(c.key))
     };
-    let first = (0..offers.len())
-        .filter(|&i| group[i] == group[best])
-        .min_by_key(|&i| (standing(i), offers[i].n))?;
-    let letters = |i: usize| tags::normalized(&offers[i].offer.values);
-    let offered = |i: usize| {
-        (0..offers.len())
-            .filter(|&j| {
-                group[j] == group[best] && offers[j].offer.values == offers[i].offer.values
-            })
-            .count()
+    let first = members.iter().map(|&i| standing(i)).min()?;
+    let believed = members.iter().copied().filter(|&i| standing(i) == first);
+    let letters: Vec<String> = (offers.iter())
+        .map(|c| tags::normalized(&c.offer.values))
+        .collect();
+    let writing = |alike: &dyn Fn(usize) -> bool| members.iter().filter(|&&j| alike(j)).count();
+    let rank = |i: usize| {
+        let values = &offers[i].offer.values;
+        (
+            std::cmp::Reverse(writing(&|j| letters[j] == letters[i])),
+            std::cmp::Reverse(writing(&|j| offers[j].offer.values == *values)),
+            crate::album::cased(values),
+            values,
+        )
     };
-    let spelled = (0..offers.len())
-        .filter(|&i| group[i] == group[best] && standing(i) == standing(first))
-        .filter(|&i| letters(i) == letters(first))
-        .min_by_key(|&i| {
-            let values = &offers[i].offer.values;
-            (
-                std::cmp::Reverse(offered(i)),
-                crate::album::cased(values),
-                values,
-                offers[i].n,
-            )
-        })?;
-    Some(offers[spelled])
+    let at = believed.clone().min_by_key(|&i| (rank(i), offers[i].n))?;
+    let tied = believed
+        .filter(|&i| letters[i] != letters[at] && rank(i).0 == rank(at).0)
+        .min_by_key(|&i| (rank(i), offers[i].n));
+    Some((at, tied))
 }
 
 /// How much packaging an offer's values carry ([`tags::decorations`]).
@@ -3048,10 +3102,12 @@ fn doubts_of(
     doubts
 }
 
-/// Why the best offer for `field` won only by the order of `sources`,
-/// where another group of offers ranks alike in all else; none where
-/// nothing else came so close, or where offers do not group, as `believe
-/// = "sources"` asks.
+/// Why the offer written for `field` won by nothing its sources agree on
+/// ([`Choice`]): by the order of `sources` alone, where another group of
+/// offers ranks alike in all else, or by its text alone, where as many
+/// sources believed alike spell it in other letters; none where nothing
+/// else came so close, or where offers do not group, as `believe =
+/// "sources"` asks.
 fn contested(
     candidates: &BTreeMap<Field, Vec<Candidate<'_>>>,
     field: Field,
@@ -3060,24 +3116,19 @@ fn contested(
     if !offers.iter().all(|c| c.grouping) {
         return None;
     }
-    let group = groups(&offers, field);
-    let none = |_: &SourceKey| ();
-    let ranked = ranked(&offers, &group, field, &none);
-    let (&best, rest) = ranked.split_first()?;
-    let alike = |i: usize| rank_of(&offers, &group, field, &none, i);
-    let runner = rest
-        .iter()
-        .copied()
-        .find(|&i| group[i] != group[best] && alike(i) == alike(best))?;
+    let choice = choose(&offers, field, &|_: &SourceKey| ())?;
+    let (over, how) = (choice.by_order.map(|i| (i, "by the order of `sources`")))
+        .or_else(|| (choice.by_spelling).map(|i| (i, "spelled each way by as many sources")))?;
+    let (won, lost) = (offers[choice.at], offers[over]);
     let why = format!(
-        "{} “{}” from {} over “{}” from {}, by the order of `sources`",
+        "{} “{}” from {} over “{}” from {}, {how}",
         field.vorbis(),
-        offers[best].offer.values.join("; "),
-        offers[best].key,
-        offers[runner].offer.values.join("; "),
-        offers[runner].key,
+        won.offer.values.join("; "),
+        won.key,
+        lost.offer.values.join("; "),
+        lost.key,
     );
-    Some((offers[best].key.clone(), why))
+    Some((won.key.clone(), why))
 }
 
 /// The best date of a song with no release's: a field kept for it, or an
