@@ -2,16 +2,16 @@ name: Flake update
 
 # Dependabot does not read flake.lock. Each week this moves it to the
 # newest nixpkgs, runs the flake's checks on the result and opens a pull
-# request. GITHUB_TOKEN's pushes start no CI run, but its dispatches
-# do, so it then runs CI on the branch: those checks are the ones the
-# pull request needs to merge.
+# request. CI runs on a pull request that GITHUB_TOKEN opens only once
+# a maintainer approves it, so the FLAKE_UPDATE_TOKEN secret opens it
+# where one is set: a fine-grained token that may write this
+# repository's contents and pull requests.
 on:
   schedule:
     - cron: "41 6 * * 1"
   workflow_dispatch:
 
 permissions:
-  actions: write
   contents: write
   pull-requests: write
 
@@ -23,9 +23,9 @@ jobs:
       - uses: cachix/install-nix-action@v32
       - run: nix flake update
       - run: nix flake check -L
-      - id: pr
-        uses: peter-evans/create-pull-request@v8
+      - uses: peter-evans/create-pull-request@v8
         with:
+          token: ${{ secrets.FLAKE_UPDATE_TOKEN || github.token }}
           branch: deps/flake-lock
           title: "deps: update flake.lock"
           commit-message: |
@@ -40,8 +40,3 @@ jobs:
             workflow that opened this pull request.
 
             - flake.lock: the newest nixpkgs
-      - if: contains(fromJSON('["created", "updated"]'), steps.pr.outputs.pull-request-operation)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ steps.pr.outputs.pull-request-branch }}
-        run: gh workflow run ci.yml --ref "$BRANCH"
