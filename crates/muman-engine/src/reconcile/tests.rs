@@ -3647,7 +3647,7 @@ fn a_state_from_someone_else_claims_no_file_by_its_place_alone() {
 fn a_song_goes_through_a_linked_folder_but_never_to_where_a_shell_reads() {
     for (leads, written) in [("disk/Chan", true), ("user/.bashrc.d", false)] {
         let mut h = home();
-        let at = h._dir.path().to_path_buf();
+        let at = h.dirs.home.parent().unwrap().to_path_buf();
         h.dirs.user = Some(at.join("user"));
         let folder = at.join(leads);
         std::fs::create_dir_all(&folder).unwrap();

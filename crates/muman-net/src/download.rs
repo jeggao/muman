@@ -278,6 +278,7 @@ pub fn clear_links(partial: &Path) -> Result<bool> {
 /// one left, as a linked folder of the home leads to it.
 // Removes a remux left cut short in partial downloads.
 #[expect(clippy::disallowed_methods)]
+#[must_use]
 pub fn drop_cut_remuxes(partial: &Path) -> Option<PathBuf> {
     let home = partial.parent().unwrap_or(partial);
     let mut left = None;
@@ -747,7 +748,7 @@ mod tests {
         let part = file("Youtube/vid00000002.f251.webm.part");
         let torrent = file("torrent/0123/files/1.mkv");
         let beside = file("torrent/0123/files/1.flac");
-        drop_cut_remuxes(dir.path());
+        assert_eq!(drop_cut_remuxes(dir.path()), None);
         assert!(!cut.exists());
         for kept in [original, merged, cover, part, torrent, beside] {
             assert!(kept.exists(), "{}", kept.display());
