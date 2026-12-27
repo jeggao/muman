@@ -70,7 +70,8 @@
 //! A run stopped mid-remux, as a Ctrl-C stops ffmpeg with it, leaves an
 //! `<id>.mkv` cut short beside its whole original. So before a fetch
 //! each such `.mkv` is deleted ([`drop_cut_remuxes`]), and yt-dlp
-//! remuxes the original again.
+//! remuxes the original again. None is where a linked folder of the home
+//! leads, which in a home handed over could be the user's own videos.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -225,6 +226,7 @@ fn config(args: &[String]) -> Vec<u8> {
 // Removes a remux left cut short in partial downloads.
 #[expect(clippy::disallowed_methods)]
 pub fn drop_cut_remuxes(partial: &Path) {
+    let home = partial.parent().unwrap_or(partial);
     let folders = std::fs::read_dir(partial)
         .into_iter()
         .flatten()
@@ -239,6 +241,7 @@ pub fn drop_cut_remuxes(partial: &Path) {
         for mkv in files
             .iter()
             .filter(|p| p.extension().is_some_and(|e| e == "mkv"))
+            .filter(|p| !crate::atomic::through_link(home, p))
         {
             let original = files.iter().any(|p| {
                 p != mkv
@@ -693,6 +696,27 @@ mod tests {
         for kept in [original, merged, cover, part, torrent, beside] {
             assert!(kept.exists(), "{}", kept.display());
         }
+    }
+
+    #[test]
+    fn a_video_of_the_user_s_a_link_leads_to_is_no_remux_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let album = dir.path().join("Videos").join("Album");
+        std::fs::create_dir_all(&album).unwrap();
+        for name in ["song.mkv", "song.flac"] {
+            std::fs::write(album.join(name), b"x").unwrap();
+        }
+        let partial = dir.path().join("partial");
+        std::fs::create_dir(&partial).unwrap();
+        let whole = dir.path().join("whole");
+        if !crate::testing::link(&album, &partial.join("Youtube"))
+            || !crate::testing::link(&dir.path().join("Videos"), &whole)
+        {
+            return;
+        }
+        drop_cut_remuxes(&partial);
+        drop_cut_remuxes(&whole);
+        assert!(album.join("song.mkv").exists());
     }
 
     #[test]

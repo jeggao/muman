@@ -9323,6 +9323,7 @@ fn stale_partial_downloads_go_from_every_folder_and_fresh_ones_stay() {
         .set_modified(month_ago)
         .unwrap();
     sync::clear_stale(
+        dir.path(),
         &partial,
         std::time::Duration::from_secs(14 * 24 * 3600),
         None,
@@ -9344,6 +9345,7 @@ fn a_stale_clear_leaves_the_folder_it_keeps_apart_even_empty() {
     std::fs::create_dir_all(&apart).unwrap();
     std::fs::create_dir_all(partial.join("Empty")).unwrap();
     sync::clear_stale(
+        dir.path(),
         &partial,
         std::time::Duration::from_secs(14 * 24 * 3600),
         Some(&apart),
@@ -9353,6 +9355,48 @@ fn a_stale_clear_leaves_the_folder_it_keeps_apart_even_empty() {
         "a torrent fetched beside it makes its folder in there"
     );
     assert!(!partial.join("Empty").exists());
+}
+
+#[test]
+fn a_stale_clear_follows_no_link_out_of_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = dir.path().join("Documents").join("torrent");
+    std::fs::create_dir_all(&mine).unwrap();
+    let old = |path: PathBuf| {
+        std::fs::write(&path, "x").unwrap();
+        let month_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 3600);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(month_ago).unwrap();
+        path
+    };
+    let kept = [
+        old(dir.path().join("Documents").join("letter.txt")),
+        old(mine.join("deed.pdf")),
+    ];
+    let clear = |home: &Path, partial: &Path| {
+        sync::clear_stale(
+            home,
+            partial,
+            std::time::Duration::from_secs(14 * 24 * 3600),
+            None,
+        );
+    };
+    let (inside, whole) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(inside.join("partial")).unwrap();
+    std::fs::create_dir_all(&whole).unwrap();
+    let documents = dir.path().join("Documents");
+    if !crate::testing::link(&documents, &inside.join("partial").join("Youtube"))
+        || !crate::testing::link(&documents, &whole.join("partial"))
+    {
+        return;
+    }
+    clear(&inside, &inside.join("partial"));
+    clear(&whole, &whole.join("partial"));
+    clear(&whole, &whole.join("partial").join("torrent"));
+    for file in kept {
+        assert!(file.exists(), "{}", file.display());
+    }
 }
 
 #[test]

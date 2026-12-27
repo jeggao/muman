@@ -914,7 +914,7 @@ fn add_torrents<R: Runner, W: Write>(
         .home
         .join(crate::dirs::PARTIAL)
         .join(crate::source::TORRENT);
-    crate::sync::clear_stale(&partial, options.keep_partial, None);
+    crate::sync::clear_stale(&dirs.home, &partial, options.keep_partial, None);
     let places = crate::aria2::Places {
         store: &store_root,
         partial: &partial,

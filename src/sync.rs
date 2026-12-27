@@ -299,7 +299,12 @@ fn torrents_due<W: Write>(
     if !due.now.keys().chain(&due.waiting).any(torrent) {
         return Ok(BTreeMap::new());
     }
-    clear_stale(places.partial, places.options.keep_partial, None);
+    clear_stale(
+        &job.dirs.home,
+        places.partial,
+        places.options.keep_partial,
+        None,
+    );
     crate::due::torrents(out, &due)
 }
 
@@ -341,6 +346,7 @@ pub(crate) fn network<R: Runner, W: Write, T>(
     let ytdlp = job.dirs.ytdlp();
     let partial = job.dirs.home.join(crate::dirs::PARTIAL);
     clear_stale(
+        &job.dirs.home,
         &partial,
         manifest.settings.ytdlp.keep_partial,
         Some(&partial.join(crate::source::TORRENT)),
@@ -380,10 +386,17 @@ pub(crate) fn network<R: Runner, W: Write, T>(
 /// folder below `partial` but `apart`, which keeps its own time, and the
 /// folders that leaves empty; younger, a later run resumes it. `apart`
 /// itself stays even empty: a torrent fetched beside this run makes its
-/// folder in it, and would find it gone.
+/// folder in it, and would find it gone. Nothing a linked folder of the
+/// `home` leads to is touched: a home may be someone else's, and a link put
+/// in it could lead to any folder of the user's.
 // Removes downloads left unfinished too long.
 #[expect(clippy::disallowed_methods)]
-pub(crate) fn clear_stale(partial: &Path, limit: std::time::Duration, apart: Option<&Path>) {
+pub(crate) fn clear_stale(
+    home: &Path,
+    partial: &Path,
+    limit: std::time::Duration,
+    apart: Option<&Path>,
+) {
     let mut folders = Vec::new();
     let mut left = vec![partial.to_path_buf()];
     while let Some(dir) = left.pop() {
@@ -394,6 +407,7 @@ pub(crate) fn clear_stale(partial: &Path, limit: std::time::Duration, apart: Opt
             .into_iter()
             .flatten()
             .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| !atomic::through_link(home, p))
         {
             if path.is_dir() {
                 if Some(path.as_path()) != apart {
