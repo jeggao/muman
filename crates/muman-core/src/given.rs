@@ -24,12 +24,13 @@
 //! file's place between the look at it and the read, minutes later where
 //! `add` asks a question between the two. So a file is looked at again
 //! once it is open ([`Folder::open`]): the one its path names then, inside
-//! the folder, is the one opened, or it is refused. Only a link put there,
-//! taken away and put back, each within the microseconds of one read,
-//! would pass; telling that apart takes a call the standard library does
-//! not offer. A second name for a file, a hard link, is told from no file of
-//! the folder's own; Linux lets a user make one only of a file they own or
-//! may write.
+//! the folder, is the one opened, or it is refused; and on Unix neither
+//! look opens a link in the file's own place, its path being resolved.
+//! What is left is a folder above the file swapped for a link, back, and
+//! again, each within the microseconds of one read; telling that apart
+//! takes a call the standard library does not offer. A second name for a
+//! file, a hard link, is told from no file of the folder's own; Linux lets
+//! a user make one only of a file they own or may write.
 //!
 //! A copy is whole or not there. It is made under a part's name beside
 //! where it goes, `.<name>.<six characters>.part`, and renamed into
@@ -239,10 +240,11 @@ impl Folder {
     /// `from` leading out of the folder, being no regular file, or
     /// another by the time it was open.
     fn open(&self, from: &Path) -> Result<File> {
-        if !Self::regular(&self.resolved(from)?) {
+        let real = self.resolved(from)?;
+        if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
             bail!("{} is no regular file", from.display());
         }
-        let file = open(from)?;
+        let file = open(&real, Final::NoLink)?;
         self.still(&file, from)?;
         Ok(file)
     }
@@ -250,7 +252,7 @@ impl Folder {
     /// Whether `file`, opened at `from`, is the file there now, inside the
     /// folder.
     fn still(&self, file: &File, from: &Path) -> Result<()> {
-        let now = open(&self.resolved(from)?)?;
+        let now = open(&self.resolved(from)?, Final::NoLink)?;
         let same = (|| -> std::io::Result<bool> {
             let handle = same_file::Handle::from_file;
             Ok(handle(file.try_clone()?)? == handle(now)?)
@@ -273,10 +275,6 @@ impl Folder {
             bail!("{} leads out of {}", from.display(), self.path.display());
         }
         Ok(real)
-    }
-
-    fn regular(path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|m| m.is_file())
     }
 
     /// The whole of `from`, a regular file inside the folder, as [`read`]
@@ -332,7 +330,7 @@ impl Folder {
 /// `path` not reading, being no regular file, or holding more than `most`
 /// bytes.
 pub fn read(path: &Path, most: u64) -> Result<Vec<u8>> {
-    whole(open(path)?, path, most)
+    whole(open(path, Final::Followed)?, path, most)
 }
 
 /// The whole of `file`, opened at `path`, as [`read`] reads it.
@@ -350,13 +348,29 @@ fn whole(file: File, path: &Path, most: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// What the last part of a path opened may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Final {
+    /// A link, followed.
+    Followed,
+    /// No link, as in a path resolved: refused on Unix, where a link was
+    /// put there since.
+    NoLink,
+}
+
 /// The regular file at `path`, open to read. Opened without waiting on
 /// Unix, where a pipe would hold the run until something wrote to it.
-fn open(path: &Path) -> Result<File> {
+fn open(path: &Path, last: Final) -> Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
+    {
+        use nix::libc::{O_NOFOLLOW, O_NONBLOCK};
+        let link = if last == Final::NoLink { O_NOFOLLOW } else { 0 };
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK | link);
+    }
+    #[cfg(not(unix))]
+    let _ = last;
     let opened = (options.open(path)).and_then(|file| Ok((file.metadata()?.is_file(), file)));
     let (regular, file) = opened.with_context(|| format!("reading {}", path.display()))?;
     if !regular {
@@ -602,18 +616,25 @@ mod tests {
         let song = touch(&album, "Paper Comets.lrc");
         let secret = touch(dir.path(), "secret/notes.txt");
         let folder = Folder::new(&album);
-        folder.still(&open(&song).unwrap(), &song).unwrap();
+        folder
+            .still(&open(&song, Final::Followed).unwrap(), &song)
+            .unwrap();
         // The link was there as the file was opened, and is gone again.
-        let e = folder.still(&open(&secret).unwrap(), &song).unwrap_err();
+        let e = folder
+            .still(&open(&secret, Final::Followed).unwrap(), &song)
+            .unwrap_err();
         assert!(format!("{e:#}").contains("was replaced"), "{e:#}");
         std::fs::remove_file(&song).unwrap();
         if !link(&secret, &song) {
             return;
         }
-        let e = folder.still(&open(&song).unwrap(), &song).unwrap_err();
+        let e = folder
+            .still(&open(&song, Final::Followed).unwrap(), &song)
+            .unwrap_err();
         assert!(format!("{e:#}").contains("leads out of"), "{e:#}");
         let e = folder.read(&song, MOST_READ).unwrap_err();
         assert!(format!("{e:#}").contains("leads out of"), "{e:#}");
+        assert_eq!(open(&song, Final::NoLink).is_err(), cfg!(unix));
     }
 
     #[test]
