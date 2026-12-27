@@ -828,3 +828,10 @@ fn a_title_of_many_brackets_keeps_what_none_restates() {
         ["Paper Comets (Live)"]
     );
 }
+
+#[test]
+fn names_credited_by_the_thousand_are_told_apart_in_one_pass() {
+    let many: Vec<String> = (0..60_000).map(|i| format!("Venn {i}")).collect();
+    let twice = many.iter().chain(&many).map(String::as_str);
+    assert_eq!(names(twice).len(), 60_000);
+}

@@ -282,7 +282,7 @@ impl Settings {
 }
 
 /// A name some source credits, as compared with part of a title.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Name {
     normalized: String,
     initials: Option<String>,
@@ -301,13 +301,14 @@ impl Name {
 /// suffix and split into the aliases a slash joins.
 pub fn names<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<Name> {
     let mut out: Vec<Name> = Vec::new();
+    let mut seen = BTreeSet::new();
     for v in values {
         let mut forms = vec![v, without_channel_suffix(v).unwrap_or(v)];
         if let Some((a, b)) = alias_split(v) {
             forms.extend([a, b]);
         }
         for name in forms.into_iter().map(Name::of) {
-            if name.normalized.chars().count() >= 2 && !out.contains(&name) {
+            if name.normalized.chars().count() >= 2 && seen.insert(name.clone()) {
                 out.push(name);
             }
         }

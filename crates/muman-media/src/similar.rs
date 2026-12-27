@@ -997,14 +997,21 @@ fn readings(values: &[&str], sides: bool) -> Vec<String> {
         }
         all.extend(without_disc(v).map(str::to_string));
     }
+    all.retain(within_read());
+    all
+}
+
+/// What tells which of many names, asked one by one, are compared with
+/// another's: each once, none empty, while they hold [`READ`] characters
+/// in all.
+pub(crate) fn within_read() -> impl FnMut(&String) -> bool {
     let (mut seen, mut room) = (BTreeSet::new(), READ);
-    all.retain(|r| {
-        let long = r.chars().take(COMPARED).count().max(LEAST);
-        let kept = !r.trim().is_empty() && long <= room && seen.insert(r.clone());
+    move |name| {
+        let long = name.chars().take(COMPARED).count().max(LEAST);
+        let kept = !name.trim().is_empty() && long <= room && seen.insert(name.clone());
         room -= if kept { long } else { 0 };
         kept
-    });
-    all
+    }
 }
 
 /// The names `title` gives beside the song's, as `Marlo Venn / Night

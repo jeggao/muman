@@ -25,7 +25,9 @@
 //!
 //! The reading scoring most is the song's where it leads the next by
 //! [`MARGIN`] points or more; else the reading abstains. A title with
-//! no separator reads one way and never abstains.
+//! no separator reads one way and never abstains. Of the names the sources
+//! give, those `similar::within_read` keeps are read, as each is held
+//! against every reading.
 
 use crate::similar;
 
@@ -99,6 +101,16 @@ pub struct Evidence<'a> {
 /// `title` read every way its separators allow, weighed by `evidence`.
 #[must_use]
 pub fn read(title: &str, evidence: &Evidence<'_>) -> Read {
+    let within = |names: &[&str]| -> Vec<String> {
+        let names = names.iter().map(|n| (*n).to_string());
+        names.filter(similar::within_read()).collect()
+    };
+    let (credited, titles) = (within(evidence.credited), within(evidence.titles));
+    let evidence = &Evidence {
+        credited: &credited.iter().map(String::as_str).collect::<Vec<_>>(),
+        titles: &titles.iter().map(String::as_str).collect::<Vec<_>>(),
+        channel: evidence.channel,
+    };
     let title = title.trim();
     let mut readings = vec![Reading {
         title: title.to_string(),
@@ -239,5 +251,21 @@ mod tests {
         let r = read("Marlo Venn - Kiri Hoshino - Night Ferry", &both);
         assert!(r.clear, "{r:?}");
         assert_eq!(r.best().unwrap().artist.as_deref(), Some("Marlo Venn"));
+    }
+
+    #[test]
+    fn a_title_is_held_against_no_more_of_its_sources_titles_than_tell() {
+        let long: Vec<String> = (0..256)
+            .map(|n| format!("{n} {}", "a b ".repeat(1000)))
+            .collect();
+        let mut titles: Vec<&str> = long.iter().map(String::as_str).collect();
+        titles.insert(0, "Night Ferry");
+        let evidence = Evidence {
+            titles: &titles,
+            ..Evidence::default()
+        };
+        let upload = format!("{} - Night Ferry", "c d ".repeat(25));
+        let r = read(&upload, &evidence);
+        assert_eq!(r.best().unwrap().title, "Night Ferry");
     }
 }
