@@ -231,14 +231,20 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-checksums: archives/SHA256SUMS
+      # By the runner's own gh: this job's token may replace a release's
+      # files and attest to others, so no third party's action runs in it.
+      # A release a stopped run left, or one released again, is filled in.
       - if: needs.version.outputs.release == 'true'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          name: muman ${{ needs.version.outputs.tag }}
-          body_path: notes.md
-          files: archives/*
-          generate_release_notes: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" > /dev/null; then
+            gh release upload "$TAG" archives/* --clobber
+            gh release edit "$TAG" --draft=false --title "muman $TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" archives/* --verify-tag --title "muman $TAG" --notes-file notes.md
+          fi
 
   # The formula is installed and tested from the archive just built, as
   # if downloaded, then pushed to the tap the variable HOMEBREW_TAP names.
