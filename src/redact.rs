@@ -10,6 +10,7 @@
 //! | `[providers.*] key` | The key |
 //! | `[ytdlp] args` | The value of each option in [`YTDLP`] |
 //! | `[ytdlp] extractor_args`, and `--extractor-args` in `args` | Each argument that holds a token, a password or a session, as `po_token` |
+//! | `--downloader-args`, `--postprocessor-args` and their other names in `args` | The same options of either program, given to the program yt-dlp runs |
 //! | `[torrent] args` | The value of each option in [`ARIA2C`] |
 //! | `[torrents.*] trackers` | All after each tracker's host, where a passkey may be |
 //! | Every string | The user name and password in an address, as `https://user:pass@host`, each value of its query or fragment named as a secret is, as `?token=` or `&client=`, and each tracker of a magnet link |
@@ -55,7 +56,9 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         .context("the song list is not valid TOML")?;
     let mut n = 0;
     if let Some(ytdlp) = table(&mut doc, "ytdlp") {
-        n += options(ytdlp.get_mut("args"), YTDLP);
+        n += options(ytdlp.get_mut("args"), &mut |words| {
+            redact_words(words, YTDLP) + handed_on(words)
+        });
         if let Some(by) = ytdlp
             .get_mut("extractor_args")
             .and_then(Item::as_table_like_mut)
@@ -66,7 +69,9 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         }
     }
     if let Some(torrent) = table(&mut doc, "torrent") {
-        n += options(torrent.get_mut("args"), ARIA2C);
+        n += options(torrent.get_mut("args"), &mut |words| {
+            redact_words(words, ARIA2C)
+        });
     }
     if let Some(providers) = table(&mut doc, "providers") {
         for (_, provider) in providers.iter_mut() {
@@ -161,9 +166,9 @@ fn value_strings(v: &mut Value, f: &mut dyn FnMut(&mut String) -> usize) -> usiz
     }
 }
 
-/// The arguments `item` lists with each value of `known`'s options, and
-/// each address's credentials, replaced.
-fn options(item: Option<&mut Item>, known: &[(&str, Takes)]) -> usize {
+/// Apply `f` to the arguments `item` lists, each one changed written back
+/// where it was; what `f` returns.
+fn options(item: Option<&mut Item>, f: &mut dyn FnMut(&mut [String]) -> usize) -> usize {
     let Some(array) = item.and_then(Item::as_array_mut) else {
         return 0;
     };
@@ -171,7 +176,7 @@ fn options(item: Option<&mut Item>, known: &[(&str, Takes)]) -> usize {
         .iter()
         .map(|v| v.as_str().unwrap_or_default().to_string())
         .collect();
-    let n = redact_words(&mut words, known);
+    let n = f(&mut words);
     for (v, word) in array.iter_mut().zip(words) {
         if v.as_str().is_some_and(|s| s != word) {
             value_strings(v, &mut |s| {
@@ -207,6 +212,38 @@ fn redact_words(words: &mut [String], known: &[(&str, Takes)]) -> usize {
             None => {}
         }
         i += 1;
+    }
+    n
+}
+
+/// `words`, yt-dlp's arguments, with the secrets in those it hands on to
+/// a program it runs, as `--downloader-args aria2c:--http-passwd=x`,
+/// replaced; how many were.
+fn handed_on(words: &mut [String]) -> usize {
+    const HANDS_ON: [(&str, Takes); 4] = [
+        ("--downloader-args", Takes::Secret),
+        ("--external-downloader-args", Takes::Secret),
+        ("--postprocessor-args", Takes::Secret),
+        ("--ppa", Takes::Secret),
+    ];
+    let mut n = 0;
+    for i in 0..words.len() {
+        let Some((_, _, joined)) = secret_option(&words[i], &HANDS_ON) else {
+            continue;
+        };
+        let (i, start) = joined.map_or((i + 1, 0), |args| (i, words[i].len() - args.len()));
+        let Some(word) = words.get_mut(i) else {
+            continue;
+        };
+        // The program's name, as `aria2c:`, and not an address's scheme.
+        let name = word[start..].split(':').next().unwrap_or_default().len();
+        let named = word[start..][name..].starts_with(':')
+            && word[start..][..name]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
+        let mut args = word.split_off(start + if named { name + 1 } else { 0 });
+        n += loosely(&mut args);
+        word.push_str(&args);
     }
     n
 }
@@ -363,14 +400,30 @@ fn comments(text: &str) -> (String, usize) {
 }
 
 /// A comment's `text` with the secrets of a setting commented out in it
-/// replaced, as the setting's own are; how many were. It need not read as
-/// TOML, so its words are taken as they come, quoted or not: an option of
-/// either program with its value, an extractor's arguments, an address
-/// and a `key = "..."`.
+/// replaced, as the setting's own are: [`loosely`], and a `key = "..."`;
+/// how many were.
 fn comment(text: &mut String) -> usize {
     static KEY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"([\w.-]*)\b(key\s*=\s*)("[^"\n]+"|'[^'\n]+')"#).expect("valid")
     });
+    let mut n = loosely(text);
+    let keyless = KEY.replace_all(text, |c: &Captures<'_>| {
+        // A song's musical key is no secret.
+        if c[1].ends_with("tags.") {
+            return c[0].to_string();
+        }
+        n += 1;
+        format!("{}{}\"{PLACEHOLDER}\"", &c[1], &c[2])
+    });
+    *text = keyless.into_owned();
+    n
+}
+
+/// `text`, which need not read as TOML or as a command line, with the
+/// secrets among its words replaced; how many were. The words are taken
+/// as they come, quoted or not: an option of either program with its
+/// value, an extractor's arguments, a tracker, and any other address.
+fn loosely(text: &mut String) -> usize {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#""((?:\\.|[^"\\\n])*)"|'([^'\n]*)'|([^\s,\[\]{}"'#][^\s,\[\]{}]*)"#)
             .expect("valid")
@@ -381,7 +434,7 @@ fn comment(text: &mut String) -> usize {
         .collect();
     let mut words: Vec<String> = found.iter().map(|m| m.as_str().to_string()).collect();
     let known: Vec<(&str, Takes)> = [YTDLP, ARIA2C].concat();
-    let mut n = redact_words(&mut words, &known);
+    let mut n = redact_words(&mut words, &known) + handed_on(&mut words);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (was, mut word) in found.iter().zip(words) {
@@ -394,15 +447,7 @@ fn comment(text: &mut String) -> usize {
         at = was.end();
     }
     out.push_str(&text[at..]);
-    let keyless = KEY.replace_all(&out, |c: &Captures<'_>| {
-        // A song's musical key is no secret.
-        if c[1].ends_with("tags.") {
-            return c[0].to_string();
-        }
-        n += 1;
-        format!("{}{}\"{PLACEHOLDER}\"", &c[1], &c[2])
-    });
-    *text = keyless.into_owned();
+    *text = out;
     n
 }
 
@@ -603,6 +648,22 @@ run = ["curl", "https://hooks.example/ping?token=canary16",
         assert_eq!(
             text("magnet:?xt=urn:btih:0&tr=https%3A%2F%2Ft.example%2Fk1%2Fannounce&dn=a"),
             "magnet:?xt=urn:btih:0&tr=<redacted>&dn=a"
+        );
+    }
+
+    #[test]
+    fn what_yt_dlp_hands_a_program_it_runs_keeps_no_secret() {
+        let text = r#"[ytdlp]
+args = ["--downloader-args", "aria2c:--http-passwd=canary01 --header 'Cookie: a=canary02' -x 4",
+        "--external-downloader-args=aria2c:--all-proxy=http://canary03:x@proxy.example",
+        "--ppa", "ffmpeg:-threads 2"]
+"#;
+        let (redacted, n) = redact(text).unwrap();
+        assert!(!redacted.contains("canary"), "{redacted}");
+        assert_eq!(n, 3, "{redacted}");
+        assert!(
+            redacted.contains(" -x 4\"") && redacted.contains("ffmpeg:-threads 2"),
+            "{redacted}"
         );
     }
 
