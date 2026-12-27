@@ -1146,18 +1146,87 @@ fn image_file<R: Runner>(
     }
 }
 
-/// The outputs writing each picture `probed` holds, and those dumped
-/// from its attachments into `scratch`, in gray, each input it
-/// needs added to `inputs`; where ffprobe shows the pictures of `path`'s
-/// own tags otherwise than their bytes are ([`streams_agree`]), those
-/// pictures as `lofty` reads them, each decoded as its bytes say.
-fn cover_outputs(
-    probed: &Probed,
-    path: &Path,
-    scratch: &Path,
-    inputs: &mut Vec<Input>,
-) -> Vec<(Output, CoverAt, String, bool)> {
-    let mut outputs = Vec::new();
+/// The most pictures of a file one ffmpeg run writes out: each may take
+/// 145 MB of its memory and 128 MB of disk at [`quality::MOST_PIXELS`],
+/// whatever its bytes, and a run holds all it writes until it ends. Those
+/// past them are each written by a run of their own, and every one is
+/// deleted once measured.
+const PICTURES_A_RUN: usize = 4;
+
+/// One picture a source holds, written out in gray to be measured.
+struct Shown {
+    /// The file it is in, where that is not the source itself.
+    input: Option<Input>,
+    /// Its stream in that file.
+    stream: String,
+    /// Where it is written.
+    pam: PathBuf,
+    at: CoverAt,
+    mimetype: String,
+    /// Whether it says it shows no front cover.
+    other: bool,
+}
+
+impl Shown {
+    /// The output writing it, in a run whose first input is its source,
+    /// its own file added to `inputs`.
+    fn output(&self, inputs: &mut Vec<Input>) -> Output {
+        let n = self.input.as_ref().map_or(0, |input| {
+            inputs.push(input.clone());
+            inputs.len() - 1
+        });
+        Output::new(quality::gray_output(n, &self.stream), &self.pam)
+    }
+
+    /// Write it out in a run of its own, `source` its source's input.
+    fn alone<R: Runner>(&self, runner: &R, source: &Input) -> Result<()> {
+        let input = self.input.as_ref().unwrap_or(source);
+        let output = Output::new(quality::gray_output(0, &self.stream), &self.pam);
+        ffmpeg::run(runner, std::slice::from_ref(input), &[output])
+            .pop()
+            .unwrap_or_else(|| Err(anyhow::anyhow!("no run")))
+    }
+
+    /// The measures of what was written, which is then deleted.
+    fn measured(&self) -> (Option<ImageQuality>, Option<Look>) {
+        let measured = measure_image(&self.pam);
+        // What stays is in a scratch folder, deleted with the run.
+        let _ = std::fs::remove_file(&self.pam);
+        measured
+    }
+}
+
+/// The facts of `cover`, written out, but for its digest.
+fn cover_facts(cover: Shown) -> CoverFacts {
+    let (quality, look) = cover.measured();
+    CoverFacts {
+        at: cover.at,
+        mimetype: cover.mimetype,
+        quality,
+        digest: None,
+        look,
+        other: cover.other,
+    }
+}
+
+/// A source's own file as its pictures are read, whole or not at all where
+/// ffmpeg can ([`quality::read_whole`]).
+fn pictured_input(probed: &Probed, path: &Path) -> Input {
+    let lenient: Vec<String> = probed
+        .pictures
+        .iter()
+        .filter(|p| !quality::read_whole(&p.mimetype))
+        .map(|p| p.index.to_string())
+        .collect();
+    Input::new(quality::whole_pictures_but(&lenient), path)
+}
+
+/// Each picture `probed` holds, and those dumped from its attachments into
+/// `scratch`; where ffprobe shows the pictures of `path`'s own tags
+/// otherwise than their bytes are ([`streams_agree`]), those pictures as
+/// `lofty` reads them, each decoded as its bytes say.
+fn covers_shown(probed: &Probed, path: &Path, scratch: &Path) -> Vec<Shown> {
+    let mut covers = Vec::new();
     let tagged = tags::reads_as(path, probed)
         .then(|| picture::tag_pictures(path))
         .flatten();
@@ -1165,37 +1234,29 @@ fn cover_outputs(
         .as_deref()
         .is_none_or(|t| streams_agree(&probed.pictures, t));
     for p in probed.pictures.iter().filter(|_| streams) {
-        outputs.push((
-            Output::new(
-                quality::gray_output(0, &p.index.to_string()),
-                &scratch.join(format!("pic{}.pam", p.index)),
-            ),
-            CoverAt::Picture { index: p.index },
-            p.mimetype.clone(),
-            p.other,
-        ));
+        covers.push(Shown {
+            input: None,
+            stream: p.index.to_string(),
+            pam: scratch.join(format!("pic{}.pam", p.index)),
+            at: CoverAt::Picture { index: p.index },
+            mimetype: p.mimetype.clone(),
+            other: p.other,
+        });
     }
     for a in probed.image_attachments() {
         let dumped = scratch.join(format!("att{}", a.ordinal));
         if !dumped.exists() {
             continue;
         }
-        inputs.push(picture_input(&dumped, picture::sniff_file(&dumped)));
-        outputs.push((
-            Output::new(
-                quality::gray_output(inputs.len() - 1, "v:0"),
-                &scratch.join(format!("att{}.pam", a.ordinal)),
-            ),
-            CoverAt::Attachment { ordinal: a.ordinal },
-            crate::picture::sniff_file(&dumped).map_or_else(|| a.mimetype.clone(), str::to_string),
-            crate::picture::named_other(
-                Path::new(&a.filename)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy())
-                    .unwrap_or_default()
-                    .as_ref(),
-            ),
-        ));
+        covers.push(Shown {
+            input: Some(picture_input(&dumped, picture::sniff_file(&dumped))),
+            stream: "v:0".into(),
+            pam: scratch.join(format!("att{}.pam", a.ordinal)),
+            at: CoverAt::Attachment { ordinal: a.ordinal },
+            mimetype: picture::sniff_file(&dumped)
+                .map_or_else(|| a.mimetype.clone(), str::to_string),
+            other: named_other(Path::new(&a.filename)),
+        });
     }
     let atoms = if streams {
         Vec::new()
@@ -1209,21 +1270,39 @@ fn cover_outputs(
         if crate::atomic::write(scratch, &name, &bytes).is_err() {
             continue;
         }
-        let file = scratch.join(name.as_str());
-        inputs.push(picture_input(&file, picture::sniff(&bytes)));
-        outputs.push((
-            Output::new(
-                quality::gray_output(inputs.len() - 1, "v:0"),
-                &scratch.join(format!("atom{index}.pam")),
-            ),
-            CoverAt::Atom { index },
-            picture::sniff(&bytes)
+        covers.push(Shown {
+            input: Some(picture_input(
+                &scratch.join(name.as_str()),
+                picture::sniff(&bytes),
+            )),
+            stream: "v:0".into(),
+            pam: scratch.join(format!("atom{index}.pam")),
+            at: CoverAt::Atom { index },
+            mimetype: picture::sniff(&bytes)
                 .unwrap_or("image/unknown")
                 .to_string(),
             other,
-        ));
+        });
     }
-    outputs
+    covers
+}
+
+/// The pictures beside `located`, each written by a run of its own, since
+/// an ffmpeg that cannot open one input fails every output.
+fn sidecar_covers(located: &Located, scratch: &Path) -> impl Iterator<Item = Shown> {
+    located
+        .covers
+        .iter()
+        .enumerate()
+        .map(move |(n, cover)| Shown {
+            input: Some(picture_input(cover, picture::sniff_file(cover))),
+            stream: "v:0".into(),
+            pam: scratch.join(format!("side{n}.pam")),
+            at: CoverAt::Sidecar(n),
+            mimetype: mimetype_of(cover),
+            // Named as its song, a sidecar says nothing of its side.
+            other: named_other(cover) && !named_as(cover, &located.path),
+        })
 }
 
 /// Whether ffprobe's picture `streams` are the pictures a file's tags
@@ -1234,27 +1313,6 @@ fn streams_agree(streams: &[probe::Picture], tagged: &[(Vec<u8>, bool)]) -> bool
         && streams.iter().zip(tagged).all(|(stream, (bytes, _))| {
             picture::sniff(bytes).is_none_or(|is| format(is) == format(&stream.mimetype))
         })
-}
-
-/// The run writing the `n`th picture beside a manual file in gray;
-/// each has one of its own, since an ffmpeg that cannot open one input
-/// fails every output.
-fn sidecar_cover<R: Runner>(
-    runner: &R,
-    cover: &Path,
-    n: usize,
-    scratch: &Path,
-) -> (Output, Result<()>) {
-    let output = Output::new(
-        quality::gray_output(0, "v:0"),
-        &scratch.join(format!("side{n}.pam")),
-    );
-    let input = picture_input(cover, picture::sniff_file(cover));
-    let result = ffmpeg::run(runner, &[input], std::slice::from_ref(&output))
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Err(anyhow::anyhow!("no run")));
-    (output, result)
 }
 
 /// How each picture of `located` looks, measuring nothing else: one
@@ -1283,22 +1341,21 @@ fn looked<R: Runner>(
         Kind::Media => {
             let probed = probe::parse(&runner.output(&probe::ffprobe_command(&located.path))?)?;
             dump_attachments(runner, located, &probed, scratch, true);
-            let mut inputs = vec![Input::from(located.path.as_path())];
-            let covers = cover_outputs(&probed, &located.path, scratch, &mut inputs);
+            let source = pictured_input(&probed, &located.path);
+            let mut covers = covers_shown(&probed, &located.path, scratch);
+            let later = covers.split_off(covers.len().min(PICTURES_A_RUN));
+            let mut inputs = vec![source.clone()];
+            let outputs: Vec<Output> = covers.iter().map(|c| c.output(&mut inputs)).collect();
+            let results = ffmpeg::run(runner, &inputs, &outputs);
             let mut looks = Vec::new();
-            if !covers.is_empty() {
-                let plain: Vec<Output> = covers.iter().map(|(o, ..)| o.clone()).collect();
-                let results = ffmpeg::run(runner, &inputs, &plain);
-                for ((output, at, ..), result) in covers.into_iter().zip(results) {
-                    looks.push((at, result.ok().and_then(|()| measure_image(&output.path).1)));
-                }
+            for (cover, result) in covers.into_iter().zip(results) {
+                let look = result.ok().and_then(|()| cover.measured().1);
+                looks.push((cover.at, look));
             }
-            for (n, cover) in located.covers.iter().enumerate() {
-                let (output, result) = sidecar_cover(runner, cover, n, scratch);
-                looks.push((
-                    CoverAt::Sidecar(n),
-                    result.ok().and_then(|()| measure_image(&output.path).1),
-                ));
+            for cover in later.into_iter().chain(sidecar_covers(located, scratch)) {
+                let result = cover.alone(runner, &source);
+                let look = result.ok().and_then(|()| cover.measured().1);
+                looks.push((cover.at, look));
             }
             Ok(looks)
         }
@@ -1345,8 +1402,7 @@ enum Measured {
     Packets,
     Segment(PathBuf),
     Subtitle(u32, Language),
-    /// A picture, its media type, and whether it shows no front cover.
-    Cover(CoverAt, String, bool),
+    Cover(Shown),
     Hash(Part),
 }
 
@@ -1485,16 +1541,8 @@ fn media<R: Runner>(
     let tags = tags_digest(info.as_ref(), &probed, &located.path, scratch);
     let info = info.unwrap_or_default();
 
-    let lenient: Vec<String> = probed
-        .pictures
-        .iter()
-        .filter(|p| !quality::read_whole(&p.mimetype))
-        .map(|p| p.index.to_string())
-        .collect();
-    let mut inputs = vec![Input::new(
-        quality::whole_pictures_but(&lenient),
-        &located.path,
-    )];
+    let source = pictured_input(&probed, &located.path);
+    let mut inputs = vec![source.clone()];
     let mut outputs: Vec<(Output, Measured)> = hash_outputs(&probed, scratch)
         .into_iter()
         .map(|(o, part)| (o, Measured::Hash(part)))
@@ -1534,18 +1582,19 @@ fn media<R: Runner>(
             ));
         }
     }
-    for (output, at, mimetype, other) in cover_outputs(&probed, &located.path, scratch, &mut inputs)
-    {
-        outputs.push((output, Measured::Cover(at, mimetype, other)));
+    let mut covers = covers_shown(&probed, &located.path, scratch);
+    let later = covers.split_off(covers.len().min(PICTURES_A_RUN));
+    for cover in covers {
+        outputs.push((cover.output(&mut inputs), Measured::Cover(cover)));
     }
 
-    let mut plain: Vec<Output> = outputs.iter().map(|(o, _)| o.clone()).collect();
+    let plain: Vec<Output> = outputs.iter().map(|(o, _)| o.clone()).collect();
     let mut pass = Pass::new(if probed.audio.is_some() {
         wanted.to_vec()
     } else {
         Vec::new()
     });
-    let mut results = match probed.audio.as_ref().filter(|_| pass.wants()) {
+    let results = match probed.audio.as_ref().filter(|_| pass.wants()) {
         Some(a) => {
             let piped = Output::new(analysis_output(0, a.index, None), Path::new(ffmpeg::PIPE));
             let (results, decoded) =
@@ -1555,20 +1604,7 @@ fn media<R: Runner>(
         }
         None => ffmpeg::run(runner, &inputs, &plain),
     };
-    for (n, cover) in located.covers.iter().enumerate() {
-        let (output, result) = sidecar_cover(runner, cover, n, scratch);
-        results.push(result);
-        plain.push(output.clone());
-        outputs.push((
-            output,
-            Measured::Cover(
-                CoverAt::Sidecar(n),
-                mimetype_of(cover),
-                // Named as its song, a sidecar says nothing of its side.
-                named_other(cover) && !named_as(cover, &located.path),
-            ),
-        ));
-    }
+    let later = later.into_iter().chain(sidecar_covers(located, scratch));
     let channels = probed.audio.as_ref().map_or(1, |a| a.channels as usize);
     let headroom = probed
         .audio
@@ -1582,7 +1618,7 @@ fn media<R: Runner>(
     let mut undecoded = false;
     for ((output, measured), result) in outputs.into_iter().zip(results) {
         if result.is_err() {
-            undecoded |= matches!(measured, Measured::Cover(..));
+            undecoded |= matches!(measured, Measured::Cover(_));
             continue;
         }
         match measured {
@@ -1608,19 +1644,15 @@ fn media<R: Runner>(
                     });
                 }
             }
-            Measured::Cover(at, mimetype, other) => {
-                let (quality, look) = measure_image(&output.path);
-                facts.covers.push(CoverFacts {
-                    at,
-                    mimetype,
-                    quality,
-                    digest: None,
-                    look,
-                    other,
-                });
-            }
+            Measured::Cover(cover) => facts.covers.push(cover_facts(cover)),
             Measured::Hash(part) => note_hash(&mut digests, part, &output.path),
             Measured::OpusHead => opus_gain = read_opus_gain(&output.path),
+        }
+    }
+    for cover in later {
+        match cover.alone(runner, &source) {
+            Ok(()) => facts.covers.push(cover_facts(cover)),
+            Err(_) => undecoded = true,
         }
     }
     let found = Found {

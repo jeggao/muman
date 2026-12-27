@@ -86,6 +86,49 @@ fn a_picture_past_the_most_pixels_is_no_picture_and_is_not_read() {
     assert!(matches!(measure_image(&past), (None, None)));
 }
 
+/// A probed file of one FLAC stream and `n` attached pictures.
+fn with_pictures(n: usize) -> String {
+    let pictures: Vec<String> = (1..=n)
+        .map(|i| {
+            format!(
+                r#"{{"index": {i}, "codec_type": "video", "codec_name": "png",
+                    "width": 64, "height": 64, "disposition": {{"attached_pic": 1}}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"streams": [{{"index": 0, "codec_type": "audio", "codec_name": "flac",
+            "sample_rate": "44100", "channels": 2, "duration": "17.0"}}, {}],
+            "format": {{"format_name": "flac", "duration": "17.0"}}}}"#,
+        pictures.join(", ")
+    )
+}
+
+#[test]
+fn a_file_of_a_thousand_pictures_is_read_a_few_at_a_time_and_kept_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "A/Song.flac");
+    let fake = Fake::default().probe("Song.flac", &with_pictures(999));
+    let scratch = dir.path().join("scratch");
+    let facts = gather(&fake, &source, &scratch, &[]).unwrap();
+    assert_eq!(facts.covers.len(), probe::MOST_PICTURES);
+    assert!(facts.covers.iter().all(|c| c.quality.is_some()));
+    let places: Vec<CoverAt> = (1..=u32::try_from(facts.covers.len()).unwrap())
+        .map(|index| CoverAt::Picture { index })
+        .collect();
+    assert!(facts.covers.iter().map(|c| &c.at).eq(&places), "in order");
+    let looks = super::look(&fake, &source, &scratch).unwrap();
+    assert!(looks.iter().map(|(at, _)| at).eq(&places));
+    for call in fake.calls().iter().map(|c| c.join(" ")) {
+        let decoded = call.matches(".pam").count();
+        assert!(decoded <= PICTURES_A_RUN, "{decoded} in one run");
+        assert!(decoded == 0 || call.contains("-max_pixels:v"), "{call}");
+    }
+    let left = std::fs::read_dir(&scratch).unwrap().flatten();
+    let pams = left.filter(|e| e.path().extension().is_some_and(|x| x == "pam"));
+    assert_eq!(pams.count(), 0, "each deleted once measured");
+}
+
 /// A runner whose programs crash muman, as a bug a crafted file finds would.
 struct Crashing;
 

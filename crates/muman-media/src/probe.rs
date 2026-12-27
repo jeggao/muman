@@ -71,6 +71,18 @@ use crate::runner::Runner;
 /// up without measuring every source again.
 pub const METHOD: &str = "probe/3";
 
+/// The most pictures of a file read, whether ffprobe shows them, it holds
+/// them as attachments or `lofty` reads them of its tags, the first of each:
+/// a file may hold hundreds, each a few kilobytes that decode to
+/// [`crate::quality::MOST_PIXELS`]. An album's whole booklet is fewer.
+pub const MOST_PICTURES: usize = 64;
+
+/// The most subtitles of a file read, the first of them: each is written
+/// out and hashed, and again in a run of its own where another part of the
+/// file does not read. A video captioned in every language a site
+/// translates to holds fewer.
+const MOST_SUBTITLES: usize = 256;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Audio {
     /// Absolute stream index, as `-map 0:<index>` takes it.
@@ -159,11 +171,13 @@ impl Probed {
             .find(|a| a.filename.eq_ignore_ascii_case(filename))
     }
 
-    /// The image attachments, which ffmpeg cannot read as streams.
+    /// The image attachments, which ffmpeg cannot read as streams, the
+    /// first [`MOST_PICTURES`].
     pub fn image_attachments(&self) -> impl Iterator<Item = &Attachment> {
         self.attachments
             .iter()
             .filter(|a| a.mimetype.starts_with("image/"))
+            .take(MOST_PICTURES)
     }
 }
 
@@ -758,12 +772,14 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
                     audio_tags = stream.tags;
                 }
             }
-            "subtitle" => probed.subtitles.push(Subtitle {
-                index: stream.index,
-                language: stream.tag("language"),
-                title: stream.tag("title"),
-            }),
-            "video" => {
+            "subtitle" if probed.subtitles.len() < MOST_SUBTITLES => {
+                probed.subtitles.push(Subtitle {
+                    index: stream.index,
+                    language: stream.tag("language"),
+                    title: stream.tag("title"),
+                })
+            }
+            "video" if probed.pictures.len() < MOST_PICTURES => {
                 if let Some(mimetype) = stream.picture_type() {
                     let kind = stream.tag("comment");
                     fronts.push(kind.as_deref().map(str::trim) == Some("Cover (front)"));

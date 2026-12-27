@@ -401,15 +401,20 @@ pub fn sniff_file(path: &std::path::Path) -> Option<&'static str> {
 /// a FLAC; `lofty` keeps each as it is. They are a FLAC's picture blocks,
 /// an Ogg stream's `METADATA_BLOCK_PICTURE`s, an MP3's `APIC` frames and
 /// an MP4's `covr` atom ([`mp4_covers`]); `None` for a file of another
-/// format, as WavPack, whose APEv2 cover `lofty`'s tag does not read.
+/// format, as WavPack, whose APEv2 cover `lofty`'s tag does not read. The
+/// first [`crate::probe::MOST_PICTURES`] of them.
 #[must_use]
 pub fn tag_pictures(path: &std::path::Path) -> Option<Vec<(Vec<u8>, bool)>> {
+    use crate::probe::MOST_PICTURES;
     use lofty::file::{FileType, TaggedFileExt};
     use lofty::picture::PictureType;
 
     let file = crate::tags::read_tagged(path).ok()?;
     match file.file_type() {
-        FileType::Mp4 => return Some(mp4_covers(path).into_iter().map(|b| (b, false)).collect()),
+        FileType::Mp4 => {
+            let covers = mp4_covers(path).into_iter().take(MOST_PICTURES);
+            return Some(covers.map(|b| (b, false)).collect());
+        }
         FileType::Flac | FileType::Vorbis | FileType::Opus | FileType::Speex | FileType::Mpeg => {}
         _ => return None,
     }
@@ -422,6 +427,7 @@ pub fn tag_pictures(path: &std::path::Path) -> Option<Vec<(Vec<u8>, bool)>> {
     Some(
         pictures
             .iter()
+            .take(MOST_PICTURES)
             .map(|p| {
                 let other = match p.pic_type() {
                     PictureType::CoverFront => false,
