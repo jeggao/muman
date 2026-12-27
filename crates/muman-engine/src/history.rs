@@ -138,6 +138,17 @@
 //! home is, and no record is rewritten only to make it private: what the
 //! owner made of their home's permissions is theirs to change.
 //!
+//! A history may come with a home from someone else, its record and the
+//! files beside it written by them. So a record is believed only as far
+//! as an honest one goes: it names files muman writes in a library, by
+//! their extension ([`crate::outputs::written_by_name`]), else it does
+//! not read; `undo` puts a file back only over one the state says is
+//! muman's as it wrote it, whether or not the record says an undo is
+//! under way, and claims no file for muman that the state does not; and
+//! nothing in the history is reached through a link, which muman never
+//! makes there: a run's folder that is a link is no run, and a file kept
+//! behind one is not kept.
+//!
 //! `run.json` carries a `version`; a record without one is of version 1.
 //! Version 2 keeps each output the run changed as it was, none for one it
 //! added, noted as the ledger moves, writes over or removes a file, as a
@@ -167,6 +178,8 @@ use crate::store;
 
 const RECORD: &str = "run.json";
 const VERSION: u32 = 3;
+/// The folder of a run's that keeps the files it wrote over or removed.
+const FILES: &str = "files";
 /// The folder of a run's that keeps the files it freed paths of.
 const FREED: &str = "freed";
 
@@ -402,12 +415,37 @@ pub(crate) fn kept_any(home: &Path) -> bool {
     runs(home).is_ok_and(|r| !r.is_empty())
 }
 
+/// Whether `dir`, in the history, is a folder muman made for a run, with
+/// its record a file of its own or none yet: a link in place of either is
+/// none of muman's, as the module's docs say.
+fn made_here(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && !linked(dir, Path::new(RECORD))
+}
+
+/// Whether `rel` in a run's folder `dir`, or a folder it is in there, is a
+/// link.
+fn linked(dir: &Path, rel: &Path) -> bool {
+    let mut at = dir.to_path_buf();
+    rel.components().any(|part| {
+        at.push(part);
+        std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
+/// The file a run kept of the library's `rel` in `folder` of its folder
+/// `dir`, while it is there and no link leads to it.
+fn kept_file(dir: &Path, folder: &str, rel: &Path) -> Option<PathBuf> {
+    let inside = Path::new(folder).join(rel);
+    let file = dir.join(&inside);
+    (file.exists() && !linked(dir, &inside)).then_some(file)
+}
+
 /// The runs kept, oldest first.
 fn runs(home: &Path) -> Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = match std::fs::read_dir(history(home)) {
         Ok(entries) => entries
             .filter_map(|e| Some(e.ok()?.path()))
-            .filter(|p| p.join(RECORD).is_file())
+            .filter(|p| made_here(p) && p.join(RECORD).is_file())
             .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e).context("reading the run history"),
@@ -423,7 +461,7 @@ fn strays(home: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| p.is_dir() && !p.join(RECORD).is_file())
+        .filter(|p| made_here(p) && !p.join(RECORD).is_file())
         .collect()
 }
 
@@ -485,7 +523,7 @@ fn held(dir: &Path) -> u64 {
     if said > 0 {
         return said;
     }
-    [dir.join("files"), dir.join(FREED)]
+    [dir.join(FILES), dir.join(FREED)]
         .iter()
         .flat_map(|d| crate::store::walk(d, usize::MAX).unwrap_or_default())
         .filter_map(|f| std::fs::metadata(f).ok())
@@ -794,14 +832,16 @@ impl Run {
         if meta.len() > budget {
             return Ok(());
         }
-        make_room(&mut self.others, self.record.bytes + meta.len(), budget)?;
-        if self.record.bytes + meta.len() > budget {
+        let mine = self.record.bytes.saturating_add(meta.len());
+        make_room(&mut self.others, mine, budget)?;
+        if mine > budget {
             return Ok(());
         }
-        let to = self
-            .dir
-            .join(if freeing { FREED } else { "files" })
-            .join(rel);
+        let inside = Path::new(if freeing { FREED } else { FILES }).join(rel);
+        let to = self.dir.join(&inside);
+        if linked(&self.dir, inside.parent().unwrap_or(Path::new(""))) {
+            anyhow::bail!("a folder {} is in is a link", to.display());
+        }
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -817,9 +857,9 @@ impl Run {
             .or_else(|_| std::fs::copy(&from, &to).map(drop))
             .is_ok();
         if kept && freeing {
-            self.record.bytes += meta.len();
+            self.record.bytes = mine;
         } else if kept {
-            self.record.bytes += meta.len();
+            self.record.bytes = mine;
             self.record.kept.insert(rel.to_path_buf());
             // A copy with new times, its bytes muman's, is no change.
             let outputs = &self.record.was;
@@ -845,13 +885,13 @@ impl Run {
         };
         let unreplaced: Vec<PathBuf> = (self.record.kept.iter())
             .filter(|rel| {
-                let kept = self.dir.join("files").join(rel);
+                let kept = self.dir.join(FILES).join(rel);
                 same_file::is_same_file(library.join(rel), &kept).unwrap_or(false)
             })
             .cloned()
             .collect();
         for rel in unreplaced {
-            let kept = self.dir.join("files").join(&rel);
+            let kept = self.dir.join(FILES).join(&rel);
             let bytes = std::fs::metadata(&kept).map_or(0, |m| m.len());
             if std::fs::remove_file(&kept).is_ok() {
                 self.record.bytes = self.record.bytes.saturating_sub(bytes);
@@ -1095,14 +1135,16 @@ impl crate::manifest::Recorder for Recording<'_> {
 /// they take no more than `budget` with the `mine` bytes of the run
 /// recording; each entry's bytes become none as its files go.
 fn make_room(others: &mut [(PathBuf, u64)], mine: u64, budget: u64) -> Result<()> {
-    let mut total = mine + others.iter().map(|(_, b)| b).sum::<u64>();
-    for (dir, bytes) in others.iter_mut() {
-        if total <= budget {
+    let over = |others: &[(PathBuf, u64)]| {
+        (others.iter()).fold(mine, |all, (_, b)| all.saturating_add(*b)) > budget
+    };
+    for n in 0..others.len() {
+        if !over(others) {
             break;
         }
+        let (dir, bytes) = &mut others[n];
         if *bytes > 0 {
             let_go(dir)?;
-            total -= *bytes;
             *bytes = 0;
         }
     }
@@ -1124,7 +1166,7 @@ fn let_go(dir: &Path) -> Result<()> {
             record.bytes = 0;
             let text = serde_json::to_vec(&record).context("writing the run record")?;
             atomic::write_private(dir, &atomic::Name::new(RECORD)?, &text)?;
-            vec![dir.join("files"), dir.join(FREED)]
+            vec![dir.join(FILES), dir.join(FREED)]
         }
         None => vec![dir.to_path_buf()],
     };
@@ -1170,13 +1212,30 @@ impl Record {
         crate::manifest::moved_in(&crate::manifest::plain(before), &self.followed)
     }
 
+    /// The record `text` holds as written, refused when it names a file of
+    /// the library muman never writes, as the module's docs say.
+    fn parse(text: &[u8]) -> Result<Self> {
+        let mut record: Self = serde_json::from_slice(text)?;
+        let named = (record.touched.iter())
+            .chain(&record.kept)
+            .chain(&record.freed)
+            .chain(record.moves.iter().flat_map(|m| [&m.from, &m.to]));
+        for rel in named {
+            if !crate::outputs::written_by_name(rel) {
+                anyhow::bail!("{} is no file muman writes", crate::relpath::show(rel));
+            }
+        }
+        record.kept.retain(|rel| record.touched.contains(rel));
+        Ok(record)
+    }
+
     /// The record `text` holds, its outputs as the run began made whole
     /// from `now`, the outputs as they are, where it keeps only those the
     /// run changed. A move of a file onto its own path, which an earlier
     /// muman recorded of a folder's file its song moved within the folder,
     /// is none ([`crate::library::Relocation`]).
-    fn read(text: &[u8], now: &BTreeMap<PathBuf, Written>) -> serde_json::Result<Self> {
-        let mut record: Self = serde_json::from_slice(text)?;
+    fn read(text: &[u8], now: &BTreeMap<PathBuf, Written>) -> Result<Self> {
+        let mut record = Self::parse(text)?;
         record.moves.retain(|m| m.from != m.to);
         record.was = if record.version < 2 {
             record.outputs.clone()
@@ -1358,7 +1417,7 @@ pub fn moving(home: &Path) -> Vec<PathBuf> {
     };
     let Some(record) = std::fs::read(dir.join(RECORD))
         .ok()
-        .and_then(|t| serde_json::from_slice::<Record>(&t).ok())
+        .and_then(|t| Record::parse(&t).ok())
     else {
         return Vec::new();
     };
@@ -1481,51 +1540,57 @@ fn refuse_another_library(record: &Record, state: &State, dirs: &Dirs) -> Result
     Ok(())
 }
 
-/// Refuse to undo `record`'s run where it would write over a file not
-/// as the run left it, or move a song back onto a file in its way, but
-/// one of those it `made`, which it takes out first.
+/// Refuse to undo `record`'s run, kept in `dir`, where it would write over
+/// a file not as the run left it, or move a song back onto a file in its
+/// way, but one of those it `made`, which it takes out first.
 fn refuse_writing_over(
-    record: &Record,
+    (dir, record): (&Path, &Record),
     state: &State,
     dirs: &Dirs,
     made: &[PathBuf],
 ) -> Result<()> {
     // What undoing would write over must be muman's as the run left it,
-    // as the state stamps it: a file a stopped run was writing it stamps
-    // not, and an undo resumed put some files back already.
-    if !record.undoing {
-        let mut state = state.clone();
-        crate::reconcile::vouch_for_copies(&dirs.library, &mut state);
-        let beside: BTreeMap<&PathBuf, &crate::state::Sidecar> = state
-            .outputs
-            .values()
-            .flat_map(|w| &w.sidecars)
-            .map(|s| (&s.path, s))
-            .collect();
-        for rel in record.touched.iter().chain(&record.freed) {
-            if !dirs.library.join(rel).exists() {
-                continue;
-            }
-            let changed = "changed since muman wrote it";
-            let why = if state.outputs.contains_key(rel) {
-                crate::reconcile::edited_since_written(&dirs.library, &state.outputs, rel)
-                    .then_some(changed)
-            } else if !record.complete {
-                None
-            } else if let Some(s) = beside.get(rel) {
-                (!crate::reconcile::sidecar_unchanged(&dirs.library, s)).then_some(changed)
-            } else {
-                Some("is not muman's")
-            };
-            let Some(why) = why else {
-                continue;
-            };
-            return Err(crate::errors::Refused(format!(
-                "{} {why}; undoing would write over it. Move it aside first",
-                crate::relpath::show(rel)
-            ))
-            .into());
+    // as the state stamps it, but a file a stopped run was writing, which
+    // it stamps not. An undo resumed put some files back already.
+    let mut state = state.clone();
+    crate::reconcile::vouch_for_copies(&dirs.library, &mut state);
+    let beside: BTreeMap<&PathBuf, &crate::state::Sidecar> = state
+        .outputs
+        .values()
+        .flat_map(|w| &w.sidecars)
+        .map(|s| (&s.path, s))
+        .collect();
+    let over = (record.touched.iter().map(|rel| (rel, FILES)))
+        .chain(record.freed.iter().map(|rel| (rel, FREED)));
+    for (rel, folder) in over {
+        let kept = kept_file(dir, folder, rel);
+        if record.undoing && kept.is_none() {
+            continue;
         }
+        let there = dirs.library.join(rel);
+        if !there.exists() {
+            continue;
+        }
+        let changed = "changed since muman wrote it";
+        let why = if state.outputs.contains_key(rel) {
+            crate::reconcile::edited_since_written(&dirs.library, &state.outputs, rel)
+                .then_some(changed)
+        } else if let Some(s) = beside.get(rel) {
+            (!crate::reconcile::sidecar_unchanged(&dirs.library, s)).then_some(changed)
+        } else {
+            Some("is not muman's")
+        };
+        // One an undo stopped as it copied it back holds what was kept.
+        let Some(why) = why.filter(|_| !kept.is_some_and(|k| same_bytes(&k, &there))) else {
+            continue;
+        };
+        return Err(crate::errors::Refused(format!(
+            "{} {why}; undoing would write over it. Move it aside first",
+            crate::relpath::show(rel)
+        ))
+        .into());
+    }
+    if !record.undoing {
         // Each move goes back, last first, to where it came from, which a
         // move after it freed, a file the run kept puts back, or one it made
         // is taken out of; any other file there would be moved over.
@@ -1547,6 +1612,13 @@ fn refuse_writing_over(
         }
     }
     Ok(())
+}
+
+/// Whether two files are there and hold the same bytes.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let size = |p: &Path| std::fs::metadata(p).ok().map(|m| m.len());
+    size(a).is_some_and(|n| size(b) == Some(n))
+        && crate::hash::digest_file(a).is_some_and(|d| crate::hash::digest_file(b) == Some(d))
 }
 
 // allow-no-comments-on-unchanged-code: moved off `refuse_another_library`, which it never described
@@ -1583,7 +1655,7 @@ pub fn plan_hearing(
     refuse_another_library(&record, &state, dirs)?;
     // What `undo` removes, the files beside a song, as its lyrics, too.
     let added = made_by_run(&record, &state.outputs, &dirs.library);
-    refuse_writing_over(&record, &state, dirs, &added)?;
+    refuse_writing_over((&dir, &record), &state, dirs, &added)?;
     all_trashed_back(dirs, (&record, &state), settling, hear)?;
     let mut lines = Vec::new();
     if record.undoing {
@@ -1618,7 +1690,7 @@ pub fn plan_hearing(
         lines.push("Put the song list back as it was".to_string());
     }
     // What an undo stopped partway put back already is not said again.
-    let back = |rel: &PathBuf| record.undoing && !dir.join("files").join(rel).exists();
+    let back = |rel: &PathBuf| record.undoing && kept_file(&dir, FILES, rel).is_none();
     // A file the run moved and then wrote over is said by its move back.
     let moved_to = |rel: &PathBuf| record.moves.iter().any(|m| m.to == *rel);
     for rel in (record.touched.iter()).filter(|rel| !back(rel) && !moved_to(rel)) {
@@ -1655,9 +1727,9 @@ pub fn plan_hearing(
             crate::relpath::show(&m.to)
         ));
     }
-    let freed_back = |rel: &PathBuf| record.undoing && !dir.join(FREED).join(rel).exists();
+    let freed_back = |rel: &PathBuf| record.undoing && kept_file(&dir, FREED, rel).is_none();
     for rel in record.freed.iter().filter(|rel| !freed_back(rel)) {
-        let how = if dir.join(FREED).join(rel).exists() {
+        let how = if kept_file(&dir, FREED, rel).is_some() {
             "put back, once the files moved there are back"
         } else {
             "written again from its sources"
@@ -1848,14 +1920,15 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         let text = serde_json::to_vec(&record).context("writing the run record")?;
         atomic::write_private(&dir, &atomic::Name::new(RECORD)?, &text)?;
     }
+    let mut back = BTreeSet::new();
     // In the reverse of the order the run went: it moved a file before it
     // wrote over it where it moved to, as a song retagged and moved.
     for rel in &record.kept {
-        let from = dir.join("files").join(rel);
-        if !from.exists() {
+        let Some(from) = kept_file(&dir, FILES, rel) else {
             continue;
-        }
+        };
         put_file_back(&from, &dirs.library, rel)?;
+        back.insert(rel);
         changed.written += 1;
         // A file the run moved and then wrote over is said as it moves back.
         if !record.moves.iter().any(|m| m.to == *rel) {
@@ -1895,11 +1968,11 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
     // Where a move landed, so after the moves back; over a song written
     // there for a move that failed, as a file kept is put back.
     for rel in &record.freed {
-        let from = dir.join(FREED).join(rel);
-        if !from.exists() {
+        let Some(from) = kept_file(&dir, FREED, rel) else {
             continue;
-        }
+        };
         put_file_back(&from, &dirs.library, rel)?;
+        back.insert(rel);
         changed.written += 1;
         crate::ui::info(out, &format!("Put back: {}", crate::relpath::show(rel)))?;
     }
@@ -1914,7 +1987,7 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
         .chain(made)
         .collect();
     crate::library::remove_empty_folders(&dirs.library, &left);
-    state.outputs = outputs_put_back(&record, &state.outputs, &dirs.library)?;
+    state.outputs = outputs_put_back((&record, &back), &state.outputs, &dirs.library)?;
     take_out_copies(dirs, &record, out)?;
     // A home that had no song list before gets one that lists nothing, so
     // the sync after removes what the run added.
@@ -2193,8 +2266,13 @@ fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path
 /// plan recorded is the one its files were written from; one `now` gives
 /// a file the run wrote where a move left, as a folder's cover written
 /// again, is not, as [`made_by_run`] took that file out.
+///
+/// A file there that `now` does not record, nor was put `back`, is no
+/// file of the run's, whatever the record says of it: with no stamp to
+/// tell it by, the record alone would make it muman's, so it is let go
+/// of.
 fn outputs_put_back(
-    record: &Record,
+    (record, back): (&Record, &BTreeSet<&PathBuf>),
     now: &BTreeMap<PathBuf, Written>,
     library: &Path,
 ) -> Result<BTreeMap<PathBuf, Written>> {
@@ -2216,6 +2294,17 @@ fn outputs_put_back(
         .flat_map(|w| &w.sidecars)
         .map(|s| (&s.path, s))
         .collect();
+    let left_at = |rel: &PathBuf| {
+        let moved = (record.moves.iter().filter(|m| m.from == *rel)).find_map(|m| now.get(&m.to));
+        moved.or_else(|| now.get(rel))
+    };
+    let known = |rel: &PathBuf| {
+        back.contains(rel)
+            || left_at(rel).is_some()
+            || beside_now.contains_key(rel)
+            || (record.moves.iter()).any(|m| m.from == *rel && beside_now.contains_key(&m.to))
+            || !library.join(rel).exists()
+    };
     for (rel, before) in &record.was {
         let files_now = now.get(rel).into_iter().flat_map(|w| w.files(rel));
         let untouched = !before.files(rel).chain(files_now).any(changed_by_run);
@@ -2230,12 +2319,14 @@ fn outputs_put_back(
         let mut written = before.clone();
         if record.kept.contains(rel) {
             // One changed since written keeps the stamp it no longer matches.
-            if !record.changed.contains(rel) {
+            if back.contains(rel) && !record.changed.contains(rel) {
                 written.stamp = store::stamp_text(&library.join(rel));
             }
         } else if record.touched.contains(rel) || written_over.contains(rel) {
+            let left = left_at(rel);
             written.plan = None;
-            written.stamp = None;
+            written.stamp = left.and_then(|w| w.stamp.clone());
+            written.digest = left.and_then(|w| w.digest.clone());
         } else if let Some(w) = now.get(rel).filter(|_| !changed_by_run(rel)) {
             written.stamp.clone_from(&w.stamp);
             written.digest.clone_from(&w.digest);
@@ -2248,7 +2339,10 @@ fn outputs_put_back(
                 sidecar.digest.clone_from(&s.digest);
             }
         }
-        outputs.insert(rel.clone(), written);
+        (written.sidecars).retain(|s| s.stamp.is_some() || known(&s.path));
+        if written.stamp.is_some() || known(rel) {
+            outputs.insert(rel.clone(), written);
+        }
     }
     let mut followed = State {
         outputs,
@@ -2278,6 +2372,160 @@ mod tests {
             stamp: Some("1:1".into()),
             digest: None,
         }
+    }
+
+    /// A home whose latest run's record is `json`, written by hand, with
+    /// `kept` under the run's `files`, and its state, which names no output.
+    fn handed_over(root: &Path, json: &serde_json::Value, kept: &[(&str, &str)]) -> Dirs {
+        let d = dirs(root);
+        let run = history(&d.home).join("000000000001-000000000-1-0");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&d.library).unwrap();
+        std::fs::write(d.home.join(MANIFEST), "version = 1\n").unwrap();
+        std::fs::write(run.join(RECORD), json.to_string()).unwrap();
+        for (rel, text) in kept {
+            let file = run.join("files").join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let state = State {
+            library: Some(d.library.clone()),
+            ..State::default()
+        };
+        state.save(&d.home).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_record_naming_a_file_muman_never_writes_is_not_undone() {
+        for name in [".profile", "notes/plan.odt", "bin/run"] {
+            let dir = tempfile::tempdir().unwrap();
+            let json = serde_json::json!({
+                "version": VERSION, "complete": true, "undoing": true,
+                "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+                "touched": [name], "kept": [name],
+            });
+            let d = handed_over(dir.path(), &json, &[(name, "theirs")]);
+            let undone = plan(&d).and_then(|p| undo(&d, p, &mut Vec::new()));
+            assert!(!d.library.join(name).exists(), "{name}: {undone:?}");
+            let e = format!("{:#}", undone.unwrap_err());
+            assert!(e.contains("is no file muman writes"), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_undo_said_to_be_half_done_writes_over_no_file_of_the_user_s() {
+        for (complete, undoing) in [(true, true), (false, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let json = serde_json::json!({
+                "version": VERSION, "complete": complete, "undoing": undoing,
+                "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+                "touched": ["A/mine.flac"], "kept": ["A/mine.flac"],
+            });
+            let d = handed_over(dir.path(), &json, &[("A/mine.flac", "theirs")]);
+            std::fs::create_dir_all(d.library.join("A")).unwrap();
+            std::fs::write(d.library.join("A/mine.flac"), "mine").unwrap();
+            let undone = plan(&d).and_then(|p| undo(&d, p, &mut Vec::new()));
+            assert_eq!(
+                std::fs::read_to_string(d.library.join("A/mine.flac")).unwrap(),
+                "mine",
+                "complete {complete}, undoing {undoing}: {undone:?}"
+            );
+            let e = format!("{:#}", undone.unwrap_err());
+            assert!(e.contains("A/mine.flac is not muman's"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_kept_file_the_record_does_not_say_the_run_touched_is_not_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = serde_json::json!({
+            "version": VERSION, "complete": true,
+            "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+            "touched": [], "kept": ["A/mine.flac"],
+        });
+        let d = handed_over(dir.path(), &json, &[("A/mine.flac", "theirs")]);
+        std::fs::create_dir_all(d.library.join("A")).unwrap();
+        std::fs::write(d.library.join("A/mine.flac"), "mine").unwrap();
+        let _ = plan(&d).and_then(|p| undo(&d, p, &mut Vec::new()));
+        assert_eq!(
+            std::fs::read_to_string(d.library.join("A/mine.flac")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_run_s_folder_takes_no_file_from_where_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = serde_json::json!({
+            "version": VERSION, "complete": false,
+            "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+            "touched": ["A/x.opus"], "kept": ["A/x.opus"],
+        });
+        let d = handed_over(dir.path(), &json, &[]);
+        let mine = dir.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("x.opus"), "mine").unwrap();
+        std::fs::write(mine.join("y.opus"), "mine").unwrap();
+        let run = runs(&d.home).unwrap().remove(0);
+        std::fs::create_dir_all(run.join("files")).unwrap();
+        std::os::unix::fs::symlink(&mine, run.join("files").join("A")).unwrap();
+        let undone = plan(&d).and_then(|p| undo(&d, p, &mut Vec::new()));
+        assert!(mine.join("x.opus").exists(), "{undone:?}");
+
+        // The next run goes on in the stopped one's record, and keeps a file
+        // of the library's in its folder.
+        std::fs::create_dir_all(d.library.join("A")).unwrap();
+        std::fs::write(d.library.join("A/y.opus"), "library").unwrap();
+        std::fs::write(run.join(RECORD), json.to_string()).unwrap();
+        let mut going = Run::begin(&d.home).unwrap();
+        going.keep(&d.library, Path::new("A/y.opus")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(mine.join("y.opus")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_s_folder_that_is_a_link_is_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _) = library(dir.path());
+        let mine = dir.path().join("mine");
+        std::fs::create_dir_all(mine.join("files")).unwrap();
+        std::fs::write(mine.join("files").join("work.txt"), "mine").unwrap();
+        let record = serde_json::json!({
+            "version": VERSION, "complete": true, "bytes": 1_u64 << 60, "touched": [], "kept": [],
+        });
+        std::fs::write(mine.join(RECORD), record.to_string()).unwrap();
+        std::fs::create_dir_all(history(&d.home)).unwrap();
+        std::os::unix::fs::symlink(&mine, history(&d.home).join("000000000000-link")).unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.keep(&d.library, Path::new("A/x.opus")).unwrap();
+        std::fs::remove_file(d.library.join("A/x.opus")).unwrap();
+        run.finish(&d.home).unwrap();
+        assert!(mine.join("files").join("work.txt").exists());
+    }
+
+    #[test]
+    fn a_record_of_more_bytes_than_there_are_stops_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _) = library(dir.path());
+        for (n, complete) in [(1, true), (2, true), (3, false)] {
+            let run = history(&d.home).join(format!("00000000000{n}-000000000-1-0"));
+            std::fs::create_dir_all(&run).unwrap();
+            let record = serde_json::json!({
+                "version": VERSION, "complete": complete, "bytes": u64::MAX,
+                "songs_before": "before", "songs_after": "before", "touched": [], "kept": [],
+            });
+            std::fs::write(run.join(RECORD), record.to_string()).unwrap();
+        }
+        let mut run = Run::begin(&d.home).unwrap();
+        run.keep(&d.library, Path::new("A/x.opus")).unwrap();
+        std::fs::remove_file(d.library.join("A/x.opus")).unwrap();
+        run.finish(&d.home).unwrap();
+        assert!(d.library.join("A").exists());
     }
 
     #[test]
@@ -2626,7 +2874,11 @@ mod tests {
         // As a render lands: a new file renamed over the old.
         std::fs::write(d.library.join("A/x.part"), "half written").unwrap();
         std::fs::rename(d.library.join("A/x.part"), d.library.join("A/x.opus")).unwrap();
-        state.outputs.clear();
+        let about_to_be = Written {
+            stamp: None,
+            ..written()
+        };
+        state.outputs.insert("A/x.opus".into(), about_to_be);
         state.save(&d.home).unwrap();
         drop(run);
 
@@ -3060,8 +3312,13 @@ mod tests {
         let back = State::load(&d.home).unwrap();
         let written = &back.outputs[Path::new("A/x.opus")];
         assert!(
-            written.plan.is_none() && written.stamp.is_none(),
+            written.plan.is_none(),
             "the next sync writes it again: {written:?}"
+        );
+        assert_eq!(
+            written.stamp,
+            store::stamp_text(&d.library.join("A/x.opus")),
+            "still muman's as it lies"
         );
     }
 
