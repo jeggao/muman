@@ -25,7 +25,9 @@
 //! tab as U+FFFD, so the rest of a sequence shows as the text it is. A
 //! line break stays, as muman's own messages run over lines; a name from
 //! elsewhere put in one is made [`inline`] first, so a line break in it
-//! cannot start what reads as a line of muman's own.
+//! cannot start what reads as a line of muman's own. An item to pick
+//! from, and what `progress` says is under way, is one line, and is made
+//! so whatever its caller did.
 //! The bidirectional embeddings, overrides and isolates go too: one
 //! left open in a title turns the rest of the line around, muman's own
 //! words and paths after it included, so a line can read as something
@@ -310,10 +312,14 @@ impl Prompter for InquirePrompter {
     }
 }
 
-/// Each of `items` made [`printable`], in order, so a pick's index is
-/// the item's.
+/// Each of `items` made [`printable`] and [`inline`], in order, so a
+/// pick's index is the item's: a line break in one would show what reads
+/// as an item more.
 fn printable_all(items: &[String]) -> Vec<String> {
-    items.iter().map(|i| printable(i).into_owned()).collect()
+    items
+        .iter()
+        .map(|i| inline(&printable(i)).into_owned())
+        .collect()
 }
 
 /// The error of a prompt left unanswered. Ctrl-C at a prompt comes as a
@@ -508,6 +514,18 @@ mod tests {
             "Low Tide\u{FFFD}Added: a\u{FFFD}b\u{FFFD}c"
         );
         assert!(matches!(inline("Low Tide"), Cow::Borrowed("Low Tide")));
+    }
+
+    #[test]
+    fn an_item_to_pick_from_keeps_to_one_line() {
+        let items = [
+            "Low Tide\n> Keep every copy".to_string(),
+            "Rooms\x1b[2J".into(),
+        ];
+        assert_eq!(
+            printable_all(&items),
+            ["Low Tide\u{FFFD}> Keep every copy", "Rooms\u{FFFD}[2J"]
+        );
     }
 
     #[test]

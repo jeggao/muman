@@ -33,9 +33,10 @@
 //! | `none` | | Nothing |
 //!
 //! What a step says is under way, a song's name or a download's line,
-//! is made [`crate::ui::printable`] as it is given, so the status line,
-//! a plain line and an event show the same text, and none of them a
-//! sequence a title held.
+//! is made [`crate::ui::printable`] as it is given, and
+//! [`crate::ui::inline`], so the status line, a plain line and an event
+//! show the same text, on one line, and none of them a sequence a title
+//! held.
 //!
 //! Every message a command writes goes through [`Console`], which lifts
 //! the status line out of the way and puts it back, so the two never
@@ -426,7 +427,7 @@ impl Step {
     /// Begin on the item `name`, done when the guard is dropped.
     #[must_use]
     pub fn working(&self, name: &str) -> Working<'_> {
-        let name = crate::ui::printable(name).into_owned();
+        let name = on_one_line(name);
         lock(&self.state.working).push(name.clone());
         self.update();
         Working { step: self, name }
@@ -441,7 +442,7 @@ impl Step {
     /// Say what is under way when it is no item counted, as a download's
     /// progress is.
     pub fn note(&self, text: &str) {
-        *lock(&self.state.note) = Some(crate::ui::printable(text).into_owned());
+        *lock(&self.state.note) = Some(on_one_line(text));
         self.update();
     }
 
@@ -681,6 +682,12 @@ fn human(d: Duration) -> String {
     }
 }
 
+/// `text` as what is under way shows it: printable, and on one line, as
+/// the status line is.
+fn on_one_line(text: &str) -> String {
+    crate::ui::inline(&crate::ui::printable(text)).into_owned()
+}
+
 /// How an item is named in what is under way: a file's name without its
 /// folders or extension.
 #[must_use]
@@ -887,6 +894,15 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(lock(&self.0).clone()).unwrap()
         }
+    }
+
+    #[test]
+    fn what_is_under_way_keeps_to_one_line() {
+        let step = Progress::hidden().step("Measuring", None);
+        step.note("Low Tide\nMeasuring: 9, done");
+        assert_eq!(step.state.doing(), "Low Tide\u{FFFD}Measuring: 9, done");
+        let _working = step.working("Rooms\nof Salt");
+        assert_eq!(step.state.doing(), "Rooms\u{FFFD}of Salt");
     }
 
     #[test]
