@@ -13,7 +13,7 @@
 //! | `[providers.*] key` | The key |
 //! | `[ytdlp] args` | The value of each option in [`YTDLP`] |
 //! | `[ytdlp] extractor_args`, and `--extractor-args` in `args` | Each argument that holds a token, a password or a session, as `po_token` |
-//! | `--downloader-args`, `--postprocessor-args` and their other names in `args` | The same options of either program, given to the program yt-dlp runs |
+//! | `--downloader-args`, `--postprocessor-args` and their other names in `args` | The same long options of either program, and curl's `-u`, given to the program yt-dlp runs |
 //! | `[torrent] args` | The value of each option in [`ARIA2C`] |
 //! | `[torrents.*] trackers` | All after each tracker's host, where a passkey may be |
 //! | Every string | The user name and password in an address, as `https://user:pass@host`, each value of its query or fragment named as a secret is, as `?token=` or `&client=`, and each tracker of a magnet link |
@@ -255,7 +255,7 @@ fn handed_on(words: &mut [String]) -> usize {
         ("--postprocessor-args", Takes::Secret),
         ("--ppa", Takes::Secret),
     ];
-    let known: Vec<(&str, Takes)> = [YTDLP, ARIA2C].concat();
+    let long = long_options();
     let mut n = 0;
     for i in 0..words.len() {
         let Some((_, _, joined)) = secret_option(&words[i], &HANDS_ON) else {
@@ -265,17 +265,99 @@ fn handed_on(words: &mut [String]) -> usize {
         let Some(word) = words.get_mut(i) else {
             continue;
         };
-        // The program's name, as `aria2c:`, and not an address's scheme.
-        let name = word[start..].split(':').next().unwrap_or_default().len();
-        let named = word[start..][name..].starts_with(':')
-            && word[start..][..name]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
-        let mut args = word.split_off(start + if named { name + 1 } else { 0 });
-        n += loosely(&mut args, &known);
+        let args = word.split_off(start);
+        // The program's name, as `aria2c:`, and not an address's scheme; a
+        // comment's word may hold the quote around both.
+        let (program, args) = args
+            .split_once(':')
+            .filter(|(name, _)| {
+                name.trim_start_matches(['"', '\''])
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c))
+            })
+            .map_or((None, args.as_str()), |(name, args)| (Some(name), args));
+        // Another program's short options are its own, as ffmpeg's
+        // `-preset`, which would read as yt-dlp's `-p`.
+        let curl = [("-u", Takes::Secret)];
+        let known = match program {
+            Some(name) if name.ends_with("curl") => [&long[..], &curl[..]].concat(),
+            _ => long.clone(),
+        };
+        let (args, hidden) = in_shell_words(args, &known);
+        n += hidden;
+        if let Some(name) = program {
+            word.push_str(name);
+            word.push(':');
+        }
         word.push_str(&args);
     }
     n
+}
+
+/// The options of either program that take a secret, but the short ones:
+/// one letter is another program's too, and a comment's `-23 LUFS`.
+fn long_options() -> Vec<(&'static str, Takes)> {
+    YTDLP
+        .iter()
+        .chain(ARIA2C)
+        .filter(|(option, _)| option.starts_with("--"))
+        .copied()
+        .collect()
+}
+
+/// `text`, a command line, with the secrets among its words replaced as
+/// [`redact_words`] does, and how many were. It is split as yt-dlp's
+/// `shlex` splits it, so a value ends where the program's does; a quote
+/// never closed runs to the end. Only a word that changes is written
+/// anew, quoted where it must be.
+fn in_shell_words(text: &str, known: &[(&str, Takes)]) -> (String, usize) {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)(?:"(?:\\.|[^"\\])*\\?"?|'[^']*'?|\\.?|[^\s"'\\])+"#).expect("valid")
+    });
+    let found: Vec<Match<'_>> = WORD.find_iter(text).collect();
+    let words: Vec<String> = found.iter().map(|m| unquoted(m.as_str())).collect();
+    let mut hidden = words.clone();
+    let n = redact_words(&mut hidden, known);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for ((was, word), now) in found.iter().zip(&words).zip(&hidden) {
+        out.push_str(&text[at..was.start()]);
+        at = was.end();
+        if now == word {
+            out.push_str(was.as_str());
+        } else if now.contains(|c: char| c.is_whitespace() || "\"'\\".contains(c)) {
+            out.push('\'');
+            out.push_str(&now.replace('\'', "'\\''"));
+            out.push('\'');
+        } else {
+            out.push_str(now);
+        }
+    }
+    out.push_str(&text[at..]);
+    (out, n)
+}
+
+/// `word`, one of a command line, without its quotes and escapes, as
+/// `shlex` reads it.
+fn unquoted(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut quote = None;
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            (None | Some('"'), '\\') => {
+                let next = chars.next();
+                if quote.is_some() && !matches!(next, Some('"' | '\\')) {
+                    out.push(c);
+                }
+                out.extend(next);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// `value`, given to an option that `takes` it, with its secret
@@ -408,20 +490,37 @@ fn address(word: &mut String) -> usize {
     n
 }
 
-/// `word`, an address with no scheme, as `user:pass@host/path`, with its
-/// login replaced; how many were. `colon`: only one with a password, as
-/// `someone@host` may name a mailbox.
+/// `word`, an address with no scheme, as `user:pass@host/path`, alone or
+/// after an option's `=`, with its login replaced; how many were.
+/// `colon`: only one with a password, as `someone@host` may name a
+/// mailbox, and none whose name holds what no login's does, as ffmpeg's
+/// `[0:v]scale@a`.
 fn login_of_a_host(word: &mut String, colon: bool) -> usize {
-    let end = word.find(['/', '?', '#']).unwrap_or(word.len());
-    let Some(at) = word[..end].rfind('@') else {
+    let start = word
+        .split_once('=')
+        .filter(|(name, _)| {
+            colon
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+        })
+        .map_or(0, |(name, _)| name.len() + 1);
+    let end = word[start..]
+        .find(['/', '?', '#'])
+        .map_or(word.len(), |end| start + end);
+    let Some(at) = word[start..end].rfind('@').map(|at| start + at) else {
         return 0;
     };
-    let login = &word[..at];
-    let reads = !login.contains(char::is_whitespace) && (!colon || login.contains(':'));
+    let login = &word[start..at];
+    let reads = !login.contains(char::is_whitespace)
+        && (!colon
+            || login
+                .split_once(':')
+                .is_some_and(|(user, _)| !user.contains(['[', '(', '{'])));
     if !reads || login == PLACEHOLDER {
         return 0;
     }
-    word.replace_range(..at, PLACEHOLDER);
+    word.replace_range(start..at, PLACEHOLDER);
     1
 }
 
@@ -498,13 +597,7 @@ fn comment(text: &mut String) -> usize {
         )
         .expect("valid")
     });
-    // Short options are too short to tell: `-23 LUFS` would be yt-dlp's `-2`.
-    let known: Vec<(&str, Takes)> = YTDLP
-        .iter()
-        .chain(ARIA2C)
-        .filter(|(option, _)| option.starts_with("--"))
-        .copied()
-        .collect();
+    let known = long_options();
     let mut n = 0;
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -560,11 +653,13 @@ fn value_end(text: &str) -> usize {
 
 /// `text`, which need not read as TOML or as a command line, with the
 /// secrets among its words replaced; how many were. The words are taken
-/// as they come, quoted or not: an option of `known` with its value, a
-/// `name=value` named as an extractor's secret is, and an address.
+/// as they come, quoted or not, one joining a value on with `=` as far
+/// as that is quoted or goes with no space: an option of `known` with
+/// its value, a `name=value` named as an extractor's secret is, and an
+/// address.
 fn loosely(text: &mut String, known: &[(&str, Takes)]) -> usize {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#""((?:\\.|[^"\\\n])*)"|'([^'\n]*)'|([^\s,\[\]{}"'#][^\s,\[\]{}]*)"#)
+        Regex::new(r#""((?:\\.|[^"\\\n])*)"|'([^'\n]*)'|(--[\w-]+=(?:"(?:\\.|[^"\\\n])*"|'[^'\n]*'|\S)*)|([^\s,\[\]{}"'#][^\s,\[\]{}]*)"#)
             .expect("valid")
     });
     static NAMED: LazyLock<Regex> =
@@ -811,6 +906,87 @@ args = ["--downloader-args", "aria2c:--http-passwd=canary01 --header 'Cookie: a=
             redacted.contains(" -x 4\"") && redacted.contains("ffmpeg:-threads 2"),
             "{redacted}"
         );
+    }
+
+    #[test]
+    fn a_value_handed_on_is_hidden_to_its_end_and_no_other_word_changed() {
+        let cases = [
+            (
+                "aria2c:--header='Cookie: sid=canary' -x 8",
+                "aria2c:--header=Cookie:<redacted> -x 8",
+                1,
+            ),
+            (
+                "aria2c:-x 8 --header=\"Authorization: Bearer canary\"",
+                "aria2c:-x 8 --header=Authorization:<redacted>",
+                1,
+            ),
+            (
+                "aria2c:--http-passwd=x,canary -k 1M",
+                "aria2c:--http-passwd=<redacted> -k 1M",
+                1,
+            ),
+            (
+                "aria2c:--bt-tracker=https://t1.example/canary/a,https://t2.example/canary/a",
+                "aria2c:--bt-tracker=https://t1.example/<redacted>,https://t2.example/<redacted>",
+                2,
+            ),
+            (
+                "aria2c:--http-passwd 'moon canary",
+                "aria2c:--http-passwd <redacted>",
+                1,
+            ),
+            ("curl:-s -u marlo:canary", "curl:-s -u <redacted>", 1),
+            ("ffmpeg:-id3v2_version 3", "ffmpeg:-id3v2_version 3", 0),
+            (
+                "ffmpeg:-preset slow -pix_fmt yuv420p -metadata 'comment=a  \\ b'",
+                "ffmpeg:-preset slow -pix_fmt yuv420p -metadata 'comment=a  \\ b'",
+                0,
+            ),
+            (
+                "ffmpeg:-filter_complex [0:v]scale@a=640:360",
+                "ffmpeg:-filter_complex [0:v]scale@a=640:360",
+                0,
+            ),
+        ];
+        for (given, want, n) in cases {
+            let mut words = ["--downloader-args".to_string(), given.to_string()];
+            assert_eq!(handed_on(&mut words), n, "{given}");
+            assert_eq!(words[1], want, "{given}");
+        }
+    }
+
+    #[test]
+    fn an_option_in_a_comment_is_hidden_to_its_value_s_end() {
+        let cases = [
+            "--add-header=\"Cookie: sid=canary\"",
+            "--password='moon canary'",
+            "--http-passwd=x,canary",
+            "Marlo's --password canary, don't",
+            "--downloader-args \"aria2c:--header='Cookie: sid=canary'\"",
+            "--downloader-args=\"aria2c:--http-passwd='moon canary'\"",
+        ];
+        for given in cases {
+            let (redacted, n) = redact(&format!("# {given}\n")).unwrap();
+            assert!(!redacted.contains("canary") && n > 0, "{given}: {redacted}");
+        }
+    }
+
+    #[test]
+    fn an_option_keeps_its_name_as_its_address_loses_its_login() {
+        let cases = [
+            (
+                "--all-proxy=marlo:pw@proxy.example:3128",
+                "--all-proxy=<redacted>@proxy.example:3128",
+            ),
+            (
+                "--url=marlo:pw@tunes.example/a",
+                "--url=<redacted>@tunes.example/a",
+            ),
+        ];
+        for (given, want) in cases {
+            assert_eq!(args(given, ARIA2C), (want.to_string(), 1), "{given}");
+        }
     }
 
     #[test]
