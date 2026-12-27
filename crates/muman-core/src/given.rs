@@ -29,6 +29,11 @@
 //! every walk of the sources by its dot, until the file is copied again
 //! or its run is undone ([`clear_parts_of`]).
 //!
+//! A file read whole into memory is read by [`read`], up to a length its
+//! kind never comes near, counted as it is read: a few megabytes of
+//! archive unpack to a `Song.lrc` of many gigabytes, which would take all
+//! the memory there is, on every run that met it.
+//!
 //! Only regular files are read: a pipe or a device would hold a copy up
 //! forever or never end it, and a socket holds nothing. A path named on
 //! the command line is sorted once, by [`Named::of`], before anything
@@ -41,10 +46,21 @@
 //! which follows a link wherever it leads: one there was made by the
 //! user, as a folder linked into the manual folder is.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+
+/// The most bytes read whole of a file of text or data from elsewhere:
+/// lyrics, a cue sheet, a tag file, a torrent's metainfo, a kept record,
+/// an info JSON. As much as an answer of a server may hold
+/// ([`crate::http`]), so a record kept reads back.
+pub const MOST_READ: u64 = 64 << 20;
+
+/// The most bytes read whole of a picture: past a lossless one of as many
+/// pixels as muman measures.
+pub const MOST_PICTURE: u64 = 256 << 20;
 
 /// A file or folder given to `add`, the bound a link inside it is
 /// followed within.
@@ -244,6 +260,45 @@ impl Folder {
         })()
         .with_context(|| format!("copying {} to {}", from.display(), to.display()))
     }
+}
+
+/// The whole of the regular file at `path`, a link followed, refused past
+/// `most` bytes, counted as they are read: a file may grow after its
+/// length was asked.
+///
+/// # Errors
+///
+/// `path` not reading, being no regular file, or holding more than `most`
+/// bytes.
+pub fn read(path: &Path, most: u64) -> Result<Vec<u8>> {
+    whole(path, most).with_context(|| format!("reading {}", path.display()))
+}
+
+fn whole(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let file = open(path)?;
+    let mut bytes = Vec::new();
+    file.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        bail!(
+            "it holds more than {}, the most muman reads of such a file",
+            crate::ui::bytes(most)
+        );
+    }
+    Ok(bytes)
+}
+
+/// The regular file at `path`, open to read. Opened without waiting on
+/// Unix, where a pipe would hold the run until something wrote to it.
+fn open(path: &Path) -> Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        bail!("it is no regular file");
+    }
+    Ok(file)
 }
 
 /// What ends the name a copy is made under until it is whole.
@@ -474,6 +529,34 @@ mod tests {
             .copy(&socket, &dir.path().join("copy.lrc"))
             .unwrap_err();
         assert!(format!("{e:#}").contains("no regular file"), "{e:#}");
+    }
+
+    #[test]
+    fn a_file_is_read_whole_up_to_the_most_asked_and_refused_past_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = touch(dir.path(), "Paper Comets.lrc");
+        let long = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(read(&file, long).unwrap(), b"Paper Comets.lrc");
+        let e = format!("{:#}", read(&file, long - 1).unwrap_err());
+        assert!(
+            e.contains("Paper Comets.lrc") && e.contains("holds more than"),
+            "{e}"
+        );
+        assert!(read(&dir.path().join("gone.lrc"), long).is_err());
+        assert!(read(dir.path(), long).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_a_file_s_place_is_refused_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("Paper Comets.lrc");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        if !made.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let e = format!("{:#}", read(&pipe, MOST_READ).unwrap_err());
+        assert!(e.contains("no regular file"), "{e}");
     }
 
     #[test]

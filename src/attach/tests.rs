@@ -368,6 +368,24 @@ fn files_are_sorted_by_what_they_hold() {
 }
 
 #[test]
+fn a_file_longer_than_any_lyrics_or_tags_is_refused_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let sparse = |name: &str| {
+        let path = dir.path().join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MOST_READ + 1).unwrap();
+        path
+    };
+    let e = format!("{:#}", sort(&sparse("Album.cue")).unwrap_err());
+    assert!(e.contains("holds more than"), "{e}");
+    let lrc = sparse("Paper Comets.lrc");
+    let fake = crate::testing::Fake::default();
+    let e = read_item(&fake, &lrc, What::Lyrics, dir.path()).err();
+    let e = format!("{:#}", e.unwrap());
+    assert!(e.contains("holds more than"), "{e}");
+}
+
+#[test]
 fn subtitles_reach_ffmpeg_as_the_text_they_decode_to() {
     let dir = tempfile::tempdir().unwrap();
     let srt = dir.path().join("Copper Moth.srt");

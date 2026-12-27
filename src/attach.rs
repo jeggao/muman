@@ -105,6 +105,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::dirs::Dirs;
 use crate::facts::{self, LyricsAt};
+use crate::given::{self, MOST_READ};
 use crate::lyrics;
 use crate::manifest::{self, Edit, Manifest};
 use crate::picture::{self, Alike, Look};
@@ -208,7 +209,7 @@ pub fn sort(path: &Path) -> Result<Option<What>> {
         return Ok(Some(What::Lyrics));
     }
     if LOOSE.contains(&ext.as_str()) {
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = given::read(path, MOST_READ)?;
         if tagfile::format_of(path, &lyrics::decode(&bytes)).is_some() {
             return Ok(Some(What::Tags));
         }
@@ -230,8 +231,7 @@ fn extension(path: &Path) -> String {
 }
 
 fn read_text(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(lyrics::decode(&bytes))
+    Ok(lyrics::decode(&given::read(path, MOST_READ)?))
 }
 
 /// How loose files are matched.
@@ -938,7 +938,7 @@ fn ids_of(tags: &Tags) -> BTreeSet<String> {
 /// WebVTT without its style and region blocks, after which ffmpeg reads
 /// no cue ([`lyrics::webvtt_cues`]).
 fn subtitles_as_lrc<R: Runner>(runner: &R, path: &Path, lrc: &Path) -> Result<Vec<u8>> {
-    let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let raw = given::read(path, MOST_READ)?;
     let scratch = lrc.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let ext = extension(path);
@@ -969,7 +969,6 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
         stem: folded_stem(path),
         folder: folder_of(path),
         grace: (GRACE_MS, SPAN_MS),
-        digest: crate::hash::digest_file(path),
         ..Clues::default()
     };
     if let Some(id) = crate::source::id_of(path) {
@@ -987,8 +986,8 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
                 bytes = Some(converted);
                 text
             } else {
-                let raw =
-                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                let raw = given::read(path, MOST_READ)?;
+                clues.digest = Some(crate::hash::digest(&raw));
                 lyrics::read(&raw)
                     .with_context(|| format!("{} reads as no text", path.display()))?
             };
@@ -1018,6 +1017,9 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
             }
         }
         What::Picture => {
+            let raw = given::read(path, given::MOST_PICTURE)?;
+            clues.digest = Some(crate::hash::digest(&raw));
+            drop(raw);
             clues.look = look_of(runner, path, scratch);
             if clues.look.is_none() {
                 bail!("{} reads as no picture", path.display());
@@ -1025,8 +1027,9 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
             clues.readings.extend(name_readings(path, what));
         }
         What::Tags => {
-            let text = read_text(path)?;
-            let read = tagfile::read(path, &text)?;
+            let raw = given::read(path, MOST_READ)?;
+            clues.digest = Some(crate::hash::digest(&raw));
+            let read = tagfile::read(path, &lyrics::decode(&raw))?;
             if let [track] = read.tracks.as_slice() {
                 let tags = read.tags_of(0);
                 clues.readings.push(fields_of(&tags));
@@ -2170,9 +2173,8 @@ fn copy_in(
 ) -> Result<(SourceKey, Option<PathBuf>)> {
     let bytes = match &item.bytes {
         Some(b) => b.clone(),
-        None => {
-            std::fs::read(&item.path).with_context(|| format!("reading {}", item.path.display()))?
-        }
+        None if item.what == What::Picture => given::read(&item.path, given::MOST_PICTURE)?,
+        None => given::read(&item.path, MOST_READ)?,
     };
     let digest = crate::hash::digest(&bytes);
     let added = manual.join(ADDED);

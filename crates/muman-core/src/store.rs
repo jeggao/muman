@@ -709,7 +709,7 @@ impl Store {
             let is_metainfo =
                 file.extension().is_some_and(|e| e == "torrent") && crate::torrent::is_hash(&hash);
             let meta = is_metainfo
-                .then(|| std::fs::read(&file).ok())
+                .then(|| crate::given::read(&file, crate::given::MOST_READ).ok())
                 .flatten()
                 .and_then(|bytes| Metainfo::read(&bytes).ok())
                 .filter(|m| m.hash() == hash);
@@ -791,7 +791,8 @@ impl Store {
     #[must_use]
     pub fn as_torrent(&self, key: &TorrentKey) -> bool {
         let root = &self.torrent_root;
-        let meta = std::fs::read(metainfo_path(root, key.hash()))
+        let kept = metainfo_path(root, key.hash());
+        let meta = crate::given::read(&kept, crate::given::MOST_READ)
             .ok()
             .and_then(|bytes| Metainfo::read(&bytes).ok())
             .filter(|m| m.hash() == key.hash());

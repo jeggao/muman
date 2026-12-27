@@ -1087,7 +1087,8 @@ fn read_all<R: Runner, W: Write>(
         match read_torrent(http, input) {
             Ok(Given::Magnet(m)) => {
                 let hash = m.v1.as_deref().or(m.v2.as_deref()).unwrap_or_default();
-                let kept = std::fs::read(crate::store::metainfo_path(places.store, hash))
+                let kept = crate::store::metainfo_path(places.store, hash);
+                let kept = crate::given::read(&kept, crate::given::MOST_READ)
                     .ok()
                     .filter(|b| crate::torrent::Metainfo::read(b).is_ok_and(|t| t.hash() == hash));
                 let given = match kept {
@@ -1166,8 +1167,7 @@ fn read_torrent(http: &(dyn HttpTransport + Sync), input: &str) -> Result<Given>
             .with_context(|| format!("fetching {}", crate::http::shown(input)))?;
         return Ok(Given::File(bytes));
     }
-    let bytes = std::fs::read(input).with_context(|| format!("reading {input}"))?;
-    Ok(Given::File(bytes))
+    crate::given::read(Path::new(input), crate::given::MOST_READ).map(Given::File)
 }
 
 /// Read the metainfo `bytes` of the torrent `input` names, then keep and
@@ -1281,7 +1281,7 @@ pub(crate) fn fetched_key<R: Runner>(
             vec![(attachment.ordinal, json.clone())],
         )]))
         .ok()?;
-    let info = info::parse(&std::fs::read(json).ok()?).ok()?;
+    let info = info::parse(&crate::given::read(&json, crate::given::MOST_READ).ok()?).ok()?;
     info.key(sites)
 }
 
