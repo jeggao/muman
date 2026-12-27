@@ -44,6 +44,9 @@ impl Runner for Net {
             ("https://empty", false) => {
                 r#"{"_type": "playlist", "title": "Derived files", "entries": []}"#
             }
+            ("https://marlo:not-a-password@untitled", false) => {
+                r#"{"_type": "playlist", "entries": []}"#
+            }
             ("https://album", false) => ALBUM,
             ("https://mix", false) => {
                 r#"{"_type": "playlist", "webpage_url_basename": "watch",
@@ -165,6 +168,19 @@ fn an_unlisted_url_is_downloaded_as_given() {
     let l = listed(&["https://gone"]);
     assert_eq!(l.urls, ["https://gone"]);
     assert!(l.videos.is_empty());
+}
+
+#[test]
+fn an_address_s_login_is_in_no_message_of_a_listing() {
+    let urls = ["gone", "untitled"].map(|h| format!("https://marlo:not-a-password@{h}"));
+    let mut out = Vec::new();
+    let (sites, passed) = Default::default();
+    let l = list(&urls, &sites, &passed, &Net::default(), &mut out).unwrap();
+    assert_eq!(l.urls, urls, "the download is given it whole");
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.contains("https://gone: not listed"), "{said}");
+    assert!(said.contains("https://untitled: 0 video(s)"), "{said}");
+    assert!(!said.contains("not-a-password"), "{said}");
 }
 
 struct Setup {

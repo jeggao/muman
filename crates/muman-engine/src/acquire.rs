@@ -379,7 +379,9 @@ pub fn list<R: Runner, W: Write>(
                 },
                 _,
             )) => {
-                let title = crate::ui::inline(&title.unwrap_or_else(|| url.clone())).into_owned();
+                let title =
+                    title.unwrap_or_else(|| crate::runner::without_logins(url).into_owned());
+                let title = crate::ui::inline(&title).into_owned();
                 match album {
                     Some(album) => {
                         let key = SourceKey::playlist(&album.id);
@@ -398,7 +400,9 @@ pub fn list<R: Runner, W: Write>(
                 videos
             }
             Ok((Listing::Mix { title }, video)) => {
-                let title = crate::ui::inline(&title.unwrap_or_else(|| url.clone())).into_owned();
+                let title =
+                    title.unwrap_or_else(|| crate::runner::without_logins(url).into_owned());
+                let title = crate::ui::inline(&title).into_owned();
                 crate::ui::info(
                     out,
                     &format!("{title} is a Mix, without end: taking only its video"),
@@ -407,7 +411,8 @@ pub fn list<R: Runner, W: Write>(
                 video.into_iter().collect()
             }
             Err(e) => {
-                crate::ui::warning(out, &format!("{url}: not listed: {e:#}"))?;
+                let url_said = crate::runner::without_logins(url);
+                crate::ui::warning(out, &format!("{url_said}: not listed: {e:#}"))?;
                 listed.urls.push(url.clone());
                 Vec::new()
             }

@@ -608,22 +608,7 @@ fn error_of(line: &str) -> Option<String> {
         .strip_prefix("CUID#")
         .and_then(|r| r.split_once(" - "))
         .map_or(rest, |(_, r)| r);
-    Some(without_paths(rest.trim()))
-}
-
-/// `text`, each `scheme://` address in it cut to its scheme and host, its
-/// login, path and query, where a private tracker's passkey is, left out.
-fn without_paths(text: &str) -> String {
-    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?#\s@]*@)?([^/?#\s]*)([/?#]\S*)?")
-            .expect("valid")
-    });
-    ADDRESS
-        .replace_all(text, |c: &regex::Captures<'_>| {
-            let cut = if c.get(3).is_some() { "/…" } else { "" };
-            format!("{}{}{cut}", &c[1], &c[2])
-        })
-        .into_owned()
+    Some(crate::http::hosts_alone(rest.trim()))
 }
 
 /// Why a fetch of a torrent's files did not bring them all.
@@ -1412,10 +1397,12 @@ mod tests {
     #[test]
     fn an_error_names_an_address_by_its_scheme_and_host_alone() {
         assert_eq!(
-            without_paths(
-                "Download aborted. URI=https://u:p@tracker.example:8443/0123/announce?passkey=4567 \
+            error_of(
+                "10/20 10:50:27 [ERROR] CUID#12 - Download aborted. \
+                 URI=https://u:p@w@tracker.example:8443/0123/announce?passkey=4567 \
                  then udp://tracker.example:6969, magnet:?xt=urn:btih:0123"
-            ),
+            )
+            .unwrap(),
             "Download aborted. URI=https://tracker.example:8443/… then udp://tracker.example:6969, \
              magnet:?xt=urn:btih:0123"
         );
