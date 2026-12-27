@@ -183,7 +183,7 @@ impl Query {
                 }
             };
             let says_nothing = match &test {
-                Test::Word(text) | Test::Contains(_, text) => text.trim().is_empty(),
+                Test::Word(said) | Test::Contains(_, said) => said.trim().is_empty(),
                 Test::Matches(_, re) => re.as_str().is_empty(),
                 _ => false,
             };

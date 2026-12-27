@@ -2265,6 +2265,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: None,
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let about_to_be = Written {
             sources: Vec::new(),

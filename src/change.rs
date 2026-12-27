@@ -333,21 +333,12 @@ pub fn remove<R: crate::runner::Runner, W: Write>(
             let held = |k: &SourceKey| read.manifest.removed.iter().any(|r| r.sources.contains(k));
             for key in view.keys.iter().filter(|k| !shared(k)) {
                 let own = matches!(key, SourceKey::Manual(_));
-                if held(key) {
-                    for source in store_files(&store, key) {
-                        crate::ui::line(
-                            out,
-                            &format!("    keeps {}, which a removed song lists", source.display()),
-                        )?;
-                    }
-                    continue;
-                }
+                let kept = held(key).then_some("a removed song lists");
                 for source in store_files(&store, key) {
-                    if !own && crate::atomic::through_link(&dirs.home, &source) {
-                        crate::ui::line(
-                            out,
-                            &format!("    keeps {}, which a link leads to", source.display()),
-                        )?;
+                    let linked = !own && crate::atomic::through_link(&dirs.home, &source);
+                    if let Some(why) = kept.or(linked.then_some("a link leads to")) {
+                        let source = source.display();
+                        crate::ui::line(out, &format!("    keeps {source}, which {why}"))?;
                         continue;
                     }
                     let how = if own { "trashes" } else { "deletes" };
