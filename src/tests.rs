@@ -8548,6 +8548,40 @@ fn export_redacts_the_song_list_when_asked_and_leaves_it_as_it_is() {
     assert_eq!(exported, kept.replace("k0000000", "<redacted>"));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_export_whose_song_list_holds_a_secret_is_its_owner_s_alone_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, fake) = exported_home("200.0");
+    let at = |name: &str| s.dir.path().join(name).to_string_lossy().into_owned();
+    let mode = |name: &str| std::fs::metadata(at(name)).unwrap().permissions().mode() & 0o777;
+    std::fs::write(at("usual"), "").unwrap();
+    let (ok, text) = s.run(&fake, &["export", "-o", &at("plain.zip")]);
+    assert!(ok && !text.contains("secret"), "{text}");
+    assert_eq!(mode("plain.zip"), mode("usual"));
+
+    let songs = s.dir.path().join("home/songs.toml");
+    let listed = std::fs::read_to_string(&songs).unwrap();
+    let url = "url = \"https://api.acoustid.org\"\n";
+    let own = format!("{url}key = \"k0000000\"\n");
+    std::fs::write(&songs, listed.replace(url, &own)).unwrap();
+    assert!(s.run(&fake, &["--trust", "sync"]).0);
+    let warned = "holds 1 secret(s); --redact leaves them out";
+    let (ok, text) = s.run(&fake, &["export", "-o", &at("own.zip")]);
+    assert!(ok && text.contains(warned), "{text}");
+    assert_eq!(mode("own.zip"), 0o600);
+    let (ok, text) = s.run(&fake, &["export", "--folder", "-o", &at("card")]);
+    assert!(ok && text.contains(warned), "{text}");
+    assert_eq!(mode("card/songs.toml"), 0o600);
+    assert_eq!(
+        mode("card/library/Artist/Record/02 Song.flac"),
+        mode("usual")
+    );
+    let (ok, text) = s.run(&fake, &["export", "--redact", "-o", &at("redacted.zip")]);
+    assert!(ok && !text.contains(warned), "{text}");
+    assert_eq!(mode("redacted.zip"), mode("usual"));
+}
+
 #[test]
 fn export_encodes_songs_lower_to_fit_and_leaves_the_library_alone() {
     let (s, fake) = exported_home("0.05");

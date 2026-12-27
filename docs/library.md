@@ -412,7 +412,9 @@ runs muman on it is [asked to trust](configuration.md#commands-servers-and-secre
 `--redact` replaces each secret in it with `<redacted>`, as [the
 reference](cli.md#muman-export) lists, in a setting commented out too. A
 secret among a hook's or a program's own words, or told in a comment of
-your own, stays, so read those before you share.
+your own, stays, so read those before you share. Without `--redact`, an
+export whose song list holds a secret says so, and on Linux and macOS
+only you may read the zip, or the folder's `songs.toml`.
 
 ### Other settings
 

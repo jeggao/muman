@@ -78,9 +78,12 @@
 //! **Where it goes.** The zip or folder is checked before any song is
 //! resolved: none is written in the home or the library, where the song
 //! list, the state, the sources and muman's songs are, and a zip takes
-//! the place of a file there already only with `--force`. A zip made in
-//! scratch is placed under a second name for it, which no filesystem
-//! gives over a file made there meanwhile.
+//! the place of a file there already only with `--force`. The home is
+//! its owner's alone, and the folder named may not be: where the song
+//! list holds a secret `--redact` would replace, the zip, or the folder's
+//! `songs.toml`, is made its owner's alone too, and the export says so.
+//! A zip made in scratch is placed under a second name for it, which no
+//! filesystem gives over a file made there meanwhile.
 //!
 //! **A folder.** `--folder` writes what the zip would hold as files, for
 //! a card or a player. It is made whole in a scratch folder inside the
@@ -341,6 +344,8 @@ struct Entry {
     name: String,
     /// Whether `from` was encoded for the zip, and goes once it is in.
     made: bool,
+    /// Whether it holds a secret, so what it goes in is its owner's alone.
+    private: bool,
     /// The time it is stamped with, where not its file's own.
     time: Option<SystemTime>,
 }
@@ -519,20 +524,27 @@ pub fn export<R: Runner, W: Write>(
     Ok(ok)
 }
 
-/// The song list's entry: the file itself, or with `redact` a copy with
-/// its secrets replaced, written in `scratch`.
+/// The song list's entry: the file itself, any secret it holds said, or
+/// with `redact` a copy with its secrets replaced, written in `scratch`.
 fn list_entry<W: Write>(list: PathBuf, redact: bool, scratch: &Path, out: &mut W) -> Result<Entry> {
     let name = dirs::MANIFEST.to_string();
+    let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
+    let (redacted, n) = crate::redact::redact(&text)?;
     if !redact {
+        if n > 0 {
+            crate::ui::warning(
+                out,
+                &format!("The export's song list holds {n} secret(s); --redact leaves them out"),
+            )?;
+        }
         return Ok(Entry {
             from: list,
             name,
             made: false,
+            private: n > 0,
             time: None,
         });
     }
-    let text = fs::read_to_string(&list).with_context(|| format!("reading {}", list.display()))?;
-    let (redacted, n) = crate::redact::redact(&text)?;
     crate::atomic::write(
         scratch,
         &crate::atomic::Name::new(dirs::MANIFEST)?,
@@ -543,6 +555,7 @@ fn list_entry<W: Write>(list: PathBuf, redact: bool, scratch: &Path, out: &mut W
         from: scratch.join(dirs::MANIFEST),
         name,
         made: true,
+        private: false,
         time: fs::metadata(&list).and_then(|m| m.modified()).ok(),
     })
 }
@@ -882,6 +895,7 @@ fn held_entries(library: &Path, song: &Song) -> Vec<Entry> {
             from: library.join(p),
             name: name_in_zip(&name),
             made: false,
+            private: false,
             time: None,
         })
         .collect()
@@ -1353,6 +1367,7 @@ fn encode<R: Runner>(
             from: library.join(p),
             name: name_in_zip(p),
             made: true,
+            private: false,
             time: song.time,
         })
         .collect();
@@ -1398,6 +1413,9 @@ fn write_folder<'a>(
             }
         } else {
             fs::copy(&entry.from, &file).map_err(made)?;
+            if entry.private {
+                owner_alone(&file);
+            }
             if let Ok(time) = fs::metadata(&entry.from).and_then(|meta| meta.modified()) {
                 crate::platform::set_modified(&file, time).map_err(made)?;
             }
@@ -1452,6 +1470,19 @@ impl io::Seek for Sink {
     }
 }
 
+/// Make `file`, new in scratch, its owner's alone, where the system and
+/// the filesystem have modes: a card's has none, and any reader of the
+/// card reads it.
+fn owner_alone(file: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
 /// Write `entries` into a new zip at `path`, each stored as it is.
 // Makes the export's zip in scratch.
 #[expect(clippy::disallowed_methods)]
@@ -1459,6 +1490,9 @@ fn write_zip<'a>(path: &Path, entries: impl Iterator<Item = &'a Entry>) -> Resul
     let entries: Vec<&Entry> = entries.collect();
     let step = crate::progress::step("Writing the zip", Some(entries.len() as u64));
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    if entries.iter().any(|e| e.private) {
+        owner_alone(path);
+    }
     let failed = false;
     let mut zip = ZipWriter::new(Sink { file, failed });
     let added = entries
@@ -1566,6 +1600,7 @@ mod tests {
                 from: PathBuf::from(format!("{name}.flac")),
                 name: format!("library/{name}.flac"),
                 made: false,
+                private: false,
                 time: None,
             };
             (
@@ -1701,6 +1736,7 @@ mod tests {
             from: song,
             name: "library/A/song.opus".into(),
             made: false,
+            private: false,
             time: None,
         };
         write_zip(&zip, std::iter::once(&entry)).unwrap();
