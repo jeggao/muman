@@ -37,7 +37,7 @@
 //! to itself some forty times over would run for ever or take all the
 //! memory there is, in a song list from someone else too, as naming songs
 //! runs no command and asks no trust. So each render may do only so much
-//! ([`FUEL`]), and one that would do more fails as one that does not
+//! (`FUEL`), and one that would do more fails as one that does not
 //! render.
 //!
 //! Besides MiniJinja's own filters (`default`, `lower`, `upper`,
