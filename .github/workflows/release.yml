@@ -58,6 +58,7 @@ jobs:
       - id: decide
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -76,8 +77,19 @@ jobs:
           else
             tag="v$version"
             if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
-              echo "$tag exists; nothing to release"
-              release=false
+              # All jobs run again after a release that failed find their own
+              # tag, and no published release: a draft answers 404 as well.
+              status=200
+              if [ "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)" ]; then
+                status=$(curl -sS -o /dev/null -w '%{http_code}' -H @- \
+                  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+                  <<< "Authorization: Bearer $GH_TOKEN")
+              fi
+              case "$status" in
+                200) echo "$tag exists; nothing to release"; release=false ;;
+                404) echo "$tag is this commit's and has no release yet" ;;
+                *) echo "::error::GitHub answered $status for the release $tag"; exit 1 ;;
+              esac
             else
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -210,6 +222,7 @@ jobs:
             muman-*.tar.gz
             muman-*.zip
           if-no-files-found: error
+          overwrite: true
 
   publish:
     needs: [version, build]
@@ -251,6 +264,7 @@ jobs:
           name: packages
           path: packages
           if-no-files-found: error
+          overwrite: true
       - if: needs.version.outputs.release == 'true'
         uses: actions/attest@v4
         with:
@@ -389,6 +403,7 @@ jobs:
           name: srcinfo
           path: SRCINFO
           if-no-files-found: error
+          overwrite: true
 
   aur-push:
     needs: [version, aur]
