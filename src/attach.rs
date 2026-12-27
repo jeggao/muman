@@ -1959,35 +1959,29 @@ fn decide_sheet<W: Write>(
     let mut columns: Vec<usize> = per_track.iter().flatten().map(|j| j.song).collect();
     columns.sort_unstable();
     columns.dedup();
-    let cost: Vec<Vec<i64>> = per_track
+    let cost: Vec<Vec<(usize, i64)>> = per_track
         .iter()
-        .enumerate()
-        .map(|(r, judged)| {
-            let mut row: Vec<i64> = columns
-                .iter()
-                .map(|song| {
-                    judged
-                        .iter()
-                        .find(|j| j.song == *song)
-                        .map_or(NO_MATCH, |j| match j.verdict {
-                            Verdict::Different => NO_MATCH,
-                            Verdict::Same if j.named => 0,
-                            // Named as several songs are, it is one of them
-                            // whatever its fields, which order them.
-                            _ if j.named => j.distance.min(NO_MATCH) * ASK / NO_MATCH,
-                            _ if j.distance >= NO_MATCH => 0,
-                            _ => j.distance,
-                        })
+        .map(|judged| {
+            (judged.iter())
+                .filter(|j| j.verdict != Verdict::Different)
+                .filter_map(|j| {
+                    let cost = match j.verdict {
+                        Verdict::Same if j.named => 0,
+                        // Named as several songs are, it is one of them
+                        // whatever its fields, which order them.
+                        _ if j.named => j.distance.min(NO_MATCH) * ASK / NO_MATCH,
+                        _ if j.distance >= NO_MATCH => 0,
+                        _ => j.distance,
+                    };
+                    Some((columns.binary_search(&j.song).ok()?, cost))
                 })
-                .collect();
-            row.extend((0..rows).map(|d| if d == r { UNMATCHED } else { NO_MATCH * 10 }));
-            row
+                .collect()
         })
         .collect();
-    let assigned = similar::assign(&cost);
+    let assigned = similar::assign(&cost, UNMATCHED);
     let mut fits: Vec<(usize, Option<Judged>)> = Vec::new();
     for (r, col) in assigned.into_iter().enumerate() {
-        let judged = columns.get(col).and_then(|song| {
+        let judged = col.and_then(|col| columns.get(col)).and_then(|song| {
             let mut j = per_track[r].iter().find(|j| j.song == *song)?.clone();
             if j.verdict == Verdict::Different {
                 return None;

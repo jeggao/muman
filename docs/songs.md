@@ -270,7 +270,7 @@ exits with code 5 once the rest is done. A file that cannot be used is
 not added, and `add` exits with code 4 after writing the songs given
 with it: a `.pdf`, an `.lrc` that sings no line, as one of ID tags or
 cues alone, or runs past 8 MB, a picture that does not decode whole, a
-song file with no audio, a tag file of more than 10,000 songs, or a cue
+song file with no audio, a tag file of more than 100,000 songs, or a cue
 sheet that names more than 999 tracks or splits one song's file into
 tracks.
 

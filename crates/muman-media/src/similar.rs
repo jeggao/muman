@@ -110,7 +110,7 @@
 //! taken while they hold `READ` characters in all, each counted as `LEAST`
 //! or more.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use icu_casemap::CaseMapper;
@@ -1147,69 +1147,65 @@ pub fn script_of(text: &str) -> Option<Script> {
     main_script(text)
 }
 
-/// The column each row of `cost` is given, so the sum is the least: the
-/// Hungarian method, for no more rows than columns. Ties go to the
-/// earlier column, so the answer is the same on every run.
+/// The column each row is given, none for one better alone, so the sum is
+/// the least: the Hungarian method. `costs` holds, a row, the columns it
+/// may take and what each costs; `alone` is what a row given none costs.
+/// Ties go to the earlier column, and to a column before none, so the
+/// answer is the same on every run. Only the columns the rows name are
+/// kept and looked through, so ten thousand rows of a few each take
+/// little, where a table of them would take gigabytes.
 #[must_use]
-pub fn assign(cost: &[Vec<i64>]) -> Vec<usize> {
-    let rows = cost.len();
-    let cols = cost.first().map_or(0, Vec::len);
-    assert!(rows <= cols, "no more rows than columns");
-    let inf = i64::MAX / 4;
-    let (mut row_potential, mut col_potential) = (vec![0; rows + 1], vec![0; cols + 1]);
-    let (mut row_of, mut way) = (vec![0usize; cols + 1], vec![0usize; cols + 1]);
-    for i in 1..=rows {
-        row_of[0] = i;
-        let mut col = 0;
-        let mut slack = vec![inf; cols + 1];
-        let mut used = vec![false; cols + 1];
-        loop {
-            used[col] = true;
-            let row = row_of[col];
-            let mut delta = inf;
-            let mut next = 0;
-            for j in 1..=cols {
-                if !used[j] {
-                    let cur = cost[row - 1][j - 1] - row_potential[row] - col_potential[j];
-                    if cur < slack[j] {
-                        slack[j] = cur;
-                        way[j] = col;
-                    }
-                    if slack[j] < delta {
-                        delta = slack[j];
-                        next = j;
-                    }
+pub fn assign(costs: &[Vec<(usize, i64)>], alone: i64) -> Vec<Option<usize>> {
+    let columns = costs.iter().flatten().map(|(c, _)| c + 1).max();
+    let columns = columns.unwrap_or_default();
+    let (mut row_potential, mut col_potential) = (vec![0; costs.len()], vec![0; columns]);
+    let (mut given, mut row_of) = (vec![None; costs.len()], vec![None; columns]);
+    // The row each column was last reached from.
+    let mut way = vec![0; columns];
+    for start in 0..costs.len() {
+        // The columns reached and not yet taken, with what more each costs
+        // than the rows and columns of the path already do.
+        let mut slack: BTreeMap<usize, i64> = BTreeMap::new();
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
+        let mut rows = vec![start];
+        let (mut row, mut own) = (start, (i64::MAX, start));
+        let mut freed = loop {
+            for &(col, cost) in costs[row].iter().filter(|(c, _)| !taken.contains(c)) {
+                let more = cost - row_potential[row] - col_potential[col];
+                if slack.get(&col).is_none_or(|had| more < *had) {
+                    slack.insert(col, more);
+                    way[col] = row;
                 }
             }
-            for j in 0..=cols {
-                if used[j] {
-                    row_potential[row_of[j]] += delta;
-                    col_potential[j] -= delta;
-                } else {
-                    slack[j] -= delta;
-                }
+            own = own.min((alone - row_potential[row], row));
+            let next = (slack.iter().map(|(col, more)| (*more, *col)).min())
+                .filter(|(more, _)| *more <= own.0);
+            let delta = next.map_or(own.0, |(more, _)| more);
+            for r in &rows {
+                row_potential[*r] += delta;
             }
-            col = next;
-            if row_of[col] == 0 {
-                break;
+            for c in &taken {
+                col_potential[*c] -= delta;
             }
-        }
-        loop {
-            let next = way[col];
-            row_of[col] = row_of[next];
-            col = next;
-            if col == 0 {
-                break;
-            }
+            slack.values_mut().for_each(|more| *more -= delta);
+            own.0 -= delta;
+            let Some((_, col)) = next else {
+                break given[own.1].take();
+            };
+            let Some(holder) = row_of[col] else {
+                break Some(col);
+            };
+            slack.remove(&col);
+            taken.insert(col);
+            rows.push(holder);
+            row = holder;
+        };
+        while let Some(col) = freed {
+            row_of[col] = Some(way[col]);
+            freed = given[way[col]].replace(col);
         }
     }
-    let mut out = vec![0; rows];
-    for j in 1..=cols {
-        if row_of[j] != 0 {
-            out[row_of[j] - 1] = j - 1;
-        }
-    }
-    out
+    given
 }
 
 /// Letters and digits only, lower-cased and in NFKC, so punctuation,

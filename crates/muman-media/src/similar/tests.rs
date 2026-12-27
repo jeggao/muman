@@ -255,13 +255,41 @@ fn shingles_and_containment() {
 
 #[test]
 fn assign_finds_the_least_sum_and_breaks_ties_alike() {
+    let all = |rows: &[&[i64]]| -> Vec<Vec<(usize, i64)>> {
+        (rows.iter())
+            .map(|r| r.iter().copied().enumerate().collect())
+            .collect()
+    };
+    let columns =
+        |given: Vec<Option<usize>>| -> Vec<usize> { given.into_iter().flatten().collect() };
     assert_eq!(
-        assign(&[vec![4, 1, 3], vec![2, 0, 5], vec![3, 2, 2]]),
+        columns(assign(&all(&[&[4, 1, 3], &[2, 0, 5], &[3, 2, 2]]), 100)),
         [1, 0, 2]
     );
-    assert_eq!(assign(&[vec![9, 1, 9, 9], vec![1, 9, 9, 9]]), [1, 0]);
-    assert_eq!(assign(&[vec![0, 0], vec![0, 0]]), [0, 1]);
-    assert_eq!(assign(&[]), [] as [usize; 0]);
+    assert_eq!(
+        columns(assign(&all(&[&[9, 1, 9, 9], &[1, 9, 9, 9]]), 100)),
+        [1, 0]
+    );
+    assert_eq!(columns(assign(&all(&[&[0, 0], &[0, 0]]), 100)), [0, 1]);
+    assert_eq!(assign(&[], 0), [None; 0]);
+    let rows = [
+        vec![(0, 5)],
+        vec![(0, 3)],
+        vec![(1, 11)],
+        vec![],
+        vec![(1, 10)],
+    ];
+    assert_eq!(assign(&rows, 10), [None, Some(0), None, None, Some(1)]);
+}
+
+#[test]
+fn tens_of_thousands_of_rows_of_a_few_columns_are_assigned_in_one_pass() {
+    let rows: Vec<Vec<(usize, i64)>> = (0..50_000)
+        .map(|r| (0..8).map(|c| (c, 100)).chain([(8 + r, 200)]).collect())
+        .collect();
+    let given = assign(&rows, 500);
+    assert_eq!(given.iter().flatten().filter(|c| **c < 8).count(), 8);
+    assert!(given.iter().all(Option::is_some));
 }
 
 #[test]

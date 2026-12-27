@@ -40,9 +40,9 @@
 //! writes, would otherwise take a time growing with the square of its
 //! length: forty thousand names and skips took 35 s.
 //!
-//! A file of more than `MOST_SONGS` songs is refused: its songs are matched
-//! to the library's all at once, over a table of their number squared, and
-//! forty thousand, half a megabyte of them, would take ten gigabytes.
+//! A file of more than `MOST_SONGS` songs is refused, far beyond what
+//! `beet export` writes for any library: each is held against every song
+//! listed, so a file of millions of `{"title":"a"}` would never be done.
 
 use std::path::Path;
 
@@ -115,7 +115,7 @@ const MOST_NAMES: usize = 256;
 const MOST_SKIPPED: usize = 64;
 
 /// The most songs a JSON file holds the tags of, as the module says.
-const MOST_SONGS: usize = 10_000;
+const MOST_SONGS: usize = 100_000;
 
 const MORE_SKIPPED: &str = "more names, past these";
 
@@ -1022,11 +1022,11 @@ mod tests {
     #[test]
     fn a_file_of_more_songs_than_are_matched_at_once_is_refused() {
         let listed = |n: usize| format!("[{}{{}}]", r#"{"title":"Copper Moth"},"#.repeat(n - 1));
-        let sheet = read(Path::new("a.json"), &listed(10_000)).unwrap();
-        assert_eq!(sheet.tracks.len(), 10_000);
-        let why = read(Path::new("a.json"), &listed(10_001)).unwrap_err();
+        let sheet = read(Path::new("a.json"), &listed(10_001)).unwrap();
+        assert_eq!(sheet.tracks.len(), 10_001);
+        let why = read(Path::new("a.json"), &listed(100_001)).unwrap_err();
         assert!(
-            format!("{why:#}").contains("of more than 10000 songs"),
+            format!("{why:#}").contains("of more than 100000 songs"),
             "{why:#}"
         );
     }

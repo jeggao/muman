@@ -569,6 +569,36 @@ fn a_cue_sheet_tags_each_song_its_tracks_are() {
 }
 
 #[test]
+fn an_export_of_another_library_tags_the_one_song_it_shares() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather", "Copper Moth"]);
+    let mut songs: Vec<serde_json::Value> = (0..200)
+        .map(|n| serde_json::json!({"title": format!("Quay {n}"), "artist": "Kiri Hoshino"}))
+        .collect();
+    let shared = serde_json::json!({
+        "title": "Copper Moth", "artist": "Marlo Venn", "genre": "Chamber Pop",
+    });
+    songs.insert(150, shared);
+    let export = s.written(
+        "dl/export.json",
+        &serde_json::Value::from(songs).to_string(),
+    );
+    let (ok, text) = s.run(&fake, &["add", "-y", &export]);
+    assert!(ok, "{text}");
+    let genre = |song| {
+        let tags = s.song_with(song).tags;
+        tags.into_iter().find(|(k, _)| k == "genre").map(|(_, v)| v)
+    };
+    assert_eq!(
+        genre("Copper Moth"),
+        Some(vec!["Chamber Pop".to_string()]),
+        "{text}"
+    );
+    assert_eq!(genre("Lantern Weather"), None, "{text}");
+}
+
+#[test]
 fn a_cue_sheet_retags_the_songs_its_file_lines_name() {
     let s = Setup::new();
     let fake = library();
