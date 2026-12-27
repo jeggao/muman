@@ -824,3 +824,30 @@ fn a_dictionary_naming_a_key_twice_refuses_the_torrent() {
     let unsorted = [b"d4:info".to_vec(), raw, b"1:ai1e4:datai1ee".to_vec()].concat();
     assert!(Metainfo::read(&unsorted).is_ok(), "out of order is read");
 }
+
+#[test]
+fn a_torrent_s_trackers_are_kept_to_what_a_real_one_names() {
+    let named = |n: usize| -> Vec<String> {
+        (0..n)
+            .map(|n| format!("udp://tracker{n}.example:1337/announce"))
+            .collect()
+    };
+    let read = |trackers: &[String]| {
+        let trackers: Vec<&str> = trackers.iter().map(String::as_str).collect();
+        let of_file = Metainfo::read(&torrent(album_v1(), &trackers).0).unwrap();
+        let link = format!(
+            "magnet:?xt=urn:btih:{}&tr={}",
+            "a".repeat(40),
+            trackers.join("&tr=")
+        );
+        assert_eq!(Magnet::parse(&link).unwrap().trackers, of_file.trackers);
+        of_file.trackers
+    };
+    assert_eq!(read(&named(200)), named(200));
+    assert_eq!(read(&named(5000)), named(MOST_TRACKERS));
+    let long = format!("udp://{}.example/", "x".repeat(5000));
+    assert_eq!(
+        read(&[long, "udp://tracker.example:1".into()]),
+        ["udp://tracker.example:1"]
+    );
+}

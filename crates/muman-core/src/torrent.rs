@@ -50,7 +50,7 @@
 //! costs time, not memory, and once for all the files that share it
 //! ([`whole`]). Nor does it hold more values than libtorrent reads, or a
 //! name or path longer than a system takes: each is refused before it is
-//! kept.
+//! kept. Of its trackers, no more are kept than a real one names.
 //!
 //! Of a torrent's files, muman fetches its songs and what they bring
 //! ([`selected`]): each `.lrc` and picture named as a song file is, and
@@ -98,6 +98,14 @@ const MOST_VALUES: usize = 3_000_000;
 /// `PATH_MAX`, past which no client keeps a file. The song list holds
 /// both, and every command reads them again.
 const LONGEST_PATH: usize = 4096;
+
+/// The most trackers of a torrent, or of a magnet link, that are kept.
+/// Public torrents list a hundred or so; each is recorded in the song
+/// list, which every command reads.
+const MOST_TRACKERS: usize = 256;
+
+/// The longest address of a tracker kept, a personal key in it counted.
+const LONGEST_TRACKER: usize = 1024;
 
 /// The longest piece read: libtorrent's, 2^15 - 1 blocks of 16 KiB.
 const MAX_PIECE: u64 = ((1 << 15) - 1) * V2_MIN_PIECE;
@@ -247,7 +255,7 @@ impl Metainfo {
         if let Some(url) = get(&top, "announce").and_then(Value::text) {
             trackers.push(url);
         }
-        dedup(&mut trackers);
+        keep_trackers(&mut trackers);
         Ok(Self {
             v1,
             v2,
@@ -722,6 +730,14 @@ fn dedup(list: &mut Vec<String>) {
     list.retain(|t| seen.insert(t.clone()));
 }
 
+/// `trackers`, each once, cut to those [`MOST_TRACKERS`] and
+/// [`LONGEST_TRACKER`] allow.
+fn keep_trackers(trackers: &mut Vec<String>) {
+    trackers.retain(|t| t.len() <= LONGEST_TRACKER);
+    dedup(trackers);
+    trackers.truncate(MOST_TRACKERS);
+}
+
 /// A torrent songs list files of, as `[torrents."<hash>"]` records it:
 /// what fetches it again where the store has lost its metainfo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -793,7 +809,7 @@ impl Magnet {
             magnet.v1.is_some() || magnet.v2.is_some(),
             "`{link}` names no torrent: it has no `xt=urn:btih:` or `xt=urn:btmh:`"
         );
-        dedup(&mut magnet.trackers);
+        keep_trackers(&mut magnet.trackers);
         Ok(magnet)
     }
 
