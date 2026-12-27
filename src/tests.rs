@@ -7121,6 +7121,25 @@ fn a_purge_spares_what_a_removed_song_lists_so_that_restore_gets_it_whole() {
     assert!(s.songs().iter().any(|k| k.contains(&record)), "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_purge_keeps_a_fetched_source_a_link_in_the_home_leads_to() {
+    let s = Setup::new();
+    let mine = s.file("mine/vid00000001.mkv");
+    s.written(
+        "home/songs.toml",
+        "version = 4\n[[song]]\nsources = [\"youtube.com:vid00000001\"]\n",
+    );
+    let store = s.dir.path().join("home/sources/yt-dlp");
+    std::fs::create_dir_all(&store).unwrap();
+    std::os::unix::fs::symlink(s.dir.path().join("mine"), store.join("youtube.com")).unwrap();
+    let purge = ["remove", "-y", "--purge", "youtube.com:vid00000001"];
+    let (_, text) = s.run(&flacs(), &purge);
+    assert!(Path::new(&mine).exists(), "{text}");
+    assert!(text.contains("which a link leads to"), "{text}");
+    assert_eq!(s.songs().len(), 0, "{text}");
+}
+
 #[test]
 fn undo_of_a_purge_waits_for_the_file_of_your_own_back_from_the_trash() {
     let s = Setup::new();

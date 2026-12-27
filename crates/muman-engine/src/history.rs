@@ -419,9 +419,10 @@ pub(crate) fn kept_any(home: &Path) -> bool {
 /// its record a file of its own or none yet: a link in place of either is
 /// none of muman's, as the module's docs say.
 fn made_here(dir: &Path) -> bool {
+    let record = std::fs::symlink_metadata(dir.join(RECORD));
     named_by_a_run(dir)
         && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
-        && !linked(dir, Path::new(RECORD))
+        && !record.is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Whether `dir` is named as [`Run::begin_from`] names a run's folder. The
@@ -435,22 +436,12 @@ fn named_by_a_run(dir: &Path) -> bool {
         && (parts.iter()).all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether `rel` in a run's folder `dir`, or a folder it is in there, is a
-/// link.
-fn linked(dir: &Path, rel: &Path) -> bool {
-    let mut at = dir.to_path_buf();
-    rel.components().any(|part| {
-        at.push(part);
-        std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
-    })
-}
-
 /// The file a run kept of the library's `rel` in `folder` of its folder
 /// `dir`, while it is there and no link leads to it.
 fn kept_file(dir: &Path, folder: &str, rel: &Path) -> Option<PathBuf> {
-    let inside = Path::new(folder).join(rel);
-    let file = dir.join(&inside);
-    (file.exists() && !linked(dir, &inside)).then_some(file)
+    let file = dir.join(folder).join(rel);
+    let plain = std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
+    (plain && !atomic::through_link(dir, &file)).then_some(file)
 }
 
 /// The runs kept, oldest first.
@@ -850,9 +841,8 @@ impl Run {
         if mine > budget {
             return Ok(());
         }
-        let inside = Path::new(if freeing { FREED } else { FILES }).join(rel);
-        let to = self.dir.join(&inside);
-        if linked(&self.dir, inside.parent().unwrap_or(Path::new(""))) {
+        let to = self.dir.join(if freeing { FREED } else { FILES }).join(rel);
+        if atomic::through_link(&self.dir, &to) {
             anyhow::bail!(
                 "a folder it keeps {} in is a link",
                 crate::relpath::show(rel)
@@ -2044,10 +2034,11 @@ fn copies_said(dirs: &Dirs, record: &Record) -> Vec<String> {
         let Copy::At(copy) = copies.find(rel, digest) else {
             continue;
         };
-        let how = if as_copied(&copy, digest) {
-            "deleted"
-        } else {
-            "changed since, moved to the trash"
+        let how = match Taken::of(dirs, &copy, digest) {
+            Taken::Deleted => "deleted",
+            Taken::Trashed if digest.is_empty() => "made as it stopped, moved to the trash",
+            Taken::Trashed => "changed since, moved to the trash",
+            Taken::Left => "left, as a link leads to it",
         };
         let shown = copy.strip_prefix(&dirs.home).unwrap_or(&copy);
         lines.push(format!(
@@ -2100,10 +2091,15 @@ impl Copies {
     }
 
     /// Where the copy at `rel` under the home, of `digest` as copied, is:
-    /// at its path, else the one loose file holding every byte of it.
+    /// at its path, else the one loose file holding every byte of it. `add`
+    /// copies into the sources alone, so a record naming a file anywhere
+    /// else names none.
     fn find(&self, rel: &Path, digest: &str) -> Copy {
         let at = self.home.join(rel);
-        if at.exists() {
+        if !in_sources(&self.home, &at) {
+            return Copy::Gone;
+        }
+        if at.is_file() {
             return Copy::At(at);
         }
         if digest.is_empty() || !at.starts_with(&self.manual) {
@@ -2164,8 +2160,10 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
             // Stopped before its copy was whole: only the part is there.
             Copy::Gone if digest.is_empty() => {
                 let copy = dirs.home.join(rel);
-                crate::given::clear_parts_of(&copy);
-                emptied(&copy);
+                if in_sources(&dirs.home, &copy) {
+                    crate::given::clear_parts_of(&copy);
+                    emptied(&copy);
+                }
                 continue;
             }
             Copy::Gone => {
@@ -2193,27 +2191,74 @@ fn take_out_copies<W: Write>(dirs: &Dirs, record: &Record, out: &mut W) -> Resul
                 continue;
             }
         };
-        // No digest: the run stopped as it copied, so what is there is
-        // its copy, whole or not.
-        if digest.is_empty() || as_copied(&copy, digest) {
-            std::fs::remove_file(&copy).with_context(|| format!("deleting {}", copy.display()))?;
-            crate::ui::info(
-                out,
-                &format!("Deleted the copy the run made: {}", copy.display()),
-            )?;
-        } else {
-            to_trash(&copy).with_context(|| format!("moving {} to the trash", copy.display()))?;
-            crate::ui::info(
+        match Taken::of(dirs, &copy, digest) {
+            Taken::Deleted => {
+                std::fs::remove_file(&copy)
+                    .with_context(|| format!("deleting {}", copy.display()))?;
+                crate::ui::info(
+                    out,
+                    &format!("Deleted the copy the run made: {}", copy.display()),
+                )?;
+            }
+            // One the trash does not take stays, as the undo must end.
+            Taken::Trashed => match to_trash(&copy) {
+                Ok(()) => crate::ui::info(
+                    out,
+                    &format!(
+                        "Moved the copy the run made to the trash: {}",
+                        copy.display()
+                    ),
+                )?,
+                Err(e) => crate::ui::warning(
+                    out,
+                    &format!(
+                        "Left, as it could not be moved to the trash: {}: {e}",
+                        copy.display()
+                    ),
+                )?,
+            },
+            Taken::Left => crate::ui::warning(
                 out,
                 &format!(
-                    "Moved the copy the run made, changed since, to the trash: {}",
+                    "Left, as a link leads to it and it is not the copy the run made: {}",
                     copy.display()
                 ),
-            )?;
+            )?,
         }
         emptied(&copy);
     }
     Ok(())
+}
+
+/// Whether `file` is in the sources of the home `home`.
+fn in_sources(home: &Path, file: &Path) -> bool {
+    file.starts_with(home.join("sources"))
+}
+
+/// What undoing a run does with the file at `copy`, one the record says
+/// the run copied there with `digest`, none for one it was stopped at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Deleted, its bytes the copy's.
+    Deleted,
+    /// To the trash: changed since, or, with no digest, muman's by the
+    /// record alone.
+    Trashed,
+    /// Left where it is, as a link in the home leads to it and its bytes
+    /// are not the copy's: the user's own, whatever the record says.
+    Left,
+}
+
+impl Taken {
+    fn of(dirs: &Dirs, copy: &Path, digest: &str) -> Self {
+        if as_copied(copy, digest) {
+            Self::Deleted
+        } else if atomic::through_link(&dirs.home, copy) {
+            Self::Left
+        } else {
+            Self::Trashed
+        }
+    }
 }
 
 /// Whether `file` holds the bytes it was copied with.
@@ -2508,6 +2553,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_copy_not_told_by_its_bytes_is_left_where_a_link_leads_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (linked, inside) = ("sources/manual/added/x.flac", "sources/manual/y.flac");
+        let json = serde_json::json!({
+            "version": VERSION, "complete": false,
+            "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+            "touched": [], "kept": [], "copied": {linked: "", inside: ""},
+        });
+        let d = handed_over(dir.path(), &json, &[]);
+        let mine = dir.path().join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(d.manual()).unwrap();
+        std::fs::write(mine.join("x.flac"), "mine").unwrap();
+        std::fs::write(d.home.join(inside), "copied").unwrap();
+        std::os::unix::fs::symlink(&mine, d.manual().join("added")).unwrap();
+        let mut out = Vec::new();
+        let planned = plan(&d).unwrap();
+        let said = planned.lines().join("\n");
+        undo(&d, planned, &mut out).unwrap().finish().unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(mine.join("x.flac").exists(), "{said}\n{out}");
+        assert!(said.contains("left, as a link leads to it"), "{said}");
+        assert!(out.contains("Left, as a link leads to it"), "{out}");
+        assert!(!d.home.join(inside).exists(), "a copy in the home goes");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_linked_history_folder_loses_nothing_no_run_made() {
         let dir = tempfile::tempdir().unwrap();
         let (d, _) = library(dir.path());
@@ -2526,6 +2599,40 @@ mod tests {
             assert!(mine.join(folder).join("one.odt").exists(), "{folder}");
         }
         assert_eq!(runs(&d.home).unwrap().len(), 2, "kept on another disk");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_the_record_alone_claims_is_never_deleted() {
+        let outside = ["x/letter.odt", "sources/manual/added/letter.odt"];
+        for (name, digest, undoing, goes_on) in [
+            (outside[0], "", true, false),
+            (outside[0], "", false, true),
+            (outside[0], "0000", true, false),
+            (outside[1], "0000", false, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let json = serde_json::json!({
+                "version": VERSION, "complete": false, "undoing": undoing,
+                "songs_before": "version = 1\n", "songs_after": "version = 1\n",
+                "touched": [], "kept": [], "copied": {name: digest},
+            });
+            let d = handed_over(dir.path(), &json, &[]);
+            let mine = dir.path().join("mine");
+            std::fs::create_dir_all(&mine).unwrap();
+            std::fs::write(mine.join("letter.odt"), "mine").unwrap();
+            let link = d.home.join(name);
+            std::fs::create_dir_all(link.parent().unwrap().parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&mine, link.parent().unwrap()).unwrap();
+            if goes_on {
+                Run::begin(&d.home).unwrap().finish(&d.home).unwrap();
+            }
+            let undone = plan(&d).and_then(|p| undo(&d, p, &mut Vec::new()));
+            assert!(
+                mine.join("letter.odt").exists(),
+                "{name} {digest:?}: {undone:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

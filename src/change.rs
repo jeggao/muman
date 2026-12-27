@@ -343,6 +343,13 @@ pub fn remove<R: crate::runner::Runner, W: Write>(
                     continue;
                 }
                 for source in store_files(&store, key) {
+                    if !own && crate::atomic::through_link(&dirs.home, &source) {
+                        crate::ui::line(
+                            out,
+                            &format!("    keeps {}, which a link leads to", source.display()),
+                        )?;
+                        continue;
+                    }
                     let how = if own { "trashes" } else { "deletes" };
                     crate::ui::line(out, &format!("    {how} {}", source.display()))?;
                     if own && let Ok(rel) = source.strip_prefix(dirs.manual()) {
