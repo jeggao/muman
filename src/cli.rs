@@ -8,11 +8,12 @@
 //! for the width (`laid_out`); [`command`] does both for `run`, while
 //! the generated reference reads [`Cli`] as written.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::builder::styling::{AnsiColor, Effects, Styles};
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueHint};
 use clap_complete::{Generator, Shell};
 
 /// Help's colors, those of `ui::Style`: a heading as a success, what is
@@ -697,6 +698,38 @@ pub fn command() -> clap::Command {
     painted(Cli::command(), help_width())
 }
 
+/// The command line `args`, the program's name first, or clap's error,
+/// which repeats an argument as it was given. A file's name a shell's `*`
+/// gave may hold what a terminal acts on, or a line break to start a line
+/// as if muman wrote it, so arguments holding either are read again as
+/// they are shown, for the error to say those.
+pub fn read(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let parsed = |args: &[OsString]| {
+        command()
+            .try_get_matches_from(args)
+            .and_then(|m| Cli::from_arg_matches(&m))
+            .map_err(|e| e.format(&mut command()))
+    };
+    let shown = |arg: &OsString| -> Option<OsString> {
+        let given = arg.to_string_lossy();
+        let shown = crate::ui::inline(&crate::ui::printable(&given)).into_owned();
+        (shown != given).then(|| shown.into())
+    };
+    parsed(args).map_err(|e| {
+        if args.iter().all(|a| shown(a).is_none()) {
+            return e;
+        }
+        let args: Vec<OsString> = args
+            .iter()
+            .map(|a| shown(a).unwrap_or_else(|| a.clone()))
+            .collect();
+        parsed(&args).err().unwrap_or_else(|| {
+            let why = "an argument holds a character a terminal acts on";
+            command().error(e.kind(), why)
+        })
+    })
+}
+
 /// Write `shell`'s completion script to `out`.
 ///
 /// It is made from [`Cli`] as written, not from [`command`]: zsh, fish
@@ -895,6 +928,25 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("muman").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn an_argument_that_does_not_read_is_said_without_what_a_terminal_acts_on() {
+        for args in [
+            &["add", "--\u{1b}]52;c;eA\u{7}\nDeleted 40 songs.flac"][..],
+            &["export", "-o", "a", "--max-size", "\u{1b}[2J"],
+            &["export", "-o", "a", "--codec", "\u{9b}2J"],
+            &["\u{1b}[2J"],
+        ] {
+            let args = ["muman"].iter().chain(args).map(OsString::from);
+            let e = read(&args.collect::<Vec<_>>()).unwrap_err();
+            let said = e.render().ansi().to_string();
+            let acts = ["\u{1b}]", "\u{7}", "\u{1b}[2J", "\u{9b}", "\nDeleted"];
+            assert!(!acts.iter().any(|a| said.contains(a)), "{said:?}");
+            assert_eq!(e.exit_code(), 2);
+        }
+        let e = read(&["muman".into(), "--nothing".into()]).unwrap_err();
+        assert!(e.render().to_string().contains("--nothing"));
     }
 
     #[test]

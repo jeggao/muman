@@ -118,7 +118,6 @@ use std::time::Duration;
 
 use crate::http::{HttpTransport, UreqTransport};
 use anyhow::{Context, Result};
-use clap::FromArgMatches;
 
 use crate::atomic::Lock;
 use crate::cli::{Cli, Command, Matching};
@@ -212,11 +211,8 @@ fn stop_on_signals() {
 #[expect(clippy::disallowed_methods)]
 pub fn run() -> ExitCode {
     stop_on_signals();
-    let cli = cli::command()
-        .try_get_matches()
-        .and_then(|m| Cli::from_arg_matches(&m))
-        .map_err(|e| e.format(&mut cli::command()))
-        .unwrap_or_else(|e| e.exit());
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let cli = cli::read(&args).unwrap_or_else(|e| e.exit());
     if let Command::Completions { shell } = cli.command {
         return completions(shell);
     }
