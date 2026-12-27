@@ -11,21 +11,44 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: write
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
+  # Runs Nix's installer and the newest nixpkgs, so its token may only
+  # read; the next job takes flake.lock from it and nothing else.
   update:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       - run: nix flake update
       - run: nix flake check -L
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flake-lock
+          path: flake.lock
+          if-no-files-found: error
+
+  pull-request:
+    needs: update
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: flake-lock
+          path: ${{ runner.temp }}/lock
+      - run: cp "$RUNNER_TEMP/lock/flake.lock" flake.lock
       - id: pr
         uses: peter-evans/create-pull-request@v8
         with:
+          add-paths: flake.lock
           branch: deps/flake-lock
           title: "deps: update flake.lock"
           commit-message: |
