@@ -735,7 +735,7 @@ pub fn metainfos<R: Runner, W: Write>(
             let ended = n.map_or(Ended::Failed, |n| ended[n]);
             let saved = places.partial.join(format!("{v1}.torrent"));
             let bytes = (ended == Ended::Finished)
-                .then(|| std::fs::read(&saved).ok())
+                .then(|| crate::given::read(&saved, crate::given::MOST_READ).ok())
                 .flatten();
             bytes.ok_or_else(|| {
                 format!(
@@ -1156,7 +1156,7 @@ fn read_kept(
 ) -> Result<Metainfo> {
     let kept = crate::store::metainfo_path(places.store, hash);
     let bytes = match asked {
-        None => std::fs::read(&kept).with_context(|| format!("reading {}", kept.display()))?,
+        None => crate::given::read(&kept, crate::given::MOST_READ)?,
         Some(Ok(bytes)) => {
             keep_metainfo(places.store, hash, bytes)?;
             bytes.clone()
@@ -1406,6 +1406,22 @@ mod tests {
             "Download aborted. URI=https://tracker.example:8443/… then udp://tracker.example:6969, \
              magnet:?xt=urn:btih:0123"
         );
+    }
+
+    #[test]
+    fn a_kept_metainfo_longer_than_any_real_one_is_refused_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = options();
+        let places = Places {
+            store: dir.path(),
+            partial: dir.path(),
+            options: &options,
+        };
+        let hash = "a".repeat(40);
+        let kept = std::fs::File::create(crate::store::metainfo_path(dir.path(), &hash)).unwrap();
+        kept.set_len(crate::given::MOST_READ + 1).unwrap();
+        let refused = format!("{:#}", read_kept(&places, &hash, None).unwrap_err());
+        assert!(refused.contains("holds more than"), "{refused}");
     }
 
     #[test]
