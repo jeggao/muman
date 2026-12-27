@@ -137,14 +137,24 @@ fn login(url: &str) -> &str {
     &host[..host.rfind('@').map_or(0, |at| at + 1)]
 }
 
+/// The least a value of a query runs to for [`hidden`] to cut it alone: a
+/// key is longer, and what is shorter may stand in a page's own words.
+const KEY_LENGTH: usize = 12;
+
 /// `text` with the login and the query of `url` left out wherever they
-/// appear.
+/// appear, and each long value of the query, which a page may repeat
+/// escaped in its own way.
 fn hidden(url: &str, text: &str) -> String {
     let query = &url[url.find(['?', '#']).unwrap_or(url.len())..];
-    [query, login(url)]
+    let text = [query, login(url)]
         .into_iter()
         .filter(|secret| !secret.is_empty())
-        .fold(text.to_string(), |text, secret| text.replace(secret, ""))
+        .fold(text.to_string(), |text, secret| text.replace(secret, ""));
+    query
+        .split(['?', '&', '#'])
+        .filter_map(|pair| Some(pair.split_once('=')?.1))
+        .filter(|value| value.len() >= KEY_LENGTH)
+        .fold(text, |text, value| text.replace(value, "…"))
 }
 
 /// `text` as a program or a server wrote it, each `scheme://` address in
@@ -255,9 +265,11 @@ impl HttpTransport for UreqTransport {
                 .limit(ERROR_READ)
                 .read_to_vec()
                 .unwrap_or_default();
+            // Before it is cut short, which may leave the start of a key.
+            let body = hidden(url, &String::from_utf8_lossy(&body));
             return Err(TransportError::Status {
                 code,
-                body: excerpt(&body),
+                body: excerpt(body.as_bytes()),
                 retry_after,
             });
         }
@@ -1108,6 +1120,20 @@ mod tests {
         assert_eq!(
             format!("{e:#}"),
             "http://lyrics.test/a: transport: cut off reading http://lyrics.test/a"
+        );
+    }
+
+    #[test]
+    fn a_page_that_repeats_the_query_in_its_own_way_shows_no_key_of_it() {
+        let e = TransportError::Status {
+            code: 404,
+            body: "no page /get?id=7&amp;passkey=0123456789abcdef here".into(),
+            retry_after: None,
+        };
+        let url = "https://files.example/get?id=7&passkey=0123456789abcdef";
+        assert_eq!(
+            e.hiding(url).to_string(),
+            "status 404: no page /get?id=7&amp;passkey=… here"
         );
     }
 
