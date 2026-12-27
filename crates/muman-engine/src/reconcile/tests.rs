@@ -1657,6 +1657,7 @@ fn an_empty_or_unfinished_file_is_written_again() {
 
     let mut state = State::load(&h.dirs.home).unwrap();
     state.outputs.get_mut(&rel).unwrap().stamp = None;
+    state.mark_claims(&h.dirs);
     state.save(&h.dirs.home).unwrap();
     std::fs::write(h.lib(&rel.to_string_lossy()), "").unwrap();
     let fake = infos(&["aaaaaaaaaaa"]);
