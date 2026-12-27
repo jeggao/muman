@@ -358,14 +358,22 @@ fn wal(conn: &Connection, wait: Duration) -> Result<()> {
 }
 
 /// The schema of the store `file` that `tx` reads, 0 for one not yet
-/// made; refused when another application's or newer than [`SCHEMA`].
+/// made; refused when another application's or newer than [`SCHEMA`], or
+/// when it holds a trigger or a view, which muman makes none of: one in a
+/// store from someone else writes rows of its own beside muman's, or
+/// makes them without end.
 /// Read in one transaction, so another opener making the store meanwhile
 /// is seen as it was before or after, never halfway.
 fn schema(tx: &Transaction<'_>, file: &Path) -> Result<i32> {
     let id: i32 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-    if id != APPLICATION_ID && (id != 0 || version != 0 || tables != 0) {
+    let count = |of: &str| -> Result<i64> {
+        let found = format!("SELECT count(*) FROM sqlite_schema WHERE {of}");
+        Ok(tx.query_row(&found, [], |r| r.get(0))?)
+    };
+    let tables = count("true")?;
+    let others = count("type NOT IN ('table', 'index')")?;
+    if others != 0 || (id != APPLICATION_ID && (id != 0 || version != 0 || tables != 0)) {
         bail!("{} is not muman's state", file.display());
     }
     if version > SCHEMA {
@@ -1114,6 +1122,23 @@ mod tests {
         drop(conn);
         let e = Db::open(other.path(), WAIT).err().unwrap();
         assert!(format!("{e:#}").contains("is not muman's state"), "{e:#}");
+    }
+
+    #[test]
+    fn a_store_that_would_write_rows_of_its_own_is_refused() {
+        for made in [
+            "CREATE TRIGGER more AFTER INSERT ON listed BEGIN \
+             INSERT INTO outputs VALUES ('A/x.flac', '{\"sources\":[]}', x''); END",
+            "DROP TABLE listed; CREATE VIEW listed AS WITH RECURSIVE n(key) AS \
+             (SELECT 'manual:a.flac' UNION ALL SELECT key FROM n) SELECT key FROM n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open(dir.path(), WAIT).unwrap();
+            db.conn.execute_batch(made).unwrap();
+            drop(db);
+            let e = Db::open(dir.path(), WAIT).err().expect(made);
+            assert!(format!("{e:#}").contains("is not muman's state"), "{e:#}");
+        }
     }
 
     #[test]
