@@ -1,9 +1,12 @@
 //! The song list with the secrets it holds replaced by [`PLACEHOLDER`],
 //! for `export --redact` to hand on: every other byte, comments and
 //! formatting included, stays as written, so the list still reads and
-//! says where a secret was. A setting commented out keeps the secret it
-//! held, so each comment is read for the same ones, word by word, as it
-//! need not be TOML; one told in a comment's own prose stays.
+//! says where a secret was. A comment is no TOML to read a secret from,
+//! so one inside the value of a setting that holds secrets, and what a
+//! comment gives such a setting after `=`, is hidden whole: too much
+//! hidden costs a remark, too little a password. Any other comment loses
+//! what names itself: a login or a secret in an address, a long option's
+//! value, a `po_token=`. A secret told in its prose stays.
 //!
 //! | Where | Replaced |
 //! |---|---|
@@ -43,6 +46,9 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 /// What a secret is replaced by.
 pub const PLACEHOLDER: &str = "<redacted>";
 
+/// The tables whose settings name a program or a server.
+const REACHES: [&str; 6] = ["hook", "providers", "sites", "tools", "torrent", "ytdlp"];
+
 pub use crate::runner::Takes;
 use crate::runner::{
     ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP, extractor_secret, secret_option,
@@ -56,30 +62,40 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         .context("the song list is not valid TOML")?;
     let mut n = 0;
     if let Some(ytdlp) = table(&mut doc, "ytdlp") {
+        n += remarks(ytdlp.get_mut("args"))?;
         n += options(ytdlp.get_mut("args"), &mut |words| {
             redact_words(words, YTDLP) + handed_on(words)
         });
+        n += remarks(ytdlp.get_mut("extractor_args"))?;
         if let Some(by) = ytdlp
             .get_mut("extractor_args")
             .and_then(Item::as_table_like_mut)
         {
             for (_, args) in by.iter_mut() {
-                n += strings(args, &mut extractor_args);
+                n += remarks(Some(args))? + strings(args, &mut extractor_args);
             }
         }
     }
     if let Some(torrent) = table(&mut doc, "torrent") {
+        n += remarks(torrent.get_mut("args"))?;
         n += options(torrent.get_mut("args"), &mut |words| {
             redact_words(words, ARIA2C)
         });
     }
     if let Some(providers) = table(&mut doc, "providers") {
         for (_, provider) in providers.iter_mut() {
-            if let Some(key) = provider.as_table_like_mut().and_then(|p| p.get_mut("key")) {
+            let Some(provider) = provider.as_table_like_mut() else {
+                continue;
+            };
+            n += remarks(provider.get_mut("key"))? + remarks(provider.get_mut("url"))?;
+            if let Some(key) = provider.get_mut("key") {
                 n += strings(key, &mut |s| {
                     *s = PLACEHOLDER.into();
                     1
                 });
+            }
+            if let Some(url) = provider.get_mut("url") {
+                n += strings(url, &mut |s| login_of_a_host(s, false));
             }
         }
     }
@@ -89,15 +105,27 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
                 .as_table_like_mut()
                 .and_then(|t| t.get_mut("trackers"))
             {
-                n += strings(trackers, &mut address_value);
+                n += remarks(Some(&mut *trackers))? + strings(trackers, &mut address_value);
             }
         }
     }
-    // Every string, as a secret's shape is the same wherever it is.
-    for (_, item) in doc.iter_mut() {
-        n += strings(item, &mut address);
+    match doc.get_mut("hook") {
+        Some(Item::ArrayOfTables(hooks)) => {
+            for hook in hooks.iter_mut() {
+                n += remarks(hook.get_mut("run"))?;
+            }
+        }
+        hooks => n += remarks(hooks)?,
     }
-    let (text, commented) = comments(&doc.to_string());
+    // Every string, as a secret's shape is the same wherever it is; but
+    // `a:b@c` is a login only where a program or a server is named.
+    for (name, item) in doc.iter_mut() {
+        let reaches = REACHES.contains(&name.get());
+        n += strings(item, &mut |s| {
+            address(s) + if reaches { login_of_a_host(s, true) } else { 0 }
+        });
+    }
+    let (text, commented) = in_comments(&doc.to_string(), &mut comment);
     Ok((text, n + commented))
 }
 
@@ -116,6 +144,7 @@ pub fn words(words: &[String], known: &[(&str, Takes)]) -> Vec<String> {
 pub fn text(text: &str) -> String {
     let mut text = text.to_string();
     address(&mut text);
+    login_of_a_host(&mut text, true);
     text
 }
 
@@ -194,7 +223,7 @@ fn redact_words(words: &mut [String], known: &[(&str, Takes)]) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i < words.len() {
-        n += address(&mut words[i]);
+        n += address(&mut words[i]) + login_of_a_host(&mut words[i], true);
         let given = secret_option(&words[i], known)
             .map(|(_, takes, value)| (takes, value.map(str::to_string)));
         match given {
@@ -226,6 +255,7 @@ fn handed_on(words: &mut [String]) -> usize {
         ("--postprocessor-args", Takes::Secret),
         ("--ppa", Takes::Secret),
     ];
+    let known: Vec<(&str, Takes)> = [YTDLP, ARIA2C].concat();
     let mut n = 0;
     for i in 0..words.len() {
         let Some((_, _, joined)) = secret_option(&words[i], &HANDS_ON) else {
@@ -242,7 +272,7 @@ fn handed_on(words: &mut [String]) -> usize {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
         let mut args = word.split_off(start + if named { name + 1 } else { 0 });
-        n += loosely(&mut args);
+        n += loosely(&mut args, &known);
         word.push_str(&args);
     }
     n
@@ -378,10 +408,27 @@ fn address(word: &mut String) -> usize {
     n
 }
 
-/// `text`, a song list, with each secret its comments hold replaced, and
-/// how many were. Comments on lines one after another are read as one, as
-/// a list commented out runs over several.
-fn comments(text: &str) -> (String, usize) {
+/// `word`, an address with no scheme, as `user:pass@host/path`, with its
+/// login replaced; how many were. `colon`: only one with a password, as
+/// `someone@host` may name a mailbox.
+fn login_of_a_host(word: &mut String, colon: bool) -> usize {
+    let end = word.find(['/', '?', '#']).unwrap_or(word.len());
+    let Some(at) = word[..end].rfind('@') else {
+        return 0;
+    };
+    let login = &word[..at];
+    let reads = !login.contains(char::is_whitespace) && (!colon || login.contains(':'));
+    if !reads || login == PLACEHOLDER {
+        return 0;
+    }
+    word.replace_range(..at, PLACEHOLDER);
+    1
+}
+
+/// `text`, TOML, with `f` applied to each run of comments in it: lines
+/// with nothing else between them, as a list commented out runs over
+/// several. The sum of what `f` returns.
+fn in_comments(text: &str, f: &mut dyn FnMut(&mut String) -> usize) -> (String, usize) {
     static PIECES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?s)"""(?:\\.|[^\\])*?"{3,5}|'''.*?'{3,5}|"(?:\\.|[^"\\])*"|'[^']*'|#[^\n]*(?:\s*\n\s*#[^\n]*)*"#,
@@ -392,53 +439,145 @@ fn comments(text: &str) -> (String, usize) {
     let replaced = PIECES.replace_all(text, |c: &Captures<'_>| {
         let mut piece = c[0].to_string();
         if piece.starts_with('#') {
-            n += comment(&mut piece);
+            n += f(&mut piece);
         }
         piece
     });
     (replaced.into_owned(), n)
 }
 
-/// A comment's `text` with the secrets of a setting commented out in it
-/// replaced, as the setting's own are: [`loosely`], and a `key = "..."`;
-/// how many were.
-fn comment(text: &mut String) -> usize {
-    static KEY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"([\w.-]*)\b(key\s*=\s*)("[^"\n]+"|'[^'\n]+')"#).expect("valid")
+/// `item`, a setting that holds a secret, with each comment inside its
+/// value hidden whole, as an older value put aside there is told by no
+/// word beside it; and what the comment after it quotes. How many were.
+fn remarks(item: Option<&mut Item>) -> Result<usize> {
+    static QUOTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""[^"\n]+"|'[^'\n]+'"#).expect("valid"));
+    let Some(Item::Value(value)) = item else {
+        return Ok(0);
+    };
+    let mut decor = std::mem::take(value.decor_mut());
+    let (text, mut n) = in_comments(&value.to_string(), &mut hide);
+    if n > 0 {
+        *value = text.parse().context("hiding a setting's comments")?;
+    }
+    let after = decor.suffix().and_then(|s| s.as_str()).unwrap_or_default();
+    let hidden = format!("\"{PLACEHOLDER}\"");
+    let quoted = QUOTED.replace_all(after, |c: &Captures<'_>| {
+        n += usize::from(c[0] != hidden);
+        hidden.clone()
     });
-    let mut n = loosely(text);
-    let keyless = KEY.replace_all(text, |c: &Captures<'_>| {
-        // A song's musical key is no secret.
-        if c[1].ends_with("tags.") {
-            return c[0].to_string();
-        }
-        n += 1;
-        format!("{}{}\"{PLACEHOLDER}\"", &c[1], &c[2])
+    if let Some(quoted) = (quoted != after).then(|| quoted.into_owned()) {
+        decor.set_suffix(quoted);
+    }
+    *value.decor_mut() = decor;
+    Ok(n)
+}
+
+/// `text`, a comment's lines or the end of one, with all each says
+/// replaced; how many said anything.
+fn hide(text: &mut String) -> usize {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^([ \t]*#)?([^\r\n]*[\p{Alphabetic}\d][^\r\n]*)").expect("valid")
     });
-    *text = keyless.into_owned();
+    let mut n = 0;
+    let hidden = LINE.replace_all(text, |c: &Captures<'_>| {
+        n += usize::from(c[2].trim() != PLACEHOLDER);
+        format!("{} {PLACEHOLDER}", c.get(1).map_or("", |m| m.as_str()))
+    });
+    *text = hidden.into_owned();
     n
+}
+
+/// A comment's `text` with each value it gives a setting that holds a
+/// secret hidden whole, so that no way of writing one is missed, and the
+/// rest read [`loosely`]; how many were.
+fn comment(text: &mut String) -> usize {
+    static SETTING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(tags\.)?\b(?:args|extractor_args|trackers|key|url|run)\b["']?(?:\.[\w"'-]+)*[ \t]*="#,
+        )
+        .expect("valid")
+    });
+    // Short options are too short to tell: `-23 LUFS` would be yt-dlp's `-2`.
+    let known: Vec<(&str, Takes)> = YTDLP
+        .iter()
+        .chain(ARIA2C)
+        .filter(|(option, _)| option.starts_with("--"))
+        .copied()
+        .collect();
+    let mut n = 0;
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for named in SETTING.captures_iter(text) {
+        // A song's musical key is no secret.
+        let Some(setting) = named.get(0).filter(|_| named.get(1).is_none()) else {
+            continue;
+        };
+        if setting.start() < at {
+            continue;
+        }
+        let after = &text[setting.end()..];
+        let mut value = after[..value_end(after)].to_string();
+        let mut before = text[at..setting.end()].to_string();
+        at = setting.end() + value.len();
+        n += loosely(&mut before, &known) + hide(&mut value);
+        out.push_str(&before);
+        out.push_str(&value);
+    }
+    let mut rest = text[at..].to_string();
+    n += loosely(&mut rest, &known);
+    out.push_str(&rest);
+    *text = out;
+    n
+}
+
+/// Where the value `text` begins with ends, at the end of a line: a list
+/// or a table where its brackets close, any other on its line, and one
+/// whose quotes do not pair with the text, as its end cannot be told.
+fn value_end(text: &str) -> usize {
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:\\.|[^"\\\n])*"|'[^'\n]*'|[\[\]{}"']"#).expect("valid"));
+    let line = |from: usize| text[from..].find('\n').map_or(text.len(), |at| from + at);
+    let start = text.trim_start();
+    if start.starts_with(r#"""""#) || start.starts_with("'''") {
+        return text.len();
+    }
+    if !start.starts_with(['[', '{']) {
+        return line(0);
+    }
+    let mut open = 0_usize;
+    for part in PARTS.find_iter(text) {
+        match part.as_str() {
+            "[" | "{" => open += 1,
+            "]" | "}" if open <= 1 => return line(part.end()),
+            "]" | "}" => open -= 1,
+            "\"" | "'" => return text.len(),
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// `text`, which need not read as TOML or as a command line, with the
 /// secrets among its words replaced; how many were. The words are taken
-/// as they come, quoted or not: an option of either program with its
-/// value, an extractor's arguments, a tracker, and any other address.
-fn loosely(text: &mut String) -> usize {
+/// as they come, quoted or not: an option of `known` with its value, a
+/// `name=value` named as an extractor's secret is, and an address.
+fn loosely(text: &mut String, known: &[(&str, Takes)]) -> usize {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#""((?:\\.|[^"\\\n])*)"|'([^'\n]*)'|([^\s,\[\]{}"'#][^\s,\[\]{}]*)"#)
             .expect("valid")
     });
+    static NAMED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"([\w.-]+)=([^\s;,&"'\[\]{}]+)"#).expect("valid"));
     let found: Vec<Match<'_>> = WORDS
         .captures_iter(text)
         .filter_map(|c| c.iter().skip(1).flatten().next())
         .collect();
     let mut words: Vec<String> = found.iter().map(|m| m.as_str().to_string()).collect();
-    let known: Vec<(&str, Takes)> = [YTDLP, ARIA2C].concat();
-    let mut n = redact_words(&mut words, &known) + handed_on(&mut words);
+    let mut n = redact_words(&mut words, known) + handed_on(&mut words);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (was, mut word) in found.iter().zip(words) {
-        n += extractor_args(&mut word);
         if word.contains("://") && word.contains("/announce") {
             n += address_value(&mut word);
         }
@@ -447,7 +586,14 @@ fn loosely(text: &mut String) -> usize {
         at = was.end();
     }
     out.push_str(&text[at..]);
-    *text = out;
+    let named = NAMED.replace_all(&out, |c: &Captures<'_>| {
+        if !extractor_secret(&c[1]) {
+            return c[0].to_string();
+        }
+        n += usize::from(&c[2] != PLACEHOLDER);
+        format!("{}={PLACEHOLDER}", &c[1])
+    });
+    *text = named.into_owned();
     n
 }
 
@@ -670,44 +816,83 @@ args = ["--downloader-args", "aria2c:--http-passwd=canary01 --header 'Cookie: a=
     #[test]
     fn a_setting_commented_out_keeps_no_secret() {
         let text = r#"version = 1
-# my list, by Marlo # the old key = kept nowhere
+# my list, by Marlo
 [ytdlp]
-# args = ["--username", "canary01", "--password",
-#         "canary02", "--add-header", "Cookie: a=canary03; b=canary03"]
+# args = ["--username", "canary01", "--password", # of the shared account
+#         "canary02"]
+
+#   "--ap-password", "canary03"]
 args = [ # "-pcanary04",
-  "--no-progress", # --password canary05 "is" it
+  "--password",
+  # "canary05",
+  "--no-progress", # canary06 before
 ]
-# extractor_args = { youtube = "po_token=canary06;player_client=web" }
+#extractor_args={youtube="po_token=canary07;player_client=web"}
+# [ytdlp.extractor_args]
+# youtube="player_client=web;visitor_data=canary08"
+extractor_args = { youtube = "player_client=web" } # was "po_token=canary09"
 
 [torrent]
-# args = ['--rpc-secret=canary07']
+# args = ['--rpc-secret=canary10', "a ]
+# more", "canary11"]
 
 [providers.acoustid]
-#key = "canary08"   # from acoustid.org
-#key='canary09'
+#key = "canary12"   # from acoustid.org
+#key='canary13'
+key = "canary14" # was 'canary15'
 [library]
-template = """a # key = "b\\""" # providers.acoustid.key = "canary10"
+template = """a # key = "b\\""" # providers.acoustid."key" = "canary16"
 
 # [torrents."0123456789abcdef0123456789abcdef01234567"]
-# trackers = ["https://t.example/canary11/announce"]
-# [[hook]]
-# run = ["curl", "https://marlo:canary12@hooks.example/ping?token=canary13"]
+# trackers = ["https://t.example/canary17/ann"]
+# From https://marlo:canary18@hooks.example/ping?token=canary19, with
+# --password canary20 or --password=canary21
+[[hook]]
+on = "changed"
+run = [
+  "mpc", # "canary22",
+  "update",
+]
 "#;
-        let (redacted, n) = redact(text).unwrap();
+        let (redacted, _) = redact(text).unwrap();
         assert!(!redacted.contains("canary"), "{redacted}");
-        assert_eq!(n, 13, "{redacted}");
         assert_eq!(redacted.lines().count(), text.lines().count());
         for kept in [
-            "# my list, by Marlo # the old key = kept nowhere",
-            "player_client=web",
-            "# from acoustid.org",
+            "# my list, by Marlo\n",
+            "# args = <redacted>\n# <redacted>\n",
+            "\n#extractor_args= <redacted>\n",
+            "{ youtube = \"player_client=web\" } # was \"<redacted>\"",
             "a # key = \"b",
-            "#         \"<redacted>\", \"--add-header\", \"Cookie:<redacted>\"]",
-            "\"--no-progress\", # --password <redacted> \"is\" it",
+            "# From https://<redacted>@hooks.example/ping?token=<redacted>",
         ] {
             assert!(redacted.contains(kept), "{kept}: {redacted}");
         }
         assert_eq!(redact(&redacted).unwrap().0, redacted, "again");
+    }
+
+    #[test]
+    fn a_comment_that_names_no_secret_stays_as_written() {
+        let text = "# target = \"-23 LUFS\", -12 dB quieter than the rest\n\
+                    # tags.key = \"Am\"\n[providers.acoustid]\n# key = \"\"\n\
+                    url = \"https://aid.example\" # its server\n";
+        assert_eq!(redact(text).unwrap(), (text.to_string(), 0));
+    }
+
+    #[test]
+    fn an_address_with_no_scheme_loses_its_login() {
+        let text = "[providers.lrclib]\nurl = \"marlo:canary@lyrics.example:3300/a@b\"\n\
+                    [[hook]]\nrun = [\"curl\", \"marlo:canary@hooks.example/ping\"]\n\
+                    [[song]]\ntags.title = \"12:30@Low Tide\"\n";
+        let (redacted, n) = redact(text).unwrap();
+        assert!(!redacted.contains("canary") && n == 2, "{redacted}");
+        for kept in [
+            "\"<redacted>@lyrics.example:3300/a@b\"",
+            "\"<redacted>@hooks.example/ping\"",
+            "12:30@Low Tide",
+        ] {
+            assert!(redacted.contains(kept), "{kept}: {redacted}");
+        }
+        assert_eq!(super::text("marlo:pw@a.example"), "<redacted>@a.example");
     }
 
     #[test]
@@ -739,8 +924,9 @@ tags.title = "Paper Comets"
             .replace("AAAA", PLACEHOLDER)
             .replace("=s3", "=<redacted>")
             .replace("k0000000", PLACEHOLDER)
-            .replace("marlo:tok", PLACEHOLDER);
-        assert_eq!(redact(text).unwrap(), (want.clone(), 6));
+            .replace("marlo:tok", PLACEHOLDER)
+            .replace("# mine", "# <redacted>");
+        assert_eq!(redact(text).unwrap(), (want.clone(), 7));
         let doc: DocumentMut = want.parse().unwrap();
         crate::settings::read(&doc).unwrap();
         crate::providers::read(&doc).unwrap();

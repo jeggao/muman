@@ -410,11 +410,12 @@ refuses a folder holding anything, and keeps a link or a mount point.
 The zip's `songs.toml` keeps the song list's commands, which whoever
 runs muman on it is [asked to trust](configuration.md#commands-servers-and-secrets).
 `--redact` replaces each secret in it with `<redacted>`, as [the
-reference](cli.md#muman-export) lists, in a setting commented out too. A
-secret among a hook's or a program's own words, or told in a comment of
-your own, stays, so read those before you share. Without `--redact`, an
-export whose song list holds a secret says so, and on Linux and macOS
-only you may read the zip, or the folder's `songs.toml`.
+reference](cli.md#muman-export) lists. A comment inside a setting that
+holds secrets, or the value of one commented out, goes whole. A secret
+among a hook's or a program's own words, or told in any other comment,
+stays, so read those before you share. Without `--redact`, an export
+whose song list holds a secret says so, and on Linux and macOS only you
+may read the zip, or the folder's `songs.toml`.
 
 ### Other settings
 
