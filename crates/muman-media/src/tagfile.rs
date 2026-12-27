@@ -39,10 +39,14 @@
 //! those before it, so a file of tens of thousands of them, as no tagger
 //! writes, would otherwise take a time growing with the square of its
 //! length: forty thousand names and skips took 35 s.
+//!
+//! A file of more than `MOST_SONGS` songs is refused: its songs are matched
+//! to the library's all at once, over a table of their number squared, and
+//! forty thousand, half a megabyte of them, would take ten gigabytes.
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use crate::tags::{self, Field};
@@ -109,6 +113,9 @@ const MOST_NAMES: usize = 256;
 /// The most reasons a file's skipped names are reported with, the last
 /// followed by [`MORE_SKIPPED`].
 const MOST_SKIPPED: usize = 64;
+
+/// The most songs a JSON file holds the tags of, as the module says.
+const MOST_SONGS: usize = 10_000;
 
 const MORE_SKIPPED: &str = "more names, past these";
 
@@ -222,7 +229,9 @@ impl Sheet {
         }
     }
 
+    /// `why` a name was left out, on one line, as a name may hold a break.
     fn skip(&mut self, why: String) {
+        let why = tags::escaped(&why);
         if self.skipped.len() < MOST_SKIPPED && !self.skipped.contains(&why) {
             self.skipped.push(why);
         } else if self.skipped.len() == MOST_SKIPPED {
@@ -431,6 +440,10 @@ fn json(text: &str) -> Result<Sheet> {
 }
 
 fn tracks_of(mut sheet: Sheet, objects: &[Value]) -> Result<Sheet> {
+    ensure!(
+        objects.len() <= MOST_SONGS,
+        "holds the tags of more than {MOST_SONGS} songs"
+    );
     for o in objects {
         let track = object(&mut sheet, o)?;
         sheet.tracks.push(track);
@@ -1003,6 +1016,28 @@ mod tests {
             values(tags, "ALBUMARTIST"),
             ["Ada Quill", "Tamsin Orr"],
             "{tags:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_of_more_songs_than_are_matched_at_once_is_refused() {
+        let listed = |n: usize| format!("[{}{{}}]", r#"{"title":"Copper Moth"},"#.repeat(n - 1));
+        let sheet = read(Path::new("a.json"), &listed(10_000)).unwrap();
+        assert_eq!(sheet.tracks.len(), 10_000);
+        let why = read(Path::new("a.json"), &listed(10_001)).unwrap_err();
+        assert!(
+            format!("{why:#}").contains("of more than 10000 songs"),
+            "{why:#}"
+        );
+    }
+
+    #[test]
+    fn a_skipped_name_holding_a_line_break_is_said_on_one_line() {
+        let text = ";FFMETADATA1\ntitle=Copper Moth\nlyrics\\\nSet 40 songs=x\n";
+        let sheet = read(Path::new("a.ffmeta"), text).unwrap();
+        assert_eq!(
+            sheet.skipped,
+            ["LYRICS\\nSET 40 SONGS, which describes another file"]
         );
     }
 }
