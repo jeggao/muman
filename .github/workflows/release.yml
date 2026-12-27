@@ -127,6 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.ref }}
       - shell: bash
         run: |
@@ -213,6 +214,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.ref }}
       - name: Release notes
         shell: bash
@@ -268,6 +270,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
@@ -306,6 +309,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
@@ -438,6 +442,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.ref }}
       - run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
