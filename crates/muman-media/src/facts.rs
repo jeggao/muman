@@ -506,6 +506,17 @@ impl Facts {
         measure.and_then(|m| m.said).or(file).or(span)
     }
 
+    /// The most seconds its audio may hold: [`Self::length`], or the
+    /// seconds its decode gave where they are more, as a file may state a
+    /// minute and hold a day. What holds it decoded in memory asks this.
+    #[must_use]
+    pub fn held(&self) -> Option<f64> {
+        let decoded = self.integrity().map(|m| m.decoded);
+        self.length()
+            .map(|length| decoded.map_or(length, |d| d.max(length)))
+            .or(decoded)
+    }
+
     /// The analyses of `wanted` the audio lacks; none for no audio.
     #[must_use]
     pub fn unanalyzed(&self, wanted: &[analysis::Kind]) -> Vec<analysis::Kind> {

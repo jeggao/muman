@@ -87,6 +87,31 @@ fn a_picture_past_the_most_pixels_is_no_picture_and_is_not_read() {
 }
 
 #[test]
+fn a_file_that_decodes_past_the_length_it_states_is_held_to_what_it_decodes() {
+    let facts = |decoded: f64| {
+        let mut facts = Facts::unreadable("1".into());
+        let mut audio = AudioFacts::default();
+        audio.analysis.integrity = Some(analysis::Measured {
+            method: integrity::METHOD.into(),
+            value: Some(integrity::Measure {
+                said: Some(60.0),
+                guessed: false,
+                exact: false,
+                decoded,
+                span: Some((0.0, 60.0)),
+                holes: 0.0,
+                unfinite: 0,
+            }),
+        });
+        facts.audio = Some(audio);
+        facts
+    };
+    assert_eq!(facts(1365.0).length(), Some(60.0));
+    assert_eq!(facts(1365.0).held(), Some(1365.0));
+    assert_eq!(facts(59.0).held(), Some(60.0));
+}
+
+#[test]
 fn packet_sizes_add_up_and_an_old_source_is_listed_alone() {
     let text = "#tb 0: 1/48000\n0, -312, -312, 960, 307, 0xd64e9e1c, S=1, Skip Samples, 10, 0x1\n\
                 0, 648, 648, 960, 168, 0x8757553d\n";
