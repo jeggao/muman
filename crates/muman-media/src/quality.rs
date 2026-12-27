@@ -234,6 +234,11 @@ const MOST_BITS: u32 = 24;
 const PILE_FROM: f64 = 0.9;
 const PILE_BIN: f64 = 0.01;
 const PILE_REACH: f64 = 0.2;
+/// The highest level binned, a 16-bit sample's written as a float unscaled:
+/// a float file may hold any number a float does, and bins up to it would
+/// take more memory than there is. A louder sample counts in the last bin,
+/// which nothing overshoots, so it is no pile-up.
+const PILE_TO: f64 = 65_536.0;
 /// A tone's samples crowd just under its own peak; a codec rings past the
 /// flat tops it smears, at least 0.06 past them on the clipped masters.
 const PILE_OVERSHOOT: f64 = 0.04;
@@ -819,7 +824,7 @@ fn correlate(a: &[f64], b: &[f64], cross: &mut [f64]) {
 /// [`PILE_FROM`] describes; zero when there is none.
 fn pile_up(segments: &[Segment], peak: f32, total: usize) -> f64 {
     let lowest = PILE_FROM - PILE_REACH;
-    let peak = f64::from(peak);
+    let peak = f64::from(peak).min(PILE_TO);
     if peak <= PILE_FROM || total == 0 {
         return 0.0;
     }
@@ -1459,6 +1464,16 @@ mod tests {
             .flat_map(|(l, r)| [*l as f32, *r as f32])
             .collect();
         Segment::new(2, samples)
+    }
+
+    #[test]
+    fn a_float_sample_far_past_full_scale_is_measured() {
+        for peak in [1e6, 1e30, f32::MAX] {
+            let mut samples: Vec<f32> = noise(2 * FFT, 5).iter().map(|x| *x as f32).collect();
+            samples[100] = peak;
+            let quality = audio(&[Segment::new(1, samples)], 48_000, true).unwrap();
+            assert!(quality.clipping < 1e-3, "{peak}: {quality:?}");
+        }
     }
 
     #[test]
