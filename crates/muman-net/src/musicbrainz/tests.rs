@@ -703,3 +703,19 @@ fn an_answer_that_does_not_read_is_quoted_short() {
         assert!(e.len() < 300, "{} bytes", e.len());
     }
 }
+
+#[test]
+fn a_release_of_very_many_labels_is_read_in_good_time() {
+    let labels: Vec<String> = (0..60_000)
+        .map(|n| {
+            format!(r#"{{"catalog-number": "CAT{n:07}", "label": {{"name": "Label {n:07}"}}}}"#)
+        })
+        .collect();
+    let looked: Looked =
+        serde_json::from_str(&format!(r#"{{"label-info": [{}]}}"#, labels.join(","))).unwrap();
+    let start = std::time::Instant::now();
+    let details = looked.details();
+    assert_eq!(details.labels.len(), 60_000);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}

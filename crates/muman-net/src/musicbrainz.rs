@@ -91,6 +91,7 @@
 //! requires of every client, and asks for JSON.
 
 use crate::units;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -189,14 +190,15 @@ impl Looked {
             group_genres,
             ..Details::default()
         };
+        let (mut labels, mut numbers) = (HashSet::new(), HashSet::new());
         for info in self.labels {
             if let Some(name) = text(info.label.map(|l| l.name))
-                && !details.labels.contains(&name)
+                && labels.insert(name.clone())
             {
                 details.labels.push(name);
             }
             if let Some(number) = text(info.catalog)
-                && !details.catalog_numbers.contains(&number)
+                && numbers.insert(number.clone())
             {
                 details.catalog_numbers.push(number);
             }

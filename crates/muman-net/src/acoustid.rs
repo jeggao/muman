@@ -61,6 +61,7 @@
 //! service. An error AcoustID answers, such as an unknown key, is told by
 //! its message, never by the request, whose print runs to a few kilobytes.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -362,6 +363,7 @@ impl Recording {
     fn candidate(&self, q: &Query, score: f64) -> Option<Candidate> {
         let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let mut releases: Vec<(bool, bool, CandidateRelease)> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for group in &self.releasegroups {
             let types: Vec<String> = group
                 .primary
@@ -369,7 +371,10 @@ impl Recording {
                 .chain(&group.secondarytypes)
                 .filter_map(|t| text(t))
                 .collect();
-            for r in group.releases.iter().filter(|r| is_mbid(&r.id)) {
+            for r in &group.releases {
+                if !is_mbid(&r.id) || !seen.insert(&r.id) {
+                    continue;
+                }
                 let medium = r
                     .mediums
                     .iter()
@@ -391,9 +396,7 @@ impl Recording {
                     .album
                     .as_deref()
                     .is_some_and(|a| crate::similar::names_match(&release.title, a).is_none());
-                if !releases.iter().any(|(_, _, k)| k.id == release.id) {
-                    releases.push((elsewhere, !group.secondarytypes.is_empty(), release));
-                }
+                releases.push((elsewhere, !group.secondarytypes.is_empty(), release));
             }
         }
         releases.sort_by(|(a_off, a_sec, a), (b_off, b_sec, b)| {

@@ -191,6 +191,30 @@ fn an_error_answered_as_found_is_told_short_and_on_one_line() {
     }
 }
 
+#[test]
+fn a_recording_on_very_many_releases_is_read_in_good_time() {
+    let releases: Vec<String> = (0..60_000)
+        .map(|n| format!(r#"{{"id": "00000000-0000-0000-0000-{n:012}"}}"#))
+        .collect();
+    let body = answer(&[(
+        0.98,
+        &[recording(1, "Lantern Weather", 241.0, 9, "").replace(
+            r#""secondarytypes": []"#,
+            &format!(
+                r#""secondarytypes": [], "releases": [{}]"#,
+                releases.join(",")
+            ),
+        )],
+    )]);
+    let server = Server::default().answer("/v2/lookup?", &body);
+    let throttle = Throttle::none();
+    let start = std::time::Instant::now();
+    let found = client(&server, &throttle).find(&query()).unwrap();
+    assert_eq!(found[0].releases.len(), KEPT_RELEASES);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
 /// Answers every GET as its function says, given the address asked.
 struct Answers(fn(&str) -> Result<Vec<u8>, TransportError>);
 
