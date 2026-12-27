@@ -680,6 +680,7 @@ mod tests {
             .concat();
         std::fs::write(dirs.manifest(), format!("version = 1\n{songs}")).unwrap();
         let mut state = crate::state::State::default();
+        state.library = Some(dirs.library.clone());
         let of = |id: &str, written: Written| Written {
             sources: vec![crate::source::SourceKey::youtube(id)],
             ..written
