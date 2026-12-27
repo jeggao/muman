@@ -12,7 +12,15 @@ path=$3
 message=$4
 clone=$(mktemp -d)
 
-git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${repo}.git" "$clone"
+# git asks a helper for the token, which reads it from the environment: in
+# the address it would stay in the clone's config and stand in the command
+# line of every git and transport process.
+signed_in() {
+  git -c credential.helper= \
+    -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' "$@"
+}
+
+signed_in clone --depth 1 "https://github.com/${repo}.git" "$clone"
 git -C "$clone" config user.name "github-actions[bot]"
 git -C "$clone" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 mkdir -p "$clone/$(dirname "$path")"
@@ -26,7 +34,7 @@ git -C "$clone" commit -m "$message"
 # The tap and the bucket may be one repository, pushed to by two jobs at
 # once; the one pushing second takes the other's commit and tries again.
 for attempt in 1 2 3; do
-  git -C "$clone" push origin HEAD && exit 0
+  signed_in -C "$clone" push origin HEAD && exit 0
   [ "$attempt" = 3 ] && exit 1
-  git -C "$clone" pull --rebase origin "$(git -C "$clone" rev-parse --abbrev-ref HEAD)"
+  signed_in -C "$clone" pull --rebase origin "$(git -C "$clone" rev-parse --abbrev-ref HEAD)"
 done
