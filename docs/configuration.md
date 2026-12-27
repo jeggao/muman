@@ -63,6 +63,10 @@ comes from. A version muman cannot read, as a git build's, counts as
 new enough. `version_check = false` in a `[tools.*]` table, as for a
 fork numbered its own way, lets any version run.
 
+Run yt-dlp as a Python module, as `python -m yt_dlp`, with Python 3.11
+or newer: an older one takes the module, and yt-dlp's plugins, from the
+folder you run muman in, where a download may have put its own.
+
 Every command that reads audio needs ffmpeg and ffprobe. Only a run
 that fetches needs yt-dlp, and only one that fetches a torrent aria2c,
 so a library made of your own files never needs either. ffmpeg and

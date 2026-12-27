@@ -281,7 +281,7 @@ impl System {
             {
                 command.arg("--ffmpeg-location").arg(&ffmpeg[0]);
             }
-            python_utf8(&mut command);
+            python(&mut command, &program[1..]);
         }
         command.args(&cmd[1..]).stdin(Stdio::null());
         Ok(command)
@@ -289,11 +289,27 @@ impl System {
 }
 
 /// Python writes a pipe in the legacy code page on Windows, which
-/// mangles any path outside it; UTF-8 everywhere.
-fn python_utf8(command: &mut Command) {
+/// mangles any path outside it; UTF-8 everywhere. Run as a module, as
+/// `python -m yt_dlp` is, it looks for that module, yt-dlp's plugins and
+/// its own library in the current folder first, so a downloaded folder
+/// muman is run in could hold code of its author's; `PYTHONSAFEPATH`,
+/// since Python 3.11, leaves that folder out. A script is started
+/// without it, as it may load what lies beside it.
+fn python(command: &mut Command, args: &[OsString]) {
     command
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
+    // Python reads `-um` as `-u -m`; what follows an X or W is its value.
+    let module = |a: &OsString| {
+        a.to_string_lossy().strip_prefix('-').is_some_and(|flags| {
+            (flags.chars())
+                .take_while(|c| c.is_ascii_alphanumeric() && !"XW".contains(*c))
+                .any(|c| "mc".contains(c))
+        })
+    };
+    if args.iter().any(module) {
+        command.env("PYTHONSAFEPATH", "1");
+    }
 }
 
 /// `tool` as `variable`, this machine's, names it, else as `named` does,
@@ -335,7 +351,7 @@ fn version_of(tool: &'static Tool, command: &[OsString]) -> Result<String, ToolE
         .arg(tool.version_flag)
         .stdin(Stdio::null());
     if tool.name == "yt-dlp" {
-        python_utf8(&mut version);
+        python(&mut version, &command[1..]);
     }
     version.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (status, stdout, stderr) = Spawned::new(&mut version, command)
@@ -1026,6 +1042,26 @@ mod tests {
             .flat_map(|n| [format!("out {n}"), format!("err {n}")])
             .collect();
         assert_eq!(said, written);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_python_module_is_not_looked_for_where_muman_is_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("python");
+        std::fs::write(&python, "echo \"${PYTHONSAFEPATH:-unset}\"").unwrap();
+        let tool = tools::tool("yt-dlp").unwrap();
+        let run = |args: &[&str]| {
+            let mut command = vec!["sh".into(), python.clone().into_os_string()];
+            command.extend(args.iter().map(OsString::from));
+            version_of(tool, &command).unwrap()
+        };
+        assert_eq!(run(&["-m", "yt_dlp"]), "1\n");
+        assert_eq!(run(&["-X", "utf8", "-myt_dlp"]), "1\n");
+        assert_eq!(run(&["-um", "yt_dlp"]), "1\n");
+        for script in [&["fork.py"][..], &["-Ximporttime", "--check", "fork.py"]] {
+            assert_eq!(run(script), "unset\n", "it finds what lies beside it");
+        }
     }
 
     #[test]
