@@ -986,7 +986,7 @@ mod tests {
                 .unwrap_err()
         };
         assert!(put_off(&ask()).is_none(), "one request fails alone");
-        let last = (0..500).map(|_| ask()).next_back().unwrap();
+        let last = (0..500).fold(ask(), |_, _| ask());
         let asked = *silent.asked.lock().unwrap();
         assert!(asked <= 61, "asked {asked} times, a minute each");
         assert_eq!(
