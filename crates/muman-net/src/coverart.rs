@@ -212,7 +212,7 @@ impl Client<'_> {
         };
         match Cover::of(id.clone(), bytes) {
             Some(cover) => Ok(Some(cover)),
-            None => bail!("{url} answered with no image"),
+            None => bail!("{} answered with no image", crate::http::shown(&url)),
         }
     }
 
@@ -388,6 +388,24 @@ mod tests {
         };
         let err = found(&server, &q).unwrap_err();
         assert!(format!("{err:#}").contains("no image"), "{err:#}");
+    }
+
+    #[test]
+    fn an_archive_s_login_is_in_no_error() {
+        let server = Server::default().answer("/front-1200", "<html>busy</html>");
+        let throttle = Throttle::none();
+        let e = Client {
+            base: "http://ada:hunter2@caa.test",
+            transport: &server,
+            throttle: &throttle,
+            musicbrainz: None,
+        }
+        .by_id(&Mbid::parse(GROUP).unwrap())
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!("http://caa.test/release-group/{GROUP}/front-1200 answered with no image")
+        );
     }
 
     #[test]

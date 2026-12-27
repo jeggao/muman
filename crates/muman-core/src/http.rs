@@ -48,13 +48,16 @@
 //! one asked over http, as at a server a song list names that way, follows
 //! them as they come.
 //!
-//! An error names its request by its address without the query
-//! ([`shown`]), and the query is cut from what the transport or the
-//! server said too: AcoustID's holds the application key, a key of the
+//! An error names its request by its address without its login and query
+//! ([`shown`]), and both are cut from what the transport or the server
+//! said too: AcoustID's query holds the application key, a key of the
 //! user's own when `[providers.acoustid] key` sets one, and the song's
-//! whole fingerprint, and an error is printed and recorded in the state.
+//! whole fingerprint, an address of the user's own may hold the login
+//! `ureq` sends its server, and an error is printed and recorded in the
+//! state.
 
-use std::sync::Mutex;
+use std::borrow::Cow;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug)]
@@ -89,20 +92,20 @@ impl std::fmt::Display for TransportError {
 impl std::error::Error for TransportError {}
 
 impl TransportError {
-    /// The error of a request of `url`, the query left out of what it
-    /// says.
+    /// The error of a request of `url`, the login and the query left out
+    /// of what it says.
     #[must_use]
     pub fn hiding(self, url: &str) -> Self {
         match self {
-            Self::Unreachable(e) => Self::Unreachable(without_query(url, &e)),
-            Self::Transport(e) => Self::Transport(without_query(url, &e)),
+            Self::Unreachable(e) => Self::Unreachable(hidden(url, &e)),
+            Self::Transport(e) => Self::Transport(hidden(url, &e)),
             Self::Status {
                 code,
                 body,
                 retry_after,
             } => Self::Status {
                 code,
-                body: without_query(url, &body),
+                body: hidden(url, &body),
                 retry_after,
             },
             Self::Timeout => Self::Timeout,
@@ -110,21 +113,32 @@ impl TransportError {
     }
 }
 
-/// `url` without its query and fragment: what an error names a request
-/// by.
+/// `url` without its login, query and fragment: what an error names a
+/// request by.
 #[must_use]
-pub fn shown(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+pub fn shown(url: &str) -> Cow<'_, str> {
+    let bare = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    match login(bare) {
+        "" => Cow::Borrowed(bare),
+        login => Cow::Owned(bare.replacen(login, "", 1)),
+    }
 }
 
-/// `text` with the query of `url` left out wherever it appears.
-fn without_query(url: &str, text: &str) -> String {
-    let query = &url[shown(url).len()..];
-    if query.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(query, "")
-    }
+/// The `user:password@` of `url`, empty when it has none.
+fn login(url: &str) -> &str {
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    &host[..host.rfind('@').map_or(0, |at| at + 1)]
+}
+
+/// `text` with the login and the query of `url` left out wherever they
+/// appear.
+fn hidden(url: &str, text: &str) -> String {
+    let query = &url[url.find(['?', '#']).unwrap_or(url.len())..];
+    [query, login(url)]
+        .into_iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(text.to_string(), |text, secret| text.replace(secret, ""))
 }
 
 pub trait HttpTransport {
@@ -506,7 +520,7 @@ impl Service<'_> {
                     self.throttle.refused(refused, retry_after);
                 }
                 Err(TransportError::Unreachable(why)) => {
-                    return Err(self.stop(Stop::Unreachable(without_query(url, &why))));
+                    return Err(self.stop(Stop::Unreachable(hidden(url, &why))));
                 }
                 Err(e) => {
                     return Err(anyhow::Error::new(e.hiding(url)).context(shown(url).to_string()));
@@ -916,6 +930,54 @@ mod tests {
         assert_eq!(kept.chars().count(), ERROR_EXCERPT + 1);
         assert!(kept.ends_with('…'));
         assert_eq!(excerpt(b"TrackNotFound"), "TrackNotFound");
+    }
+
+    #[test]
+    fn an_address_is_shown_without_its_login_query_and_fragment() {
+        for (url, said) in [
+            (
+                "https://lyrics.example/a?key=k3y#top",
+                "https://lyrics.example/a",
+            ),
+            (
+                "https://ada:pw@lyrics.example:8080/a?b=c@d",
+                "https://lyrics.example:8080/a",
+            ),
+            ("http://ada:p@w@lyrics.example", "http://lyrics.example"),
+            ("https://lyrics.example/a@2x", "https://lyrics.example/a@2x"),
+        ] {
+            assert_eq!(shown(url), said);
+        }
+    }
+
+    /// Fails every request, naming its address.
+    struct Naming;
+
+    impl HttpTransport for Naming {
+        fn get(
+            &self,
+            url: &str,
+            _: &[(&str, &str)],
+            _: Duration,
+        ) -> Result<Vec<u8>, TransportError> {
+            Err(TransportError::Transport(format!("cut off reading {url}")))
+        }
+    }
+
+    #[test]
+    fn an_error_names_no_login_or_query() {
+        let throttle = Throttle::none();
+        let service = Service {
+            name: "Lumo Lyrics",
+            transport: &Naming,
+            throttle: &throttle,
+        };
+        let url = "http://ada:hunter2@lyrics.test/a?key=k3y";
+        let e = service.get(url, &[], Duration::from_secs(1)).unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            "http://lyrics.test/a: transport: cut off reading http://lyrics.test/a"
+        );
     }
 
     #[test]
