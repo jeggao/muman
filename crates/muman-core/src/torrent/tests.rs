@@ -851,3 +851,26 @@ fn a_torrent_s_trackers_are_kept_to_what_a_real_one_names() {
         ["udp://tracker.example:1"]
     );
 }
+
+#[test]
+fn a_magnet_link_refused_is_said_without_its_trackers() {
+    let hash = "a".repeat(40);
+    for (link, shown) in [
+        (
+            "magnet:?tr=https://t.example/k3y/announce&xt=urn:btih:x&dn=Glass".to_string(),
+            "magnet:?xt=urn:btih:x&dn=Glass",
+        ),
+        (
+            "magnet:?dn=Glass&tr.1=https%3A%2F%2Ft.example%2Fk3y&x.pe=192.0.2.1:1".to_string(),
+            "magnet:?dn=Glass&x.pe=192.0.2.1:1",
+        ),
+        (
+            format!("Magnet:?xt=urn:btih:{hash}&TR=https://t.example/k3y"),
+            &format!("Magnet:?xt=urn:btih:{hash}"),
+        ),
+    ] {
+        let said = format!("{:#}", Magnet::parse(&link).unwrap_err());
+        assert!(said.contains(shown), "{said}");
+        assert!(!said.contains("k3y"), "{said}");
+    }
+}

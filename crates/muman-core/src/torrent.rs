@@ -766,14 +766,14 @@ impl Magnet {
     pub fn parse(link: &str) -> Result<Self> {
         let query = link
             .strip_prefix("magnet:?")
-            .with_context(|| format!("`{link}` is no magnet link"))?;
+            .with_context(|| format!("`{}` is no magnet link", shown_link(link)))?;
         let mut magnet = Self {
             v1: None,
             v2: None,
             name: None,
             trackers: Vec::new(),
         };
-        let link = crate::ui::inline(link);
+        let link = shown_link(link);
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = percent_encoding::percent_decode_str(value)
@@ -842,6 +842,26 @@ impl Magnet {
         parts.extend(self.trackers.iter().map(|t| format!("tr={}", encode(t))));
         format!("magnet:?{}", parts.join("&"))
     }
+}
+
+/// `link`, a magnet link, as an error names it: without its trackers and
+/// the other addresses it may give, which may hold a personal key, and on
+/// one line.
+#[must_use]
+pub fn shown_link(link: &str) -> String {
+    const ADDRESSES: [&str; 5] = ["tr", "ws", "as", "xs", "mt"];
+    let Some((scheme, query)) = link.split_once('?') else {
+        return crate::ui::inline(link).into_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            // `tr.1`, as one of several may be numbered.
+            let key = pair.split(['=', '.']).next().unwrap_or_default();
+            !ADDRESSES.iter().any(|a| key.eq_ignore_ascii_case(a))
+        })
+        .collect();
+    crate::ui::inline(&format!("{scheme}?{}", kept.join("&"))).into_owned()
 }
 
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
