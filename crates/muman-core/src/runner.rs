@@ -294,7 +294,7 @@ impl System {
             {
                 command.arg("--ffmpeg-location").arg(&ffmpeg[0]);
             }
-            python(&mut command, &program[1..]);
+            python(&mut command, &program);
         }
         command.args(&cmd[1..]).stdin(Stdio::null());
         Ok(command)
@@ -313,23 +313,41 @@ const ELSEWHERE: &str = "NoDefaultCurrentDirectoryInExePath";
 /// `python -m yt_dlp` is, it looks for that module, yt-dlp's plugins and
 /// its own library in the current folder first, so a downloaded folder
 /// muman is run in could hold code of its author's; `PYTHONSAFEPATH`,
-/// since Python 3.11, leaves that folder out. A script is started
-/// without it, as it may load what lies beside it.
-fn python(command: &mut Command, args: &[OsString]) {
+/// since Python 3.11, leaves that folder out ([`runs_module`]).
+fn python(command: &mut Command, words: &[OsString]) {
     command
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
+    if runs_module(words) {
+        command.env("PYTHONSAFEPATH", "1");
+    }
+}
+
+/// Whether `words`, a command, starts a Python on a module where muman is
+/// run: none started on a script, which may load what lies beside it, nor
+/// after a word that is an option, as `env -C /src/yt-dlp python3 -m
+/// yt_dlp` and `sh -c` name the folder the module is in.
+fn runs_module(words: &[OsString]) -> bool {
+    let is_python = |w: &&OsString| {
+        let name = Path::new(w).file_name().map(|n| n.to_string_lossy());
+        name.is_some_and(|n| {
+            let n = n.to_ascii_lowercase();
+            !n.contains(char::is_whitespace)
+                && (n.starts_with("python") || ["py", "py.exe"].contains(&n.as_str()))
+        })
+    };
     // Python reads `-um` as `-u -m`; what follows an X or W is its value.
-    let module = |a: &OsString| {
-        a.to_string_lossy().strip_prefix('-').is_some_and(|flags| {
+    let module = |w: &OsString| {
+        w.to_string_lossy().strip_prefix('-').is_some_and(|flags| {
             (flags.chars())
                 .take_while(|c| c.is_ascii_alphanumeric() && !"XW".contains(*c))
                 .any(|c| "mc".contains(c))
         })
     };
-    if args.iter().any(module) {
-        command.env("PYTHONSAFEPATH", "1");
-    }
+    let before = words.iter().take_while(|w| !is_python(w)).count();
+    let (before, python) = words.split_at(before);
+    !before.iter().any(|w| w.to_string_lossy().starts_with('-'))
+        && python.iter().skip(1).any(module)
 }
 
 /// `tool` as `variable`, this machine's, names it, else as `named` does,
@@ -372,7 +390,7 @@ fn version_of(tool: &'static Tool, command: &[OsString]) -> Result<String, ToolE
         .env(ELSEWHERE, "1")
         .stdin(Stdio::null());
     if tool.name == "yt-dlp" {
-        python(&mut version, &command[1..]);
+        python(&mut version, command);
     }
     version.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (status, stdout, stderr) = Spawned::new(&mut version, command)
@@ -907,6 +925,7 @@ fn reader<R: Read + Send + 'static>(pipe: R, out: bool, tx: mpsc::SyncSender<Sai
     std::thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
         let mut line = Vec::new();
+        let longest = if out { LONGEST_LINE } else { STDERR_KEPT };
         let send = |line: &mut Vec<u8>| {
             let text = String::from_utf8_lossy(line).into_owned();
             line.clear();
@@ -926,7 +945,6 @@ fn reader<R: Read + Send + 'static>(pipe: R, out: bool, tx: mpsc::SyncSender<Sai
                     }
                     bytes.len()
                 }
-        let longest = if out { LONGEST_LINE } else { STDERR_KEPT };
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => 0,
                 Err(_) => break,
             };
@@ -1234,19 +1252,23 @@ mod tests {
     #[test]
     fn a_python_module_is_not_looked_for_where_muman_is_run() {
         let dir = tempfile::tempdir().unwrap();
-        let python = dir.path().join("python");
-        std::fs::write(&python, "echo \"${PYTHONSAFEPATH:-unset}\"").unwrap();
+        let says = "echo \"${PYTHONSAFEPATH:-unset}\"";
+        let (python, module) = (dir.path().join("python3"), dir.path().join("yt_dlp"));
+        std::os::unix::fs::symlink(which::which("sh").unwrap(), &python).unwrap();
+        std::fs::write(&module, says).unwrap();
+        let (python, module) = (python.to_str().unwrap(), module.to_str().unwrap());
         let tool = tools::tool("yt-dlp").unwrap();
-        let run = |args: &[&str]| {
-            let mut command = vec!["sh".into(), python.clone().into_os_string()];
-            command.extend(args.iter().map(OsString::from));
-            version_of(tool, &command).unwrap()
-        };
-        assert_eq!(run(&["-m", "yt_dlp"]), "1\n");
-        assert_eq!(run(&["-X", "utf8", "-myt_dlp"]), "1\n");
-        assert_eq!(run(&["-um", "yt_dlp"]), "1\n");
-        for script in [&["fork.py"][..], &["-Ximporttime", "--check", "fork.py"]] {
-            assert_eq!(run(script), "unset\n", "it finds what lies beside it");
+        for (command, given) in [
+            (&[python, "-m", module][..], "1\n"),
+            (&[python, "-um", module], "1\n"),
+            (&["env", python, "-m", module], "1\n"),
+            // A script finds what lies beside it, and a command that goes
+            // to a folder of its own what lies there.
+            (&[python, module], "unset\n"),
+            (&["sh", "-c", says, python, "-m"], "unset\n"),
+        ] {
+            let words: Vec<OsString> = command.iter().map(OsString::from).collect();
+            assert_eq!(version_of(tool, &words).unwrap(), given, "{command:?}");
         }
     }
 
