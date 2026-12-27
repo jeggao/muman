@@ -17,7 +17,9 @@
 //! so the two never disagree; the trust prompt ([`crate::trust`]) hides
 //! a setting's secrets through [`words`], [`text`] and [`extractor`].
 //! An option's value is replaced given apart (`--password x`), joined by
-//! `=` (`--password=x`), or, for a short option, joined on (`-px`). A
+//! `=` (`--password=x`), or, for a short option, joined on (`-px`), its
+//! name whole or given as the programs take it, by its start or among
+//! other short ones ([`crate::runner::secret_option`]). A
 //! header keeps its field's name, so `--add-header Cookie:x` says which
 //! header was sent. An address an
 //! option takes, as a proxy or a tracker, keeps its scheme and host
@@ -39,7 +41,9 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 pub const PLACEHOLDER: &str = "<redacted>";
 
 pub use crate::runner::Takes;
-use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP, extractor_secret};
+use crate::runner::{
+    ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP, extractor_secret, secret_option,
+};
 
 /// `text`, a song list, with each secret replaced, and how many were.
 pub fn redact(text: &str) -> Result<(String, usize)> {
@@ -183,33 +187,25 @@ fn redact_words(words: &mut [String], known: &[(&str, Takes)]) -> usize {
     let mut i = 0;
     while i < words.len() {
         n += address(&mut words[i]);
-        let word = words[i].clone();
-        if let Some((_, takes)) = known.iter().find(|(o, _)| *o == word) {
-            if let Some(next) = words.get_mut(i + 1) {
-                n += redact_value(*takes, next);
-                i += 1;
+        let given = secret_option(&words[i], known)
+            .map(|(_, takes, value)| (takes, value.map(str::to_string)));
+        match given {
+            Some((takes, Some(mut value))) => {
+                let at = words[i].len() - value.len();
+                n += redact_value(takes, &mut value);
+                words[i].replace_range(at.., &value);
             }
-        } else if let Some((option, takes, mut value)) = joined(&word, known) {
-            n += redact_value(takes, &mut value);
-            words[i] = format!("{option}{value}");
+            Some((takes, None)) => {
+                if let Some(next) = words.get_mut(i + 1) {
+                    n += redact_value(takes, next);
+                    i += 1;
+                }
+            }
+            None => {}
         }
         i += 1;
     }
     n
-}
-
-/// `word` as an option of `known` with its value joined on: the option
-/// as written up to the value, how its value is read, and the value.
-fn joined(word: &str, known: &[(&str, Takes)]) -> Option<(String, Takes, String)> {
-    known.iter().find_map(|(option, takes)| {
-        if option.starts_with("--") {
-            let value = word.strip_prefix(option)?.strip_prefix('=')?;
-            Some((format!("{option}="), *takes, value.to_string()))
-        } else {
-            let value = word.strip_prefix(option).filter(|v| !v.is_empty())?;
-            Some(((*option).to_string(), *takes, value.to_string()))
-        }
-    })
 }
 
 /// `value`, given to an option that `takes` it, with its secret
@@ -467,6 +463,34 @@ run = ["curl", "https://hooks.example/ping?token=canary16",
             "the host stays: {text}"
         );
         assert!(text.contains("format=json"), "{text}");
+    }
+
+    #[test]
+    fn an_option_given_by_its_start_or_in_a_bundle_is_redacted() {
+        let cases = [
+            ("--passw hunter2", "--passw <redacted>", 1),
+            ("--add-head=Cookie:s1", "--add-head=Cookie:<redacted>", 1),
+            ("-qphunter2", "-qp<redacted>", 1),
+            ("-qp hunter2", "-qp <redacted>", 1),
+            ("-ip=x -o p2", "-ip<redacted> -o p2", 1),
+            ("-op2 -fu", "-op2 -fu", 0),
+            (
+                "--client-certificate me.pem",
+                "--client-certificate me.pem",
+                0,
+            ),
+            ("--no-progress --print id", "--no-progress --print id", 0),
+        ];
+        for (given, want, n) in cases {
+            assert_eq!(args(given, YTDLP), (want.to_string(), n), "{given}");
+        }
+        assert_eq!(
+            args("--http-passw=p --rpc-sec s", ARIA2C),
+            (
+                "--http-passw=<redacted> --rpc-sec <redacted>".to_string(),
+                2
+            )
+        );
     }
 
     #[test]
