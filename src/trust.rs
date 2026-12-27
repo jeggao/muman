@@ -41,7 +41,10 @@
 //! password, header, token or an address's credentials, is shown hidden
 //! as `export --redact` hides it ([`crate::redact`]), and a key by its
 //! length alone, so the listing can stand in a log; each is still
-//! recorded by its value, so a changed password is asked about.
+//! recorded by its value, so a changed password is asked about. A word is
+//! read as holding a secret by its shape alone, and a shell reads
+//! `https://x/?token=a;b` as two commands: where the part hidden could be
+//! one, the listing says so rather than pass it off as a secret.
 //!
 //! Every command that may run a tool, a hook or a request asks first, as
 //! its traits in [`crate::run_with`] say. `undo` asks about the list it puts back, before putting
@@ -64,10 +67,13 @@ use toml_edit::DocumentMut;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
-use crate::redact::{self, Takes};
+use crate::redact::{self, PLACEHOLDER, Takes};
 use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP};
 use crate::state::State;
 use crate::ui::Prompter;
+
+/// What stands for a part hidden that could be more than a secret.
+const COMMAND: &str = "<redacted, but it may be a command: read it in the song list>";
 
 /// One setting that runs a program or reaches a server, as the song list
 /// holds it.
@@ -144,7 +150,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         held.push(Held::new(
             format!("[[hook]] {}", n + 1),
             &run(&hook.run),
-            run(&redact::words(&hook.run, &[])),
+            run(&words(&hook.run, &[])),
         ));
     }
     let (tools, default) = (&settings.tools, &defaults.tools);
@@ -183,7 +189,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                 &format!("ytdlp.extractor_args.{extractor}"),
                 format!("[ytdlp] extractor_args.{}", canonical(&json!(extractor))),
             ),
-            (json!(args), json!(redact::extractor(args))),
+            (json!(args), json!(frank(args, &redact::extractor(args)))),
             &json!(defaults.ytdlp.extractor_args.get(extractor)),
         );
     }
@@ -199,7 +205,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
             held.push(Held::new(
                 format!("[providers.{p}] url"),
                 &canonical(&json!(url)),
-                canonical(&json!(redact::text(url))),
+                canonical(&json!(frank(url, &redact::text(url)))),
             ));
         }
         if let Some(key) = set.key.as_ref().filter(|_| set.key != p.defaults().key) {
@@ -218,7 +224,7 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
                     canonical(&json!(prefix))
                 ),
                 &canonical(&json!(fetch)),
-                canonical(&json!(redact::text(fetch))),
+                canonical(&json!(frank(fetch, &redact::text(fetch)))),
             ));
         }
     }
@@ -250,10 +256,39 @@ fn unless_default(
     }
 }
 
-/// `words`, a program's arguments, as held and as shown, each value of
+/// `list`, a program's arguments, as held and as shown, each value of
 /// `known`'s options hidden.
-fn args(words: &[String], known: &[(&str, Takes)]) -> (Value, Value) {
-    (json!(words), json!(redact::words(words, known)))
+fn args(list: &[String], known: &[(&str, Takes)]) -> (Value, Value) {
+    (json!(list), json!(words(list, known)))
+}
+
+/// `words`, a program's arguments, as shown: each value of `known`'s
+/// options, and each address's credentials, hidden.
+fn words(words: &[String], known: &[(&str, Takes)]) -> Vec<String> {
+    redact::words(words, known)
+        .iter()
+        .zip(words)
+        .map(|(shown, word)| frank(word, shown))
+        .collect()
+}
+
+/// `shown`, `word` with its secrets hidden, saying so where what it hides
+/// could be a command: a character no address, login or token written for
+/// one holds unescaped, which a shell may act on, or a whole word an
+/// option begins as.
+fn frank(word: &str, shown: &str) -> String {
+    let telling = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_alphanumeric() && !"-._~%+/=:@,?".contains(*c))
+            .count()
+    };
+    let left = shown.replace(PLACEHOLDER, "");
+    let option = left.is_empty() && word.starts_with('-');
+    if word != shown && (option || telling(word) > telling(&left)) {
+        shown.replace(PLACEHOLDER, COMMAND)
+    } else {
+        shown.to_string()
+    }
 }
 
 /// `text`, a TOML value, as JSON.
@@ -440,6 +475,32 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         let other = held_of(&text.replace("pw0001", "pw0002")).unwrap();
         assert_eq!(other[1].shown, held[1].shown);
         assert_ne!(other, held, "a changed password is a changed setting");
+    }
+
+    #[test]
+    fn a_hidden_part_that_could_be_a_command_is_said_to_be_one() {
+        let shown = |text: &str| {
+            held_of(&format!("version = 1\n{text}\n")).unwrap()[0]
+                .shown
+                .clone()
+        };
+        for hiding in [
+            "[ytdlp]\nargs = [\"--exec\", \"--password=x; touch y\"]",
+            "[ytdlp]\nargs = [\"--output\", \"--username\", \"--exec=touch\"]",
+            "[ytdlp]\nargs = [\"--alias\", \"a\", \"-pw --exec touch\"]",
+            "[torrent]\nargs = [\"--on-download-complete\", \"--rpc-secret=$(touch y)\"]",
+            "[tools.ffprobe]\ncommand = [\"sh\", \"-c\", \"https://`touch${IFS}y`@a.example\"]",
+            "[[hook]]\non = \"changed\"\nrun = [\"sh\", \"-c\", \"curl a.example/?key=x;touch${IFS}y\"]",
+        ] {
+            let shown = shown(hiding);
+            assert!(shown.contains(COMMAND), "{hiding}: {shown}");
+            assert!(!shown.contains("touch"), "{hiding}: {shown}");
+        }
+        let plain = shown("[ytdlp]\nargs = [\"--proxy\", \"https://m:p%20w@a.example:80/x?k=1\"]");
+        assert_eq!(
+            plain,
+            r#"["--proxy", "https://<redacted>@a.example:80/<redacted>"]"#
+        );
     }
 
     #[test]
