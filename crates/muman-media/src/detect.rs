@@ -135,12 +135,17 @@ struct Plain {
     text: String,
 }
 
+/// The most pairs taken off a value: each is found by reading the whole
+/// value, so one of brackets alone, as a torrent's name of a megabyte may
+/// be, would take a time growing with the square of its length.
+const LAYERS: usize = 32;
+
 /// `value` as every test here compares it: in Unicode's compatibility
 /// form, so width says nothing; its quotes as ASCII writes them and each
 /// hyphen or dash a space; lower-cased; the brackets and quotes around
-/// it all taken off ([`enclosed`]), however many, of whatever kinds and
-/// in whatever order, with the spaces inside them; its spaces one space
-/// each.
+/// it all taken off ([`enclosed`]), [`LAYERS`] of them at the most, of
+/// whatever kinds and in whatever order, with the spaces inside them; its
+/// spaces one space each.
 fn plain(value: &str) -> Plain {
     let flat: String = value
         .nfkc()
@@ -150,7 +155,8 @@ fn plain(value: &str) -> Plain {
         .to_lowercase();
     let mut text = flat.trim();
     let mut was_enclosed = false;
-    while let Some(inner) = enclosed(text) {
+    for _ in 0..LAYERS {
+        let Some(inner) = enclosed(text) else { break };
         was_enclosed = true;
         text = inner.trim();
     }
@@ -169,8 +175,7 @@ fn enclosed(text: &str) -> Option<&str> {
     let &(open, close) = AROUND.iter().find(|&&(o, c)| o == first && c == last)?;
     let inner = chars.as_str();
     if open == close {
-        let nested = || inner.trim().starts_with(open) && enclosed(inner.trim()).is_some();
-        return (!inner.contains(open) || nested()).then_some(inner);
+        return quoted_whole(inner, open).then_some(inner);
     }
     let mut depth = 0_usize;
     for c in inner.chars() {
@@ -181,6 +186,21 @@ fn enclosed(text: &str) -> Option<&str> {
         }
     }
     (depth == 0).then_some(inner)
+}
+
+/// Whether `mark`, which opens a quote as it closes one, stands in `inner`
+/// only around all of what is inside it, pair in pair, as in `""a""`; read
+/// pair by pair rather than by recursion, which a long run of marks would
+/// take past the stack's end.
+fn quoted_whole(mut inner: &str, mark: char) -> bool {
+    while inner.contains(mark) {
+        let within = inner.trim().strip_prefix(mark);
+        let Some(deeper) = within.and_then(|w| w.strip_suffix(mark)) else {
+            return false;
+        };
+        inner = deeper;
+    }
+    true
 }
 
 /// Whether `c` is a hyphen or a dash, which spellings of one value swap
@@ -646,5 +666,19 @@ mod tests {
             offers(&[(Field::Label, "Glass Orchard Records")]),
         );
         assert_eq!(found(&[a.clone(), b.clone()]), found(&[b, a]));
+    }
+
+    #[test]
+    fn a_value_of_brackets_or_quotes_alone_is_read_in_a_moment() {
+        let layers = |open: &str, close: &str, n: usize| {
+            format!("{}unknown artist{}", open.repeat(n), close.repeat(n))
+        };
+        assert!(placeholder(Field::Artist, &layers("[(\"", "\")]", 1)));
+        let quotes = layers("\"", "\"", 400_000);
+        assert!(!placeholder(Field::Artist, &quotes));
+        let signed = format!("Night Ferry [{quotes}]");
+        let w = found(&[("t1", Some(&signed), offers(&[(Field::Work, "GRP")]))]);
+        assert!(!w.holds("t1", "GRP"));
+        assert!(!placeholder(Field::Artist, &layers("(", ")", 60_000)));
     }
 }
