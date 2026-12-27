@@ -719,3 +719,16 @@ fn a_release_of_very_many_labels_is_read_in_good_time() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
+
+#[test]
+fn a_record_longer_than_any_recording_s_is_not_kept() {
+    let ask = |length| {
+        let title = format!("Lantern Weather {}", "x".repeat(length));
+        let server =
+            Server::default().answer("/ws/2/recording/", &recording(1, &title, 354_000, ""));
+        client(&server, &Throttle::none()).by_id(&mbid("1"), None)
+    };
+    assert!(ask(1000).unwrap().is_some());
+    let e = ask(3 << 20).map(|found| found.is_some());
+    assert!(e.is_err(), "kept in the store and in the song's tags");
+}

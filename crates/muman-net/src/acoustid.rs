@@ -69,7 +69,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fingerprint::Print;
 use crate::http::{HttpTransport, Service, Throttle, TransportError, excerpt};
-use crate::musicbrainz::{MAX_GAP_S, Mbid, first_artist, is_mbid};
+use crate::musicbrainz::{MAX_GAP_S, Mbid, first_artist, is_mbid, kept};
 use crate::record::date_key;
 
 /// muman's application key, which AcoustID asks every client to send.
@@ -501,7 +501,7 @@ impl Client<'_> {
                 found.push(candidate);
             }
         }
-        Ok(found)
+        kept("AcoustID's answer", found)
     }
 }
 

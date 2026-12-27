@@ -431,3 +431,22 @@ fn a_lookup_keeps_a_few_recordings_and_a_few_releases_of_each() {
     assert_eq!(kept.len(), KEPT_RELEASES);
     assert_eq!(kept[0].date.as_deref(), Some("2001"), "the earliest kept");
 }
+
+#[test]
+fn recordings_longer_than_any_answer_s_are_not_kept() {
+    let release = format!(
+        r#"{{"id": "{REC}d", "country": "{}"}}"#,
+        "x".repeat(3 << 20)
+    );
+    let body = answer(&[(
+        0.98,
+        &[recording(1, "Lantern Weather", 241.0, 9, "").replace(
+            r#""secondarytypes": []"#,
+            &format!(r#""secondarytypes": [], "releases": [{release}]"#),
+        )],
+    )]);
+    let server = Server::default().answer("/v2/lookup?", &body);
+    let throttle = Throttle::none();
+    let found = client(&server, &throttle).find(&query());
+    assert!(found.is_err(), "kept in the state with the lookup");
+}

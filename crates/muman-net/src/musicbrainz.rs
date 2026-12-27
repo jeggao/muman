@@ -94,7 +94,7 @@ use crate::units;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use crate::http::{HttpTransport, Service, Throttle, answer};
@@ -115,6 +115,22 @@ const RECORDING_INC: &str = "work-rels+artist-credits+aliases+genres";
 /// What a lookup of a release asks for: its labels, its release group,
 /// their genres, and its artists with their aliases and genres.
 const RELEASE_INC: &str = "labels+release-groups+artist-credits+aliases+genres";
+
+/// The most bytes that what a lookup finds for a song may take as JSON: it
+/// is kept in the store or the state and read each run. A recording on 400
+/// editions of its album takes some 200 kB.
+const MAX_KEPT: usize = 2 << 20;
+
+/// `found`, unless it is longer than [`MAX_KEPT`]; `what` names it.
+pub(crate) fn kept<T: serde::Serialize>(what: &str, found: T) -> Result<T> {
+    let bytes = serde_json::to_vec(&found)?.len();
+    let limit = MAX_KEPT >> 20;
+    ensure!(
+        bytes <= MAX_KEPT,
+        "{what} runs past {limit} MiB, longer than any song's"
+    );
+    Ok(found)
+}
 
 /// The spacing musicbrainz.org asks of a client: a second between
 /// requests, and 2 s held back after a refusal, doubling.
@@ -323,7 +339,7 @@ impl Client<'_> {
         let mut record =
             answer(parse_recording(&body, album)).context("reading MusicBrainz's answer")?;
         self.detail(&mut record)?;
-        Ok(Some(record))
+        kept("MusicBrainz's record", Some(record))
     }
 
     /// `record`'s release given the details only a lookup of it answers,
@@ -398,7 +414,7 @@ impl Client<'_> {
             self.detail(record)?;
             self.recording(record)?;
         }
-        Ok(record)
+        kept("MusicBrainz's record", record)
     }
 
     /// `record` given what a search does not answer of its recording: its
