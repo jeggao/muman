@@ -26,7 +26,6 @@
 //! keeps its record.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
@@ -176,12 +175,13 @@ fn render_doc(opened: &[Opened], views: &[&View]) -> DocumentMut {
         {
             table.insert_formatted(key, item.clone());
         }
-        let mut prefix = format!("\n# {}\n", describe(view));
-        if let Some(path) = &view.path {
-            let _ = writeln!(prefix, "# → {}", path.display());
-        }
-        for line in &o.origins {
-            prefix.push_str(line);
+        let mut lines = vec![format!("# {}", describe(view))];
+        lines.extend((view.path.iter()).map(|path| format!("# → {}", path.display())));
+        lines.extend(o.origins.iter().cloned());
+        let mut prefix = String::from("\n");
+        for line in lines {
+            // A name with a line break would end its comment and read as TOML.
+            prefix.push_str(&crate::ui::inline(&crate::ui::printable(&line)));
             prefix.push('\n');
         }
         table.decor_mut().set_prefix(prefix);

@@ -215,6 +215,26 @@ fn a_comment_inside_a_song_survives_and_changes_nothing() {
 }
 
 #[test]
+fn a_file_name_with_a_line_break_ends_no_comment() {
+    let id = SourceKey::Manual("x\n[[song]]\nsources = [\"manual:b.flac\"]\r.flac".into());
+    let opened = Opened {
+        id: id.clone(),
+        name: String::new(),
+        note: crate::manifest::Note::default(),
+        table: Table::new(),
+        origins: vec![format!("# TITLE  Paper Comets  ← {id}")],
+    };
+    let view = View {
+        keys: vec![id],
+        ..View::default()
+    };
+    let text = render(&[opened], &[&view]);
+    let doc: DocumentMut = text.parse().unwrap();
+    let listed = doc["song"].as_array_of_tables().unwrap();
+    assert_eq!(listed.len(), 1, "{text}");
+}
+
+#[test]
 fn deleting_every_song_opened_removes_them() {
     let h = home(TWO);
     let (changed, text, _) = edit_with(
