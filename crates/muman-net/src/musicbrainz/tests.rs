@@ -685,3 +685,21 @@ fn a_record_kept_before_aliases_and_genres_reads_without_them() {
     assert_eq!(release.details.labels, ["Harbor Lights Records"]);
     assert_eq!(release.details.genres, []);
 }
+
+#[test]
+fn an_answer_that_does_not_read_is_quoted_short() {
+    let long = "x".repeat(100_000);
+    for body in [
+        format!(r#"{{"id": "{long}"}}"#),
+        format!(r#"{{"id": "{REC}1", "length": "{long}"}}"#),
+    ] {
+        let server = Server::default().answer("/ws/2/recording/", &body);
+        let throttle = Throttle::none();
+        let e = client(&server, &throttle)
+            .by_id(&mbid("1"), None)
+            .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.starts_with("reading MusicBrainz's answer: "), "{e:.200}");
+        assert!(e.len() < 300, "{} bytes", e.len());
+    }
+}

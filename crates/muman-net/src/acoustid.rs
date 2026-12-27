@@ -67,7 +67,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::fingerprint::Print;
-use crate::http::{HttpTransport, Service, Throttle, TransportError};
+use crate::http::{HttpTransport, Service, Throttle, TransportError, excerpt};
 use crate::musicbrainz::{MAX_GAP_S, Mbid, first_artist, is_mbid};
 use crate::record::date_key;
 
@@ -441,7 +441,7 @@ impl std::fmt::Debug for Client<'_> {
 /// The message of an error AcoustID answered, from its body.
 fn message(body: &str) -> Option<String> {
     let answer: Answer = serde_json::from_str(body).ok()?;
-    Some(answer.error?.message).filter(|m| !m.trim().is_empty())
+    Some(excerpt(answer.error?.message.as_bytes())).filter(|m| !m.is_empty())
 }
 
 impl Client<'_> {
@@ -474,14 +474,12 @@ impl Client<'_> {
                 None => return Err(e),
             },
         };
-        let answer: Answer = serde_json::from_str(&body)
+        let answer: Answer = crate::http::answer(serde_json::from_str(&body))
             .map_err(|e| anyhow::anyhow!("reading AcoustID's answer: {e}"))?;
         if answer.status != "ok" {
             let m = answer.error.map(|e| e.message).unwrap_or_default();
-            bail!(
-                "AcoustID: {}",
-                if m.is_empty() { &answer.status } else { &m }
-            );
+            let said = if m.is_empty() { &answer.status } else { &m };
+            bail!("AcoustID: {}", excerpt(said.as_bytes()));
         }
         let mut fitting: Vec<(&Recording, f64)> = answer
             .results

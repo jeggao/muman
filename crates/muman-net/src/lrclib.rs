@@ -200,7 +200,7 @@ impl Client<'_> {
     /// The record of one ID, to fetch a kept one again.
     pub fn by_id(&self, id: u64) -> Result<Option<Record>> {
         self.get(&format!("/api/get/{id}"))?
-            .map(|b| serde_json::from_str(&b).context("reading LRCLIB's answer"))
+            .map(|b| read(&b))
             .transpose()
     }
 
@@ -225,7 +225,7 @@ impl Client<'_> {
                 q.seconds.round() as i64
             );
             if let Some(body) = self.get(&path)? {
-                candidates.push(serde_json::from_str(&body).context("reading LRCLIB's answer")?);
+                candidates.push(read(&body)?);
             }
         }
         if !candidates.iter().any(|r| r.fits(q)) {
@@ -235,10 +235,7 @@ impl Client<'_> {
                 enc(&q.artist)
             );
             if let Some(body) = self.get(&path)? {
-                candidates.extend(
-                    serde_json::from_str::<Vec<Record>>(&body)
-                        .context("reading LRCLIB's answer")?,
-                );
+                candidates.extend(read::<Vec<Record>>(&body)?);
             }
         }
         let best = candidates.into_iter().filter(|r| r.fits(q)).min_by(|a, b| {
@@ -254,6 +251,11 @@ impl Client<'_> {
             _ => Found::Nothing,
         })
     }
+}
+
+/// LRCLIB's answer `body` as JSON.
+fn read<T: serde::de::DeserializeOwned>(body: &str) -> Result<T> {
+    crate::http::answer(serde_json::from_str(body)).context("reading LRCLIB's answer")
 }
 
 /// Where a record is kept in the store.
@@ -463,6 +465,24 @@ mod tests {
              "plainLyrics": "studio"}
         ]"#;
         assert!(matches!(found(records), Found::Lyrics(r) if r.id == 11));
+    }
+
+    #[test]
+    fn an_answer_that_does_not_read_is_quoted_short() {
+        let answer = format!(r#"{{"id": "{}"}}"#, "x".repeat(100_000));
+        let server = Server::default().answer("/api/get/12", &answer);
+        let throttle = Throttle::none();
+        let client = Client {
+            base: "http://lrclib.test",
+            transport: &server,
+            throttle: &throttle,
+        };
+        let e = format!("{:#}", client.by_id(12).unwrap_err());
+        assert!(
+            e.starts_with("reading LRCLIB's answer: invalid type"),
+            "{e:.200}"
+        );
+        assert!(e.len() < 300, "{} bytes", e.len());
     }
 
     #[test]

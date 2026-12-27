@@ -96,7 +96,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::http::{HttpTransport, Service, Throttle};
+use crate::http::{HttpTransport, Service, Throttle, answer};
 use crate::lrclib::Query;
 
 /// The record a lookup takes must be within this of the song's length: a
@@ -318,7 +318,8 @@ impl Client<'_> {
         let Some(body) = self.get(&path)? else {
             return Ok(None);
         };
-        let mut record = parse_recording(&body, album).context("reading MusicBrainz's answer")?;
+        let mut record =
+            answer(parse_recording(&body, album)).context("reading MusicBrainz's answer")?;
         self.detail(&mut record)?;
         Ok(Some(record))
     }
@@ -345,7 +346,7 @@ impl Client<'_> {
             );
             let looked = match self.get(&path)? {
                 Some(body) => Some(
-                    serde_json::from_str::<Looked>(&body)
+                    answer(serde_json::from_str::<Looked>(&body))
                         .context("reading MusicBrainz's answer for a release")?
                         .details(),
                 ),
@@ -382,7 +383,8 @@ impl Client<'_> {
         let Some(body) = self.get(&path)? else {
             return Ok(None);
         };
-        let found: Search = serde_json::from_str(&body).context("reading MusicBrainz's answer")?;
+        let found: Search =
+            answer(serde_json::from_str(&body)).context("reading MusicBrainz's answer")?;
         let album = q.album.as_deref();
         let best = found
             .recordings
@@ -406,7 +408,7 @@ impl Client<'_> {
             crate::http::percent_encode(record.id.as_str())
         );
         if let Some(body) = self.get(&path)? {
-            let looked: Recording = serde_json::from_str(&body)
+            let looked: Recording = answer(serde_json::from_str(&body))
                 .context("reading MusicBrainz's answer for a recording")?;
             record.languages = languages(&looked.relations);
             record.credited_artists = credited_artists(&looked.credit);
@@ -456,7 +458,8 @@ impl Client<'_> {
         let Some(body) = self.get(&path)? else {
             return Ok(None);
         };
-        let found: Groups = serde_json::from_str(&body).context("reading MusicBrainz's answer")?;
+        let found: Groups =
+            answer(serde_json::from_str(&body)).context("reading MusicBrainz's answer")?;
         let best = found
             .groups
             .iter()

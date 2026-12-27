@@ -169,6 +169,28 @@ fn an_error_is_told_by_its_message() {
     assert_eq!(e.to_string(), "AcoustID: invalid API key");
 }
 
+#[test]
+fn an_error_answered_as_found_is_told_short_and_on_one_line() {
+    for body in [
+        format!(
+            r#"{{"status": "error", "error": {{"message": "busy\nwarning: {}"}}}}"#,
+            "x".repeat(100_000)
+        ),
+        format!(r#"{{"status": "busy\nwarning: {}"}}"#, "x".repeat(100_000)),
+        format!(
+            r#"{{"status": "ok", "results": "{}"}}"#,
+            "x".repeat(100_000)
+        ),
+    ] {
+        let server = Server::default().answer("/v2/lookup?", &body);
+        let throttle = Throttle::none();
+        let e = client(&server, &throttle).find(&query()).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.len() < 300, "{} bytes", e.len());
+        assert!(!e.contains('\n'), "{e}");
+    }
+}
+
 /// Answers every GET as its function says, given the address asked.
 struct Answers(fn(&str) -> Result<Vec<u8>, TransportError>);
 

@@ -36,7 +36,10 @@
 //!
 //! An error's body is kept only as far as `ERROR_EXCERPT`, whitespace
 //! run together: a failure is recorded and printed with it, and a
-//! server's error page runs to megabytes.
+//! server's error page runs to megabytes. So is what reading an answer
+//! failed on ([`answer`]), as the JSON reader quotes the value it did not
+//! expect whole, and a redirect not followed, named by its host alone
+//! ([`hosts_alone`]): where it leads may repeat the query sent.
 //!
 //! What a server answers is read as a hostile server may write it. A
 //! `Retry-After` date is read by `httpdate`, from 1970 to the year 9999,
@@ -141,6 +144,23 @@ fn hidden(url: &str, text: &str) -> String {
         .fold(text.to_string(), |text, secret| text.replace(secret, ""))
 }
 
+/// `text` as a program or a server wrote it, each `scheme://` address in
+/// it cut to its scheme, host and port: its login, path and query may
+/// hold a key, as a private tracker's announce address does.
+#[must_use]
+pub fn hosts_alone(text: &str) -> String {
+    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^/?#\s]*@)?([^/?#\s]*)([/?#]\S*)?")
+            .expect("valid")
+    });
+    ADDRESS
+        .replace_all(text, |c: &regex::Captures<'_>| {
+            let cut = if c.get(3).is_some() { "/…" } else { "" };
+            format!("{}{}{cut}", &c[1], &c[2])
+        })
+        .into_owned()
+}
+
 pub trait HttpTransport {
     /// GET `url` and return the response body.
     fn get(
@@ -173,8 +193,15 @@ fn text(body: Vec<u8>) -> Result<String, String> {
 /// How many characters of an error's body are kept.
 const ERROR_EXCERPT: usize = 200;
 
+/// What reading a server's answer came to, its error kept as short as an
+/// error's body.
+pub fn answer<T>(read: Result<T, impl std::fmt::Display>) -> anyhow::Result<T> {
+    read.map_err(|e| anyhow::anyhow!(excerpt(format!("{e:#}").as_bytes())))
+}
+
 /// The start of an error's body, whitespace run together.
-fn excerpt(body: &[u8]) -> String {
+#[must_use]
+pub fn excerpt(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((at, _)) = words.char_indices().nth(ERROR_EXCERPT) {
@@ -273,6 +300,7 @@ pub const CONNECT: Duration = Duration::from_secs(10);
 /// [`CONNECT`], so a timeout names its phase.
 fn failure(e: ureq::Error) -> TransportError {
     use std::io::ErrorKind;
+    let said = |e: &ureq::Error| excerpt(hosts_alone(&e.to_string()).as_bytes());
     match e {
         ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => {
             TransportError::Unreachable("the connection did not open in time".into())
@@ -281,7 +309,7 @@ fn failure(e: ureq::Error) -> TransportError {
         ureq::Error::HostNotFound
         | ureq::Error::ConnectionFailed
         | ureq::Error::ConnectProxyFailed(_)
-        | ureq::Error::InvalidProxyUrl => TransportError::Unreachable(e.to_string()),
+        | ureq::Error::InvalidProxyUrl => TransportError::Unreachable(said(&e)),
         // A name that does not resolve fails as an I/O error of no kind
         // of its own; a connection made and then cut has one of these.
         ureq::Error::Io(ref io)
@@ -293,9 +321,9 @@ fn failure(e: ureq::Error) -> TransportError {
                     | ErrorKind::UnexpectedEof
             ) =>
         {
-            TransportError::Unreachable(e.to_string())
+            TransportError::Unreachable(said(&e))
         }
-        e => TransportError::Transport(e.to_string()),
+        e => TransportError::Transport(said(&e)),
     }
 }
 
@@ -978,6 +1006,17 @@ mod tests {
             format!("{e:#}"),
             "http://lyrics.test/a: transport: cut off reading http://lyrics.test/a"
         );
+    }
+
+    #[test]
+    fn a_redirect_off_https_is_said_by_its_host_alone() {
+        let to = "http://portal.example/login?back=v2%2Flookup%3Fclient%3Dk3y";
+        let e = failure(ureq::Error::RequireHttpsOnly(to.into())).to_string();
+        assert!(e.contains("http://portal.example"), "{e}");
+        assert!(!e.contains("k3y"), "{e}");
+        let long = format!("http://portal.example/{}", "a b".repeat(10_000));
+        let e = failure(ureq::Error::RequireHttpsOnly(long)).to_string();
+        assert!(e.chars().count() < 300, "{} characters", e.chars().count());
     }
 
     #[test]
