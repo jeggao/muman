@@ -163,6 +163,10 @@ const MUTATIONS: &[(&str, &str)] = &[
         "run records, the files kept for undo, undo putting them back or removing lyrics it added and the copies `add` made, and an undone run's record let go of once its sync ends",
     ),
     (
+        "crates/muman-media/src/facts.rs",
+        "a picture written out in a run's scratch folder, dropped once measured",
+    ),
+    (
         "crates/muman-core/src/store.rs",
         "an upload its release replaced, deleted from the sources; a file \
          fetched moved to its key's place, replacing the key's other; a \

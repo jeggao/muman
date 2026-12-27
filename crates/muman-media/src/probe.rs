@@ -812,7 +812,7 @@ fn counted(json: &[u8]) -> Result<(Probed, Option<u64>)> {
                     index: stream.index,
                     language: stream.tag("language"),
                     title: stream.tag("title"),
-                })
+                });
             }
             "video" if probed.pictures.len() < MOST_PICTURES => {
                 if let Some(mimetype) = stream.picture_type() {

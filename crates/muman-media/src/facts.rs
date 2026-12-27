@@ -1190,7 +1190,8 @@ impl Shown {
     /// The measures of what was written, which is then deleted.
     fn measured(&self) -> (Option<ImageQuality>, Option<Look>) {
         let measured = measure_image(&self.pam);
-        // What stays is in a scratch folder, deleted with the run.
+        // One that stays is in a scratch folder, which goes with its run.
+        #[expect(clippy::disallowed_methods)]
         let _ = std::fs::remove_file(&self.pam);
         measured
     }
