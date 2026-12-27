@@ -1285,14 +1285,22 @@ pub type Offers = BTreeMap<Field, Offer>;
 /// which would fail every write of the song.
 const MAX_VALUE: usize = 4096;
 
+/// The most values a source offers for a field, the first of them, and the
+/// most readings it offers beside its first, as a tag file gives
+/// ([`crate::tagfile`]): a comment block of a megabyte holds a hundred
+/// thousand artists, each held against every other wherever values are.
+const MOST_VALUES: usize = 64;
+
 /// Offer `values` for `field`. Every source's values pass here, so a
 /// value reads alike whatever offers it, as its field's [`Kind`] reads
 /// it: a count with no leading zeros, a date as `YYYY-MM-DD`, and one
 /// that reads as none, as a count of 0, dropped. A control character, which cuts a C string
 /// short or moves a terminal's cursor, and one reordering the text are
-/// dropped, a line break or tab spaced.
-fn offer(offers: &mut Offers, field: Field, values: Vec<String>, structured: bool) {
+/// dropped, a line break or tab spaced. No more than [`MOST_VALUES`] are
+/// offered.
+pub fn offer(offers: &mut Offers, field: Field, values: Vec<String>, structured: bool) {
     let kind = field.spec().kind;
+    let mut seen = std::collections::HashSet::new();
     let values: Vec<String> = values
         .into_iter()
         .filter(|v| v.len() <= MAX_VALUE)
@@ -1308,18 +1316,17 @@ fn offer(offers: &mut Offers, field: Field, values: Vec<String>, structured: boo
                 .collect();
             kind.read(&v).unwrap_or_default()
         })
-        .filter(|v| !v.is_empty())
-        .fold(Vec::new(), |mut seen, v| {
-            if !seen.contains(&v) {
-                seen.push(v);
-            }
-            seen
-        });
+        .filter(|v| !v.is_empty() && seen.insert(v.clone()))
+        .take(MOST_VALUES)
+        .collect();
     if values.is_empty() {
         return;
     }
     if let Some(first) = offers.get_mut(&field) {
-        if first.values != values && !first.also.iter().any(|o| o.values == values) {
+        if first.values != values
+            && first.also.len() < MOST_VALUES
+            && !first.also.iter().any(|o| o.values == values)
+        {
             first.also.push(Offer {
                 values,
                 structured,
@@ -2551,6 +2558,20 @@ mod tests {
             "July 2019".to_string(),
         )])));
         assert!(!o.contains_key(&Field::Date));
+    }
+
+    #[test]
+    fn a_field_given_ten_thousand_values_offers_the_first_few() {
+        let given: Vec<String> = (0..10_000).map(|n| format!("Artist {n}")).collect();
+        let mut offers = Offers::new();
+        offer(&mut offers, Field::Artist, given.clone(), true);
+        assert_eq!(offers[&Field::Artist].values, given[..MOST_VALUES]);
+        for value in &given {
+            offer(&mut offers, Field::Artist, one(Some(value)), true);
+        }
+        let also = &offers[&Field::Artist].also;
+        assert_eq!(also.len(), MOST_VALUES);
+        assert_eq!(also[0].values, given[..1]);
     }
 
     #[test]
