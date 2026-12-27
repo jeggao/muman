@@ -14,7 +14,10 @@
 //! sync, read back from the file's end, whose header's CRC-8 holds and
 //! whose CRC-16, over the frame to the end of the file, holds too; a
 //! frame is at most 65535 samples of 8 channels of 32 bits, so the file's
-//! last [`TAIL`] bytes hold it. A count stated where no last frame can be
+//! last [`TAIL`] bytes hold it. The CRC-16 of every place it may begin is
+//! taken in one pass back from the end ([`last_frame`]): a file may hold a
+//! frame header every few bytes and end in none, and a CRC from each to
+//! the end took hours. A count stated where no last frame can be
 //! read is left as it is, as a file cut off in its last frame. Nothing but
 //! those 36 bits changes: the MD5 of the audio, which 0 says is unknown
 //! alike, is left as it is.
@@ -56,10 +59,7 @@ pub fn state_samples<F: Read + Write + Seek>(file: &mut F) -> Result<Option<u64>
     file.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
-    let total = match (0..tail.len())
-        .rev()
-        .find_map(|at| frame_end(&tail[at..], block))
-    {
+    let total = match last_frame(&tail, block) {
         Some(total) if total != stated => total,
         None if stated == 0 => bail!("its last frame could not be read"),
         _ => return Ok(None),
@@ -79,9 +79,33 @@ fn samples(info: &[u8]) -> u64 {
     (u64::from(info[SAMPLES_AT] & 0x0F) << 32) | u64::from(low)
 }
 
-/// The sample after the frame `bytes` begins with, if they hold one
-/// frame exactly, its CRCs holding; `block`, a fixed-block stream's
-/// block size.
+/// The sample after the frame `tail` ends with, the last begun whose CRCs
+/// hold, `block` a fixed-block stream's block size.
+///
+/// A frame's CRC-16 starts at 0, so it is the sum, without carry, of what
+/// each byte alone leaves at its place: the CRC from one byte earlier adds
+/// that byte's own to the CRC so far.
+fn last_frame(tail: &[u8], block: u64) -> Option<u64> {
+    let (frames, stated) = tail.split_last_chunk::<2>()?;
+    let stated = u16::from_be_bytes(*stated);
+    // What a bit leaves, `sum`'s next: the lowest bit of the last byte leaves x^16.
+    let mut left = CRC_16_UMTS.poly;
+    let mut sum = 0;
+    (0..frames.len()).rev().find_map(|at| {
+        for bit in 0..8 {
+            if frames[at] >> bit & 1 == 1 {
+                sum ^= left;
+            }
+            left = left << 1 ^ if left >> 15 == 1 { CRC_16_UMTS.poly } else { 0 };
+        }
+        (sum == stated)
+            .then(|| frame_end(&frames[at..], block))
+            .flatten()
+    })
+}
+
+/// The sample after the frame `bytes` hold but for its CRC-16, if its
+/// header reads and its CRC-8 holds; `block` as [`last_frame`] takes it.
 fn frame_end(bytes: &[u8], block: u64) -> Option<u64> {
     let [0xFF, sync, sizes, layout, ..] = *bytes else {
         return None;
@@ -116,11 +140,7 @@ fn frame_end(bytes: &[u8], block: u64) -> Option<u64> {
         _ => {}
     }
     let header = 4 + at;
-    let (body, stated) = bytes.split_at(bytes.len().checked_sub(2)?);
-    if header >= body.len()
-        || HEADER_CRC.checksum(&bytes[..header]) != bytes[header]
-        || FRAME_CRC.checksum(body) != u16::from_be_bytes([stated[0], stated[1]])
-    {
+    if HEADER_CRC.checksum(&bytes[..header]) != *bytes.get(header)? {
         return None;
     }
     let first = if variable { number } else { number * block };
@@ -153,7 +173,9 @@ fn coded(bytes: &[u8], most: usize) -> Option<(u64, usize)> {
 /// The CRC of a frame header: CRC-8, polynomial 0x07, starting at 0.
 static HEADER_CRC: Crc<u8> = Crc::<u8>::new(&CRC_8_SMBUS);
 
-/// The CRC of a frame: CRC-16, polynomial 0x8005, starting at 0.
+/// The CRC of a frame: CRC-16, polynomial 0x8005, starting at 0, as
+/// [`last_frame`] takes it bit by bit.
+#[cfg(test)]
 static FRAME_CRC: Crc<u16> = Crc::<u16>::new(&CRC_16_UMTS);
 
 #[cfg(test)]
@@ -248,6 +270,16 @@ mod tests {
         let mut file = Cursor::new(flac(0, &frames));
         assert_eq!(state_samples(&mut file).unwrap(), Some(past_32_bits + 3));
         assert_eq!(samples(&file.into_inner()[8..42]), past_32_bits + 3);
+    }
+
+    #[test]
+    fn a_broken_end_after_many_small_frames_is_refused_in_one_pass() {
+        let frames: Vec<Vec<u8>> = (0..40_000).map(|n| frame(false, n, 4096)).collect();
+        let mut bytes = flac(0, &frames);
+        bytes.push(1);
+        let begun = std::time::Instant::now();
+        assert!(state_samples(&mut Cursor::new(bytes)).is_err());
+        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
     }
 
     #[test]
