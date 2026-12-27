@@ -8,6 +8,12 @@ on:
   # own push cannot.
   workflow_dispatch:
 
+# Every job runs code from the pull request, a dependency's build script or
+# a tool at its newest, so none gets a token that may write, and none finds
+# the one it has in its checkout.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -34,6 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 2
       - id: diff
         run: |
@@ -71,6 +78,8 @@ jobs:
       CODE: ${{ needs.changes.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: env.CODE == 'true'
         uses: dtolnay/rust-toolchain@master
         with:
@@ -92,6 +101,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -113,6 +124,8 @@ jobs:
       CODE: ${{ needs.changes.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - if: env.CODE == 'true'
         uses: dtolnay/rust-toolchain@master
         with:
@@ -155,6 +168,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -167,6 +182,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -183,6 +200,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Read rust-version
         id: msrv
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -199,6 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -230,6 +250,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   # nix builds and tests the package from scratch, about ten minutes,
@@ -243,6 +265,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       - run: nix flake check -L
 
@@ -253,5 +277,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       - run: nix flake check -L
