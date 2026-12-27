@@ -8,7 +8,10 @@
 //! where it has one, since aria2 fetches v1 swarms alone, and by its v2
 //! hash only where it has no other; a hybrid's v2 hash and each file's
 //! `pieces root`, the hash of that file alone, are read too, so a fetcher
-//! of v2 can take them up without the song list changing format.
+//! of v2 can take them up without the song list changing format. A
+//! dictionary naming a key twice refuses the torrent: of two `info`s,
+//! aria2c reads the last, and would fetch another torrent than the one
+//! its key names here.
 //!
 //! A file's path in a key is its path inside the torrent, each part in
 //! NFC, without the torrent's own folder, `info.name`, which every file
@@ -980,6 +983,13 @@ fn parse<'a>(bytes: &'a [u8], depth: usize, left: &mut usize) -> Result<(Value<'
                 let (value, after) = parse(after, depth + 1, left)?;
                 entries.push((key, value));
                 rest = after;
+            }
+            if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
+                let mut seen = std::collections::HashSet::new();
+                ensure!(
+                    entries.iter().all(|(key, _)| seen.insert(*key)),
+                    "a dictionary names a key twice"
+                );
             }
             let raw = &bytes[..=bytes.len() - rest.len()];
             Ok((Value::Dict(entries, raw), &rest[1..]))

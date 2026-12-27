@@ -803,3 +803,24 @@ fn a_name_or_path_longer_than_any_system_takes_refuses_the_torrent() {
     );
     assert_eq!(Magnet::parse(&link).unwrap().name, None);
 }
+
+#[test]
+fn a_dictionary_naming_a_key_twice_refuses_the_torrent() {
+    let twice = |outer: bool| {
+        let other = B::D(vec![("name", s("Rooms of Salt"))]);
+        let mut top = vec![("info", album_v1())];
+        if outer {
+            top.push(("info", other));
+        } else {
+            top.push(("x", B::L(vec![B::D(vec![("a", B::I(1)), ("a", B::I(2))])])));
+        }
+        Metainfo::read(&encode(&B::D(top)))
+    };
+    for refused in [twice(true), twice(false)] {
+        let said = format!("{:#}", refused.unwrap_err());
+        assert!(said.contains("twice"), "{said}");
+    }
+    let raw = encode(&album_v1());
+    let unsorted = [b"d4:info".to_vec(), raw, b"1:ai1e4:datai1ee".to_vec()].concat();
+    assert!(Metainfo::read(&unsorted).is_ok(), "out of order is read");
+}
