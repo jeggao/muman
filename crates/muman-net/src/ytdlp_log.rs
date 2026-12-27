@@ -4,7 +4,8 @@
 //! finishes; on a terminal with no status line, it is one line rewritten
 //! in place. Every line is shown as [`crate::ui::printable`] makes it,
 //! since a video's title is the uploader's to choose and can hold what a
-//! terminal acts on.
+//! terminal acts on, and without the login of an address in it
+//! ([`crate::runner::without_logins`]), as yt-dlp repeats the one given.
 //!
 //! Two kinds of line are also noted for the fetch to act on
 //! ([`Relay::flags`]). One says yt-dlp could not read a site as it is
@@ -21,7 +22,7 @@ use std::io::Write;
 
 use crate::ui::Style;
 
-use crate::runner::Line;
+use crate::runner::{Line, without_logins};
 
 /// What every progress line starts with, so it is told from the rest.
 const PROGRESS: &str = "muman-progress";
@@ -140,8 +141,9 @@ impl<'a, W: Write> Relay<'a, W> {
 
     pub fn line(&mut self, line: Line<'_>) {
         let text = match line {
-            Line::Out(t) | Line::Err(t) => t.trim_end(),
+            Line::Out(t) | Line::Err(t) => without_logins(t.trim_end()),
         };
+        let text = text.as_ref();
         if text.is_empty() {
             return;
         }
@@ -309,6 +311,26 @@ mod tests {
                 "yt-dlp: [youtube] abc: Video unavailable",
             ]
         );
+    }
+
+    #[test]
+    fn a_login_in_an_address_is_left_out_of_every_line() {
+        let page = "https://marlo:canary01@files.example/a@b.mp3?v=1";
+        let progress = format!("{PROGRESS}\t50%\t1MiB\t1MiB/s\t{page}");
+        let lines = [
+            Line::Out(&format!("[generic] Extracting URL: {page}")),
+            Line::Err(&format!("WARNING: [generic] {page}: slow")),
+            Line::Err(&format!("ERROR: [generic] {page}: gone")),
+            Line::Out(&progress),
+        ];
+        for live in [false, true] {
+            let text = plain(&relay(&lines, live));
+            assert!(!text.contains("canary01"), "{text}");
+            assert!(
+                text.contains("[generic] https://files.example/a@b.mp3?v=1: gone"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -32,6 +32,7 @@
 //! made it. So of a program's stderr only the end is kept
 //! ([`STDERR_KEPT`]), and of a line only its start ([`LONGEST_LINE`]).
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -514,7 +515,7 @@ fn failed(cmd: &[OsString], status: std::process::ExitStatus, stderr: &[u8]) -> 
         .lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty())
-        .map(without_addresses)
+        .map(|l| without_logins(&without_addresses(l)).into_owned())
         .unwrap_or_default();
     anyhow::Error::new(Exited {
         program: name(cmd),
@@ -529,6 +530,18 @@ fn without_addresses(text: &str) -> String {
     static ADDRESS: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r" @ 0x[0-9a-fA-F]+\]").expect("valid"));
     ADDRESS.replace_all(text, "]").into_owned()
+}
+
+/// `text`, a program's own words, without the login of any address in
+/// it, as `https://user:password@host/path`, which yt-dlp repeats in
+/// each line of what it was given to fetch; the rest of the address stays,
+/// as it says which was meant.
+#[must_use]
+pub fn without_logins(text: &str) -> Cow<'_, str> {
+    static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@").expect("valid")
+    });
+    LOGIN.replace_all(text, "$1")
 }
 
 /// A runner that says each command, as a shell would read it, before
@@ -949,6 +962,18 @@ mod tests {
         assert_eq!(
             without_addresses("[mp3 @ 0x558127e226c0] Invalid frame size (176)"),
             "[mp3] Invalid frame size (176)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_error_names_no_login_of_an_address() {
+        let script = "echo 'ERROR: https://marlo:canary01@files.example/a?v=1: gone' >&2; exit 1";
+        let cmd = ["sh", "-c", script].map(OsString::from);
+        let said = System::default().output(&cmd).unwrap_err().to_string();
+        assert_eq!(
+            said,
+            "sh failed (exit 1): ERROR: https://files.example/a?v=1: gone"
         );
     }
 
