@@ -32,7 +32,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # The same pin as ci.yml's, so a release is built with what CI tested.
-  RUST_TOOLCHAIN: "1.99"
+  RUST_TOOLCHAIN: "1.100"
 
 jobs:
   version:

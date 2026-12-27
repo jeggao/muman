@@ -206,7 +206,6 @@ fn stop_on_signals() {
     let _ = ctrlc::set_handler(runner::stop_and_exit);
 }
 
-#[must_use]
 // Reaches the terminal: progress and messages on stderr, and the answers a prompt reads.
 #[expect(clippy::disallowed_methods)]
 pub fn run() -> ExitCode {
