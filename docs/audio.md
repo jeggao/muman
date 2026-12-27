@@ -207,7 +207,8 @@ KiB, as the card does.
 
 When even the lowest bitrates cannot fit, `sync` says how much room the
 library needs and whether `min_bitrate` or the codec stops it, and
-leaves songs out, the last listed first, until the rest fit. muman
+leaves songs out until the rest fit: any that alone takes more than the
+limit, then the last listed first. muman
 removes their files, and the run exits with code 4.
 `status` shows each lowered song's format and why, and what the library
 would take; `info` shows what it takes against `max_size`. `check`,

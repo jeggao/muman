@@ -2344,6 +2344,26 @@ fn a_changed_file_forced_fits_as_the_next_sync_does() {
 }
 
 #[test]
+fn a_song_larger_than_the_limit_takes_no_other_out_of_the_library() {
+    let h = home();
+    listing(&h, &limit(20_000), &["a", "b", "c"]);
+    h.run(&three_flacs(), Options::default());
+    let of = |name: &str| {
+        let state = State::load(&h.dirs.home).unwrap();
+        let named = |w: &Written| w.sources.iter().any(|k| k.to_string().ends_with(name));
+        (state.outputs.iter())
+            .find(|(_, w)| named(w))
+            .map(|(p, _)| h.dirs.library.join(p))
+            .expect(name)
+    };
+    let (a, b, c) = (of("a.flac"), of("b.flac"), of("c.flac"));
+    std::fs::write(&a, vec![0; 40_000]).unwrap();
+    let (ok, text) = h.run(&three_flacs(), Options::default());
+    assert!(!ok && text.contains("cannot hold the library"), "{text}");
+    assert!(b.exists() && c.exists(), "{text}");
+}
+
+#[test]
 fn a_song_left_as_built_counts_against_the_limit_as_its_file_is() {
     let h = home();
     listing(&h, "", &["a", "b"]);

@@ -52,8 +52,10 @@
 //!
 //! **Too little room.** When even the songs' lowest rungs, measured,
 //! cannot fit, songs are left out, the last listed first, until the rest
-//! fit. A song left out is not written, and its
-//! file goes as a removed song's does.
+//! fit. A song that alone takes more than the limit goes before any other,
+//! wherever it is listed: it can never stay, and counted among the first
+//! listed it would have every song of the library go before it. A song
+//! left out is not written, and its file goes as a removed song's does.
 //!
 //! Songs changed since muman wrote them, and the files a failed song
 //! keeps, are counted as they are and never moved: they are yours. So is
@@ -574,6 +576,23 @@ fn kept_of(least: &[u64], max: u64) -> usize {
     keep
 }
 
+/// Which of songs taking at least `least` bytes each, which do not fit in
+/// `max` together, are fitted again: all but those that alone take more,
+/// else the first [`kept_of`] them.
+fn staying(least: &[u64], max: u64) -> Vec<bool> {
+    if least.iter().any(|bytes| *bytes > max) {
+        return least.iter().map(|bytes| *bytes <= max).collect();
+    }
+    let keep = kept_of(least, max);
+    (0..least.len()).map(|n| n < keep).collect()
+}
+
+/// Keep each of `items` that `stays` says stays, by its place.
+fn keep<T>(items: &mut Vec<T>, stays: &[bool]) {
+    let mut stays = stays.iter();
+    items.retain(|_| *stays.next().unwrap_or(&false));
+}
+
 /// Where fitting renders, and from what.
 #[derive(Debug, Clone, Copy)]
 pub struct Workshop<'a> {
@@ -665,11 +684,12 @@ pub fn fit_library<R: Runner, W: Write>(
                     .iter()
                     .map(|i| i.rungs.iter().map(|r| r.bytes).min().unwrap_or(0))
                     .collect();
-                let keep = kept_of(&least, policy.max);
-                left_out.extend(planned[keep..].iter().map(|(n, _)| *n));
-                ladders.truncate(keep);
-                planned.truncate(keep);
-                items.truncate(keep);
+                let stays = staying(&least, policy.max);
+                let gone = planned.iter().zip(&stays).filter(|(_, stays)| !**stays);
+                left_out.extend(gone.map(|((n, _), _)| *n));
+                keep(&mut ladders, &stays);
+                keep(planned, &stays);
+                keep(&mut items, &stays);
             }
         }
     };
@@ -771,6 +791,13 @@ mod tests {
             "refused with the margin, though the sizes alone fit"
         );
         assert_eq!(kept_of(&[], 30), 0);
+    }
+
+    #[test]
+    fn a_song_larger_than_the_limit_leaves_no_other_out() {
+        assert_eq!(staying(&[90, 10, 10], 25), [false, true, true]);
+        assert_eq!(staying(&[10, 90, 10], 25), [true, false, true]);
+        assert_eq!(staying(&[10, 10, 10], 25), [true, true, false]);
     }
 
     #[test]
