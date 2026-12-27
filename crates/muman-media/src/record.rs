@@ -276,7 +276,7 @@ pub fn keep(folder: &Path, record: &Record) -> Result<PathBuf> {
 
 /// Read a kept record.
 pub fn read(path: &Path) -> Result<Record> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = muman_core::given::read(path, muman_core::given::MOST_READ)?;
     serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))
 }
 
@@ -728,5 +728,15 @@ mod tests {
         };
         assert_eq!(track(2), Some(3));
         assert_eq!(track(u32::MAX), None);
+    }
+
+    #[test]
+    fn a_kept_record_past_any_answer_s_length_is_refused_before_it_is_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = path_of(folder.path(), &Mbid::parse(ID).unwrap());
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(muman_core::given::MOST_READ + 1).unwrap();
+        let why = format!("{:#}", read(&path).unwrap_err());
+        assert!(why.contains("holds more than"), "{why}");
     }
 }
