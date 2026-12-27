@@ -45,7 +45,9 @@
 //! breaks one is refused whole, as libtorrent refuses it. A piece is
 //! checked by reading it a chunk at a time, never whole, so a long piece
 //! costs time, not memory, and once for all the files that share it
-//! ([`whole`]). Nor does it hold more values than libtorrent reads.
+//! ([`whole`]). Nor does it hold more values than libtorrent reads, or a
+//! name or path longer than a system takes: each is refused before it is
+//! kept.
 //!
 //! Of a torrent's files, muman fetches its songs and what they bring
 //! ([`selected`]): each `.lrc` and picture named as a song file is, and
@@ -88,6 +90,11 @@ const MAX_DEPTH: usize = 64;
 /// an empty string takes two bytes of the file and dozens in memory, so a
 /// file within [`crate::given::MOST_READ`] could still fill it.
 const MOST_VALUES: usize = 3_000_000;
+
+/// The longest path, or name, of a torrent read, in bytes: Linux's
+/// `PATH_MAX`, past which no client keeps a file. The song list holds
+/// both, and every command reads them again.
+const LONGEST_PATH: usize = 4096;
 
 /// The longest piece read: libtorrent's, 2^15 - 1 blocks of 16 KiB.
 const MAX_PIECE: u64 = ((1 << 15) - 1) * V2_MIN_PIECE;
@@ -186,7 +193,7 @@ impl Metainfo {
             "not a torrent: its `info` has neither v1 pieces nor a v2 file tree"
         );
         let named = text(info, "name").context("a torrent with no `name`")?;
-        part(&named).with_context(|| format!("the torrent's name, {named:?}"))?;
+        part("the torrent's name", &named)?;
         let roots = match get(info, "file tree") {
             Some(Value::Dict(tree, _)) if version == 2 => {
                 let mut roots = Vec::new();
@@ -563,7 +570,7 @@ fn v1_list(info: &[(&[u8], Value<'_>)], name: &str, roots: &[Rooted]) -> Result<
             let p = p
                 .text()
                 .context("not a torrent: a path part is no string")?;
-            part(&p).with_context(|| format!("a file's path in the torrent, {p:?}"))?;
+            part("a file's path in the torrent", &p)?;
             path.push(keyed(&nfc(&p)));
             named.push(p);
         }
@@ -571,6 +578,7 @@ fn v1_list(info: &[(&[u8], Value<'_>)], name: &str, roots: &[Rooted]) -> Result<
             path.components().next().is_some(),
             "not a torrent: a file with an empty path"
         );
+        path_fits(&named)?;
         files.push(File {
             root: root_of(&named),
             path,
@@ -643,11 +651,12 @@ fn tree_files(
                 Some(Value::Bytes(b)) if b.len() == 32 => Some(hex(b)),
                 _ => None,
             };
+            path_fits(at)?;
             out.push((at.clone(), u64::try_from(*length)?, root));
             continue;
         }
         let name = String::from_utf8_lossy(name).into_owned();
-        part(&name).with_context(|| format!("a path in the torrent, {name:?}"))?;
+        part("a path in the torrent", &name)?;
         at.push(name);
         tree_files(inner, at, out, depth + 1)?;
         at.pop();
@@ -655,17 +664,35 @@ fn tree_files(
     Ok(())
 }
 
-/// Refuse one part of a path a torrent names where it is no name of a
-/// file or folder on every system, in NFC, as the module says.
-fn part(text: &str) -> Result<()> {
-    let nfc = nfc(text);
+/// Refuse `text`, one part of a path a torrent names, `what` saying of
+/// what, where it is no name of a file or folder on every system, in NFC,
+/// as the module says, or longer than any path.
+fn part(what: &str, text: &str) -> Result<()> {
     ensure!(
-        !nfc.trim_end_matches(['.', ' ']).is_empty() && !nfc.contains(['/', '\\']),
-        "is no plain name of a file"
+        text.len() <= LONGEST_PATH,
+        "{what} is {} bytes, longer than any system takes",
+        text.len()
     );
+    let nfc = nfc(text);
+    let plain = !nfc.trim_end_matches(['.', ' ']).is_empty() && !nfc.contains(['/', '\\']);
+    ensure!(plain, "{what}, {text:?}: is no plain name of a file");
     ensure!(
         !nfc.chars().any(char::is_control),
-        "holds a control character"
+        "{what}, {text:?}: holds a control character"
+    );
+    Ok(())
+}
+
+/// Refuse a path of `parts`, longer than [`LONGEST_PATH`] whole though no
+/// part is.
+fn path_fits(parts: &[String]) -> Result<()> {
+    let bytes = parts
+        .iter()
+        .map(|p| p.len().saturating_add(1))
+        .sum::<usize>();
+    ensure!(
+        bytes <= LONGEST_PATH,
+        "not a torrent: a file's path of {bytes} bytes, longer than any system takes"
     );
     Ok(())
 }
@@ -749,7 +776,7 @@ impl Magnet {
                         );
                     }
                 }
-                "dn" if !value.is_empty() => magnet.name = Some(value),
+                "dn" if (1..=LONGEST_PATH).contains(&value.len()) => magnet.name = Some(value),
                 "tr" if !value.is_empty() => magnet.trackers.push(value),
                 _ => {}
             }

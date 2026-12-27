@@ -740,3 +740,45 @@ fn a_torrent_of_more_values_than_any_real_one_holds_is_refused() {
     let refused = format!("{:#}", with(3_000_000).unwrap_err());
     assert!(refused.contains("more values"), "{refused}");
 }
+
+#[test]
+fn a_name_or_path_longer_than_any_system_takes_refuses_the_torrent() {
+    let named = |name: &str, parts: &[&str]| {
+        let info = B::D(vec![
+            ("name", s(name)),
+            ("piece length", B::I(16384)),
+            ("pieces", B::S(vec![0; 20])),
+            (
+                "files",
+                B::L(vec![B::D(vec![("length", B::I(1)), ("path", path(parts))])]),
+            ),
+        ]);
+        Metainfo::read(&torrent(info, &[]).0)
+    };
+    let long = "x".repeat(5000);
+    let deep = ["Lantern Weather"; 300];
+    assert!(named("The Glass Orchards", &["a.flac"]).is_ok());
+    assert!(named(&"x".repeat(300), &deep[..100]).is_ok());
+    for refused in [
+        named(&long, &["a.flac"]),
+        named("The Glass Orchards", &[&long]),
+        named("The Glass Orchards", &deep),
+    ] {
+        let said = format!("{:#}", refused.unwrap_err());
+        assert!(said.len() < 200, "{said}");
+    }
+    let tree = B::D(vec![(&*long.leak(), tree_file(1, 1))]);
+    let info = B::D(vec![
+        ("name", s("The Glass Orchards")),
+        ("meta version", B::I(2)),
+        ("piece length", B::I(16384)),
+        ("file tree", tree),
+    ]);
+    assert!(Metainfo::read(&torrent(info, &[]).0).is_err());
+    let link = format!(
+        "magnet:?xt=urn:btih:{}&dn={}",
+        "a".repeat(40),
+        "x".repeat(5000)
+    );
+    assert_eq!(Magnet::parse(&link).unwrap().name, None);
+}
