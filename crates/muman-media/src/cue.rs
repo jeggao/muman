@@ -12,12 +12,24 @@
 //! `MODE1/2352` on an enhanced CD, is no song. A sheet's paths are read
 //! with `/` or `\` between folders, as Windows rippers write them, and a
 //! name left unquoted is the rest of its line.
+//!
+//! Each track holds the name of its file, so a long name before many
+//! tracks takes their product in memory, tens of gigabytes from a sheet of
+//! a megabyte. A name longer than `MOST_NAME` bytes, which no system
+//! opens, names no file, and a sheet of more than `MOST_TRACKS` tracks,
+//! where a disc holds 99, is refused.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 use crate::tagfile::{Sheet, Tags, Track};
 
 const FRAMES_PER_SECOND: i64 = 75;
+
+/// The longest name a `FILE` gives, in bytes, as the module says.
+const MOST_NAME: usize = 4096;
+
+/// The most tracks a sheet names, as the module says.
+const MOST_TRACKS: usize = 999;
 
 /// A line's words, a quoted one whole, `\"` in it a quote.
 fn words(line: &str) -> Vec<String> {
@@ -126,10 +138,14 @@ pub fn read(text: &str) -> Result<Sheet> {
         };
         match command.as_str() {
             "FILE" => {
-                file = Some(file_name(&w));
+                file = Some(file_name(&w)).filter(|name| name.len() <= MOST_NAME);
                 files += 1;
             }
             "TRACK" => {
+                ensure!(
+                    tracks.len() < MOST_TRACKS,
+                    "names more than {MOST_TRACKS} tracks"
+                );
                 let number = arg.parse().ok().filter(|&n: &u32| n > 0);
                 let audio = w
                     .get(2)
@@ -312,5 +328,21 @@ mod tests {
             ["3"],
             "no number past its total"
         );
+    }
+
+    #[test]
+    fn a_long_file_name_and_many_tracks_never_multiply() {
+        let long = format!(
+            "FILE \"{}.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"A\"\nINDEX 01 00:00:00\n\
+             TRACK 02 AUDIO\nTITLE \"B\"\nINDEX 01 01:00:00\n",
+            "a".repeat(5000)
+        );
+        let sheet = read(&long).unwrap();
+        assert_eq!(sheet.tracks[0].file, None, "no system opens it");
+        assert_eq!(sheet.tracks[0].length_ms, Some(60_000));
+        let track = "TRACK 1 AUDIO\nTITLE \"A\"\n";
+        assert_eq!(read(&track.repeat(999)).unwrap().tracks.len(), 999);
+        let why = read(&track.repeat(1000)).unwrap_err().to_string();
+        assert_eq!(why, "names more than 999 tracks");
     }
 }
