@@ -171,13 +171,21 @@ pub fn read_stored<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Print>, D::
 /// The rate Chromaprint analyzes audio at.
 const SAMPLE_RATE: u32 = 11_025;
 
+/// The most seconds of audio a print is of, a day, whose samples take
+/// 1.9 GB of disk: a FLAC frame of 14 bytes plays 8 s of silence at 8 kHz,
+/// so a file of a few megabytes would fill it.
+const LONGEST_S: u32 = 24 * 60 * 60;
+
 /// The ffmpeg output options that decode the audio stream `input:index`
-/// for [`compute`]: raw 16-bit little-endian mono at Chromaprint's 11,025 Hz.
+/// for [`compute`]: raw 16-bit little-endian mono at Chromaprint's 11,025 Hz,
+/// up to [`LONGEST_S`].
 #[must_use]
 pub fn output(input: usize, index: u32) -> Vec<OsString> {
     [
         "-map".to_string(),
         format!("{input}:{index}"),
+        "-t".to_string(),
+        LONGEST_S.to_string(),
         "-ac".to_string(),
         "1".to_string(),
         "-ar".to_string(),
@@ -619,6 +627,13 @@ mod tests {
         let path = dir.path().join("a.pcm");
         std::fs::write(&path, bytes).unwrap();
         Print(compute(&path).unwrap())
+    }
+
+    #[test]
+    fn audio_is_decoded_for_no_more_than_a_day_of_print() {
+        let args = output(0, 1);
+        let most = args.iter().position(|a| a == "-t").map(|at| &args[at + 1]);
+        assert_eq!(most.unwrap(), "86400", "24 hours: 1.9 GB on disk");
     }
 
     #[test]
