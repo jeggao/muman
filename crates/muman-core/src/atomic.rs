@@ -10,6 +10,13 @@
 //! when the name is made, so a name built from what a server answered
 //! cannot write outside its folder.
 //!
+//! The song list alone is written through a link, as a user keeps it
+//! among their dotfiles and links it into the home. Any other file is
+//! muman's own, so a link at its name was put there by someone else, as
+//! in a home unpacked from an archive: a `sources/lrclib/7.lrc` linked to
+//! the user's shell profile would have the next lookup write lyrics
+//! anyone may publish into it. Such a link is replaced by the file.
+//!
 //! What holds the song list's text, which may hold logins and tokens, is
 //! its owner's alone on Unix: a new home and the run history's folders
 //! are made `0700` ([`private_dir`]), as is a run's scratch folder, and a
@@ -107,9 +114,9 @@ impl Name {
 }
 
 /// Write `bytes` to a temporary file in `dir`, synced, and rename it
-/// over `<dir>/<name>`, so a reader sees the old file or the new. A file
-/// that is a link is written where it leads, so the link stays, and a
-/// file replaced keeps its permissions.
+/// over `<dir>/<name>`, so a reader sees the old file or the new. A song
+/// list that is a link is written where it leads, so the link stays; any
+/// other link is replaced. A file replaced keeps its permissions.
 pub fn write(dir: &Path, name: &Name, bytes: &[u8]) -> Result<()> {
     write_as(dir, name, bytes, false)
 }
@@ -125,9 +132,12 @@ fn write_as(dir: &Path, name: &Name, bytes: &[u8], private: bool) -> Result<()> 
     let name = name.as_str();
     let named = dir.join(name);
     let file = match std::fs::symlink_metadata(&named) {
-        Ok(m) if m.file_type().is_symlink() => dunce::canonicalize(&named).unwrap_or(named),
+        Ok(m) if m.file_type().is_symlink() && name == crate::dirs::MANIFEST => {
+            dunce::canonicalize(&named).unwrap_or(named)
+        }
         _ => named,
     };
+    let replaced = (std::fs::symlink_metadata(&file).ok()).filter(std::fs::Metadata::is_file);
     let (dir, name) = match (file.parent(), file.file_name()) {
         (Some(d), Some(n)) => (d.to_path_buf(), n.to_string_lossy().into_owned()),
         _ => (dir.to_path_buf(), name.to_string()),
@@ -140,13 +150,13 @@ fn write_as(dir: &Path, name: &Name, bytes: &[u8], private: bool) -> Result<()> 
         // A file made anew is made as any program makes one, through the
         // umask, not private as a temporary file is.
         #[cfg(unix)]
-        if !file.exists() && !private {
+        if replaced.is_none() && !private {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o666));
         }
         let mut part = builder.tempfile_in(dir)?;
         part.write_all(bytes)?;
-        if !private && let Ok(meta) = std::fs::metadata(&file) {
+        if !private && let Some(meta) = &replaced {
             part.as_file().set_permissions(meta.permissions())?;
         }
         part.as_file().sync_all()?;
@@ -669,6 +679,30 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o664);
+    }
+
+    #[test]
+    fn a_link_at_any_file_s_name_but_the_song_list_s_is_replaced_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let theirs = dir.path().join("profile");
+        std::fs::write(&theirs, "mine").unwrap();
+        for file in ["7.lrc", "run.json"] {
+            if !crate::testing::link(&theirs, &home.join(file)) {
+                return;
+            }
+            let write = if file == "run.json" {
+                write_private
+            } else {
+                write
+            };
+            write(&home, &name(file), b"a server's").unwrap();
+            assert_eq!(std::fs::read(&theirs).unwrap(), b"mine", "{file}");
+            let kept = home.join(file);
+            assert_eq!(std::fs::read(&kept).unwrap(), b"a server's");
+            assert!(kept.symlink_metadata().unwrap().is_file(), "{file}");
+        }
     }
 
     #[cfg(unix)]
