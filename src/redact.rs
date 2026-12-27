@@ -10,7 +10,7 @@
 //! | `[ytdlp] extractor_args`, and `--extractor-args` in `args` | Each argument that holds a token, a password or a session, as `po_token` |
 //! | `[torrent] args` | The value of each option in [`ARIA2C`] |
 //! | `[torrents.*] trackers` | All after each tracker's host, where a passkey may be |
-//! | Every string | The user name and password in an address, as `https://user:pass@host`, and each query value named as a secret is, as `?token=` or `&client=` |
+//! | Every string | The user name and password in an address, as `https://user:pass@host`, each value of its query or fragment named as a secret is, as `?token=` or `&client=`, and each tracker of a magnet link |
 //!
 //! The options are the ones a trace hides, read from one table
 //! ([`crate::runner::YTDLP_SECRET`], [`crate::runner::ARIA2C_SECRET`]),
@@ -32,7 +32,7 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use regex::Regex;
+use regex::{Captures, Regex};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 /// What a secret is replaced by.
@@ -242,13 +242,24 @@ fn redact_value(takes: Takes, value: &mut String) -> usize {
 /// without a scheme: a tracker's passkey may be in its path. How many
 /// were.
 fn address_value(value: &mut String) -> usize {
+    let mut addresses: Vec<String> = Vec::new();
+    for part in value.split(',') {
+        match addresses.last_mut() {
+            // A comma of the address before, as in its password.
+            Some(before) if !part.contains("://") => {
+                before.push(',');
+                before.push_str(part);
+            }
+            _ => addresses.push(part.to_string()),
+        }
+    }
     let mut n = 0;
-    let parts: Vec<String> = value
-        .split(',')
+    let parts: Vec<String> = addresses
+        .iter()
         .map(|part| {
             let (scheme, rest) = match part.find("://") {
                 Some(at) => part.split_at(at + 3),
-                None => ("", part),
+                None => ("", part.as_str()),
             };
             let (login, rest) = match rest.rsplit_once('@') {
                 Some((login, rest)) if !login.contains('/') => (Some(login), rest),
@@ -284,8 +295,8 @@ fn extractor_args(text: &mut String) -> usize {
     let parts: Vec<String> = text
         .split(';')
         .map(|part| match part.split_once('=') {
-            Some((key, _)) if extractor_secret(key) => {
-                n += 1;
+            Some((key, value)) if extractor_secret(key) => {
+                n += usize::from(value != PLACEHOLDER);
                 format!("{key}={PLACEHOLDER}")
             }
             _ => part.to_string(),
@@ -296,25 +307,30 @@ fn extractor_args(text: &mut String) -> usize {
 }
 
 /// `word` with each address's user name and password replaced, and the
-/// value of each of its query's parameters named as a secret is, as
-/// `?token=` or `&client=`; how many were.
+/// value of each parameter of its query or fragment named as a secret
+/// is, as `?token=` or `&client=`, or a magnet link's tracker; how many
+/// were. A password may hold an `@`: the last before the path ends it.
 fn address(word: &mut String) -> usize {
     static CREDENTIALS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/?#@\s]+)@").expect("valid"));
+        LazyLock::new(|| Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s]+)@").expect("valid"));
     static QUERY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)([?&](?:[a-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|pass|auth|session|sig|signature)|client|client_id|passkey|apikey|uid)=)([^&#\s]*)",
+            r"(?ix)([?&;\#](?:
+                [a-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|pass|pwd|auth|session|session_?id|sessid
+                    |sig|signature|credentials?|cookie|jwt|login|username)
+                |client|client_id|uid|sid|tr(?:\.[0-9]+)?
+            )=)([^&\#\s]*)",
         )
         .expect("valid")
     });
     let mut n = 0;
-    let replaced = CREDENTIALS.replace_all(word, |c: &regex::Captures<'_>| {
+    let replaced = CREDENTIALS.replace_all(word, |c: &Captures<'_>| {
         if &c[2] != PLACEHOLDER {
             n += 1;
         }
         format!("{}{PLACEHOLDER}@", &c[1])
     });
-    let replaced = QUERY.replace_all(&replaced, |c: &regex::Captures<'_>| {
+    let replaced = QUERY.replace_all(&replaced, |c: &Captures<'_>| {
         if &c[2] != PLACEHOLDER {
             n += 1;
         }
@@ -451,6 +467,51 @@ run = ["curl", "https://hooks.example/ping?token=canary16",
             "the host stays: {text}"
         );
         assert!(text.contains("format=json"), "{text}");
+    }
+
+    #[test]
+    fn a_login_holding_an_at_or_a_comma_is_redacted_whole() {
+        let cases = [
+            (
+                "https://marlo:p@ss@tunes.example/a@b",
+                "https://<redacted>@tunes.example/a@b",
+            ),
+            (
+                "HTTPS://marlo%40x:p%2Fw@tunes.example",
+                "HTTPS://<redacted>@tunes.example",
+            ),
+            (
+                "https://tunes.example/a?u=b@c",
+                "https://tunes.example/a?u=b@c",
+            ),
+        ];
+        for (given, want) in cases {
+            assert_eq!(text(given), want, "{given}");
+        }
+        let mut proxy = "http://marlo:a,b@proxy.example:3128".to_string();
+        assert_eq!(address_value(&mut proxy), 1);
+        assert_eq!(proxy, "http://<redacted>@proxy.example:3128");
+    }
+
+    #[test]
+    fn a_query_s_or_a_fragment_s_secret_is_redacted_and_a_magnet_s_tracker() {
+        let cases = [
+            ("?pwd=x&page=2", "?pwd=<redacted>&page=2"),
+            ("?login=x", "?login=<redacted>"),
+            ("?a=1&PHPSESSID=x", "?a=1&PHPSESSID=<redacted>"),
+            ("?X-Amz-Credential=x", "?X-Amz-Credential=<redacted>"),
+            ("?a=1;token=x;b=2", "?a=1;token=<redacted>"),
+            ("#access_token=x", "#access_token=<redacted>"),
+            ("?format=json&monkey_bars=2", "?format=json&monkey_bars=2"),
+        ];
+        for (given, want) in cases {
+            let base = "https://tunes.example/a";
+            assert_eq!(text(&format!("{base}{given}")), format!("{base}{want}"));
+        }
+        assert_eq!(
+            text("magnet:?xt=urn:btih:0&tr=https%3A%2F%2Ft.example%2Fk1%2Fannounce&dn=a"),
+            "magnet:?xt=urn:btih:0&tr=<redacted>&dn=a"
+        );
     }
 
     #[test]
