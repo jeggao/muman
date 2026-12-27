@@ -17,7 +17,8 @@
 //! as the server's `Retry-After` says when it says, and is asked again up
 //! to [`RETRIES`] times; a request given its turn before the refusal,
 //! still waiting for it, waits again once it comes. A service still
-//! refusing after that is [`Refusing`], so a run puts its other lookups
+//! refusing after that, or whose refusals have held the run back for
+//! `MAX_HELD` in all, is [`Refusing`], so a run puts its other lookups
 //! off to the next run rather than record each as failed. `Retry-After`
 //! is read in seconds or as an HTTP date, in any of the three forms RFC
 //! 9110 has a client read: the one it has servers send and the two
@@ -367,6 +368,8 @@ struct Turns {
     next: Option<Instant>,
     /// Until when the last refusal holds requests back.
     held: Option<Instant>,
+    /// How long refusals have held requests back in all.
+    lost: Duration,
     /// Why the service is asked nothing more this run.
     stopped: Option<Stop>,
 }
@@ -456,7 +459,12 @@ impl Throttle {
             .max(asked.unwrap_or_default().min(MAX_ASKED));
         let until = now + pause;
         let mut turns = self.turns();
-        turns.held = Some(turns.held.map_or(until, |h| h.max(until)));
+        let before = turns.held.map_or(now, |h| h.max(now));
+        turns.held = Some(before.max(until));
+        turns.lost += until.saturating_duration_since(before);
+        if turns.lost > MAX_HELD {
+            turns.stopped.get_or_insert(Stop::Refusing);
+        }
         turns.next = Some(turns.next.map_or(now, |n| n.max(now)).max(until));
     }
 }
@@ -464,6 +472,12 @@ impl Throttle {
 /// The longest a server's `Retry-After` holds a run back; one asking for
 /// longer is refusing for this run.
 const MAX_ASKED: Duration = Duration::from_secs(120);
+
+/// The longest refusals hold a run back in all. A server that answers
+/// each request only after refusing it for as long as [`MAX_ASKED`] would
+/// keep a run of a few hundred lookups going for days; one busy, holding
+/// back a request in five for a few seconds, takes thousands to reach it.
+const MAX_HELD: Duration = Duration::from_secs(3600);
 
 /// Times a request refused for going too fast is asked again.
 pub const RETRIES: u32 = 3;
@@ -893,6 +907,21 @@ mod tests {
     fn a_server_asking_for_too_long_a_wait_is_refusing_at_once() {
         let e = ask(&[429], Some(MAX_ASKED + Duration::from_secs(1))).unwrap_err();
         assert!(e.downcast_ref::<Refusing>().is_some(), "{e:#}");
+    }
+
+    #[test]
+    fn a_server_refusing_each_request_a_while_is_refusing_within_the_hour() {
+        let t = Throttle::new(Duration::from_secs(1), Duration::from_secs(2));
+        let start = Instant::now();
+        let mut now = start;
+        for _ in 0..1000 {
+            let Ok(wait) = t.take(now) else { break };
+            now += wait;
+            t.hold(now, 1, Some(MAX_ASKED));
+        }
+        let held = now - start;
+        assert!(held <= Duration::from_secs(3720), "held for {held:?}");
+        assert_eq!(t.take(now), Err(Stop::Refusing));
     }
 
     #[test]
