@@ -349,13 +349,14 @@ MusicBrainz and AcoustID and 10 s for LRCLIB and the Cover Art Archive,
 doubling, or as long as the service's `Retry-After` asks. A service
 that asks for more than two minutes counts as refusing.
 
-A service still refusing, or one muman cannot reach, leaves its
+A service still refusing, one whose refusals and unanswered requests have
+held the run back an hour in all, or one muman cannot reach, leaves its
 remaining lookups for the next run, recorded as nothing, so none waits
 out a failure's backoff. Unreachable means its name does not resolve,
 its connection is refused or not open within 10 s, or a proxy refuses
 to connect to it; one lookup finds that out for all the rest. A service
-that answers with an error, or with what muman cannot read, fails that
-lookup alone.
+that answers with an error, with what muman cannot read, or with more
+than 16 MiB, fails that lookup alone.
 
 ## Status, info and check
 
