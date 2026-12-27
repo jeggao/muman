@@ -241,6 +241,11 @@ pub(crate) fn parse_header(bytes: &[u8]) -> Result<Option<(Stream, usize)>, Stri
     }
 }
 
+/// The most seconds of a stream told sounding or silent, a day: a file
+/// may state a rate of a frame a second and hold billions of frames in a
+/// megabyte, each a second to keep.
+const MOST_SECONDS: usize = 24 * 60 * 60;
+
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
@@ -371,7 +376,9 @@ impl Pass {
             self.second.0 += power / f64::from(stream.channels);
             self.second.1 += 1;
             if self.second.1 == stream.rate {
-                self.sound.push(sounds(self.second));
+                if self.sound.len() < MOST_SECONDS {
+                    self.sound.push(sounds(self.second));
+                }
                 self.second = (0.0, 0);
             }
         }
@@ -381,11 +388,12 @@ impl Pass {
     }
 
     /// Whether each second of the stream read holds sound: louder than
-    /// [`crate::quality::SILENT_RMS`], the last second as far as it ran.
+    /// [`crate::quality::SILENT_RMS`], the last second as far as it ran,
+    /// and none past [`MOST_SECONDS`].
     #[must_use]
     pub fn sounding(&self) -> Vec<bool> {
         let mut sound = self.sound.clone();
-        if self.second.1 > 0 {
+        if self.second.1 > 0 && sound.len() < MOST_SECONDS {
             sound.push(sounds(self.second));
         }
         sound
@@ -463,6 +471,14 @@ mod tests {
         assert_eq!(bytes.len() - body, samples.len() * 4);
         assert_eq!(parse_header(&bytes[..30]), Ok(None));
         assert!(parse_header(b"RIFF\0\0\0\0AVI LIST").is_err());
+    }
+
+    #[test]
+    fn a_stream_of_one_frame_a_second_keeps_no_more_than_a_day_of_seconds() {
+        let bytes = wav(1, 1, None, &vec![0.5; 200_000]);
+        let mut p = Pass::new(vec![Kind::Integrity]);
+        p.take(&bytes);
+        assert_eq!(p.sounding().len(), 24 * 60 * 60);
     }
 
     #[test]
