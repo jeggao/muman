@@ -17,7 +17,7 @@ use crate::info::VideoInfo;
 /// Tags read by another are read again, without measuring the source
 /// again, so changing what a file or an info JSON offers means changing
 /// this.
-pub const METHOD: &str = "tags/18";
+pub const METHOD: &str = "tags/19";
 
 /// What a field describes, which decides where a song's value comes
 /// from.
@@ -1286,10 +1286,10 @@ pub type Offers = BTreeMap<Field, Offer>;
 const MAX_VALUE: usize = 4096;
 
 /// The most values a source offers for a field, the first of them, and the
-/// most readings it offers beside its first, as a tag file gives
-/// ([`crate::tagfile`]): a comment block of a megabyte holds a hundred
-/// thousand artists, each held against every other wherever values are.
-const MOST_VALUES: usize = 64;
+/// most readings it offers beside its first: past the performers of the
+/// largest cast. A comment block of a megabyte holds a hundred thousand
+/// artists, each held against every other wherever values are.
+const MOST_VALUES: usize = 256;
 
 /// Offer `values` for `field`. Every source's values pass here, so a
 /// value reads alike whatever offers it, as its field's [`Kind`] reads
@@ -1699,7 +1699,8 @@ pub fn read_file(path: &std::path::Path) -> Option<BTreeMap<String, Vec<String>>
 /// `ID3v2`, `LYRICS` or else `UNSYNCEDLYRICS` in a Vorbis comment, `©lyr`
 /// in MP4 and `Lyrics` in APEv2, read as [`crate::lyrics::as_read`] reads
 /// a file's; with the ISO 639-2 language a `USLT` frame names, unless it
-/// names none, as `XXX` or `und`.
+/// names none, as `XXX` or `und`. Lyrics past [`crate::lyrics::LONGEST`],
+/// which a compressed frame holds in a few kilobytes, are none.
 #[must_use]
 pub fn lyrics_in(path: &std::path::Path) -> Option<(String, Option<String>)> {
     use lofty::file::TaggedFileExt;
@@ -1717,9 +1718,11 @@ pub fn lyrics_in(path: &std::path::Path) -> Option<(String, Option<String>)> {
                 .flat_map(|t| t.items())
                 .filter(|i| i.key() == *key)
                 .find_map(|i| match i.value() {
-                    ItemValue::Text(text) => Some(crate::lyrics::as_read(text))
-                        .filter(|text| !text.trim().is_empty())
-                        .map(|text| (text, i.lang())),
+                    ItemValue::Text(text) if text.len() <= crate::lyrics::LONGEST => {
+                        Some(crate::lyrics::as_read(text))
+                            .filter(|text| !text.trim().is_empty())
+                            .map(|text| (text, i.lang()))
+                    }
                     _ => None,
                 })
         })
@@ -1825,7 +1828,7 @@ fn tcon(tag: &lofty::id3::v2::Id3v2Tag) -> Option<&str> {
 /// and `RX` and `CR` are `Remix` and `Cover`; 255, which `ID3v1` writes
 /// for none, or a number its list names nothing at, gives no genre. A
 /// bracket holding anything else is text, as `(Rock/Pop)`, and a name
-/// given after its number is given once.
+/// given after its number is given once. The first [`MOST_VALUES`] of them.
 fn genres(text: &str) -> Vec<String> {
     /// The genres a reference names, one or none; `None` for no reference.
     fn reference(r: &str) -> Option<&'static [&'static str]> {
@@ -1860,13 +1863,14 @@ fn genres(text: &str) -> Vec<String> {
             ),
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    for genre in named.into_iter().map(str::trim) {
-        if !genre.is_empty() && !out.iter().any(|g| g == genre) {
-            out.push(genre.to_string());
-        }
-    }
-    out
+    let mut seen = std::collections::HashSet::new();
+    named
+        .into_iter()
+        .map(str::trim)
+        .filter(|genre| !genre.is_empty() && seen.insert(*genre))
+        .take(MOST_VALUES)
+        .map(str::to_string)
+        .collect()
 }
 
 fn id3_fields(tag: &lofty::id3::v2::Id3v2Tag) -> Read {
@@ -2561,6 +2565,33 @@ mod tests {
     }
 
     #[test]
+    fn a_genre_frame_of_a_hundred_thousand_names_is_read_in_one_pass() {
+        let text: Vec<String> = (0..100_000).map(|n| format!("Genre {n}")).collect();
+        let begun = std::time::Instant::now();
+        let read = genres(&text.join("\0"));
+        assert_eq!(read, text[..MOST_VALUES]);
+        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+    }
+
+    #[test]
+    fn lyrics_longer_than_any_song_s_are_no_lyrics_of_a_tag() {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.flac");
+        let held = |length: usize| {
+            std::fs::write(&path, crate::testing::SILENCE_FLAC).unwrap();
+            let mut tag = Tag::new(TagType::VorbisComments);
+            tag.insert_text(ItemKey::Lyrics, "la ".repeat(length / 3 + 1));
+            tag.save_to_path(&path, WriteOptions::default()).unwrap();
+            lyrics_in(&path).is_some()
+        };
+        assert!(held(1000));
+        assert!(!held(crate::lyrics::LONGEST + 1));
+    }
+
+    #[test]
     fn a_field_given_ten_thousand_values_offers_the_first_few() {
         let given: Vec<String> = (0..10_000).map(|n| format!("Artist {n}")).collect();
         let mut offers = Offers::new();
@@ -3229,7 +3260,7 @@ mod tests {
     /// an MP3's `ID3v1` beside its `ID3v2` too, and what an upload's and a
     /// release's info offer, with [`METHOD`].
     const WRITTEN: (&str, &str) = (
-        "tags/18",
+        "tags/19",
         "5867e0cfc67f5bc7fe9430cc4f2437e695a13e6010b58d2fc11c02142afceb90",
     );
 
