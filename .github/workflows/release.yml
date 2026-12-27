@@ -262,15 +262,13 @@ jobs:
           fi
 
   # The formula is installed and tested from the archive just built, as
-  # if downloaded, then pushed to the tap the variable HOMEBREW_TAP names.
+  # if downloaded, then pushed to the tap the variable HOMEBREW_TAP names,
+  # by a job of its own: the token is not where Homebrew's packages and
+  # muman were run.
   homebrew:
     needs: [version, publish]
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ needs.version.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
           name: packages
@@ -292,8 +290,21 @@ jobs:
           cp archives/*.tar.gz "$cache"
           brew install --formula local/muman/muman
           brew test local/muman/muman
-      - if: needs.version.outputs.release == 'true' && vars.HOMEBREW_TAP != ''
-        env:
+
+  homebrew-push:
+    needs: [version, homebrew]
+    if: needs.version.outputs.release == 'true' && vars.HOMEBREW_TAP != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+      - env:
           REPO: ${{ vars.HOMEBREW_TAP }}
           TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -335,7 +346,8 @@ jobs:
         run: packaging/push.sh "$REPO" packages/scoop/muman.json bucket/muman.json "muman ${TAG#v}"
 
   # The package is built and installed on Arch from the archive just
-  # built, then pushed to the AUR as muman-bin when PUBLISH_AUR is `true`.
+  # built, then pushed to the AUR as muman-bin when PUBLISH_AUR is `true`,
+  # by a job of its own, which takes only .SRCINFO from the container.
   aur:
     needs: [version, publish]
     runs-on: ubuntu-latest
@@ -357,12 +369,30 @@ jobs:
           su builder -c 'cd && makepkg --nodeps && makepkg --printsrcinfo > .SRCINFO'
           pacman -U --noconfirm --nodeps --nodeps /home/builder/muman-bin-*.pkg.tar.zst
           muman --version
-      - if: needs.version.outputs.release == 'true' && vars.PUBLISH_AUR == 'true'
-        env:
+          cp /home/builder/.SRCINFO SRCINFO
+      - uses: actions/upload-artifact@v7
+        with:
+          name: srcinfo
+          path: SRCINFO
+          if-no-files-found: error
+
+  aur-push:
+    needs: [version, aur]
+    if: needs.version.outputs.release == 'true' && vars.PUBLISH_AUR == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+      - uses: actions/download-artifact@v8
+        with:
+          name: srcinfo
+          path: srcinfo
+      - env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          pacman -Syu --noconfirm --needed git openssh
           install -d -m 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
@@ -372,7 +402,8 @@ jobs:
             || { echo "::error::aur.archlinux.org's host key is not the one it publishes"; exit 1; }
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
           git clone ssh://aur@aur.archlinux.org/muman-bin.git aur
-          cp /home/builder/PKGBUILD /home/builder/.SRCINFO aur/
+          cp packages/aur/PKGBUILD aur/PKGBUILD
+          cp srcinfo/SRCINFO aur/.SRCINFO
           git -C aur add PKGBUILD .SRCINFO
           if git -C aur diff --cached --quiet; then
             echo "muman-bin already has this version"; exit 0
