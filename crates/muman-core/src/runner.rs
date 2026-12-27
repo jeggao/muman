@@ -770,8 +770,9 @@ const HIDDEN: &str = "<hidden>";
 
 /// `cmd` as a trace says it: the value of each option that may carry a
 /// secret hidden, given apart or joined on ([`secret_option`]), a
-/// header's name kept; and in yt-dlp's `--extractor-args`, a PO token and
-/// visitor data, which stand for a session.
+/// header's name kept; in yt-dlp's `--extractor-args`, a PO token and
+/// visitor data, which stand for a session; and the login of any other
+/// address.
 fn redacted(cmd: &[OsString]) -> Vec<String> {
     let mut known = YTDLP_SECRET.to_vec();
     if cmd.first().is_none_or(|p| p != "yt-dlp") {
@@ -795,7 +796,7 @@ fn redacted(cmd: &[OsString]) -> Vec<String> {
             }
             given => {
                 next = given.map(|(_, takes, _)| takes);
-                said.push(arg.into_owned());
+                said.push(without_logins(&arg).into_owned());
             }
         }
     }
@@ -1059,6 +1060,10 @@ mod tests {
                 "aria2c --http-pass=canary07 --bt-exclude-tracker canary08 --bt-tracker-timeout=9"
             ),
             "aria2c --http-pass=<hidden> --bt-exclude-tracker <hidden> --bt-tracker-timeout=9"
+        );
+        assert_eq!(
+            said("yt-dlp -- https://marlo:canary09@files.example/a?v=1"),
+            "yt-dlp -- https://files.example/a?v=1"
         );
     }
 
