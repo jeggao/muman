@@ -57,9 +57,12 @@
 //! A fetch selects the files muman takes ([`crate::torrent::selected`])
 //! by their place in the torrent, and names each `files/<place>.<ext>`
 //! in a folder of the torrent's hash under `partial/torrent`
-//! (`--index-out`), so aria2c never writes a path the torrent names,
-//! which may not suit this system, and a fetch interrupted resumes at the
-//! same paths, its pieces checked again (`--check-integrity`). Pieces
+//! (`--index-out`), so aria2c writes no path the torrent names, which may
+//! not suit this system, but a padding file's (BEP 47) that shares a piece
+//! with one: that goes below the torrent's own name in the same folder,
+//! and aria2c refuses a torrent of which any path leads out of it. A fetch
+//! interrupted resumes at the same paths, its pieces checked again
+//! (`--check-integrity`). Pieces
 //! overlap the files next to a selected one, which aria2c writes in part,
 //! kept beside it until every file is placed, so its pieces can be checked
 //! again. A home unpacked from an archive may hold a link at one of those
