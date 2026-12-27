@@ -575,10 +575,11 @@ mod tests {
 
     #[test]
     fn a_song_is_named_on_one_line_whatever_its_file_is_called() {
-        let mut named = View::default();
-        named.keys = vec![SourceKey::Manual(
-            Path::new("x\nDeleted 40 songs.flac").into(),
-        )];
+        let file = Path::new("x\nDeleted 40 songs.flac");
+        let named = View {
+            keys: vec![SourceKey::Manual(file.into())],
+            ..View::default()
+        };
         assert!(!named.name().contains('\n'), "{:?}", named.name());
         assert_eq!(
             view("Tide", "Ada Quill", "manual:a.flac").name(),
