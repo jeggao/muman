@@ -454,6 +454,33 @@ fn a_failed_measure_costs_only_itself() {
 }
 
 #[test]
+fn text_and_info_past_what_is_read_whole_are_not_held_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = located(dir.path(), "A/Song.flac");
+    let lrc = dir.path().join("A/Song.lrc");
+    std::fs::write(&lrc, "[00:05.00]sung\n").unwrap();
+    source.lyrics = Some(lrc.clone());
+    assert!(read_text(&lrc).is_ok());
+    let past = |path: &Path| {
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .and_then(|f| f.set_len(MOST_READ + 1))
+            .unwrap();
+    };
+    past(&lrc);
+    let said = format!("{:#}", read_text(&lrc).unwrap_err());
+    assert!(said.contains("holds more than"), "{said}");
+    let info = dir.path().join("info.json");
+    std::fs::write(&info, r#"{"id": "vid00000001", "title": "Copper Moth"}"#).unwrap();
+    assert!(listed_digest(dir.path()).is_some());
+    let mut spaced = std::fs::read(&info).unwrap();
+    spaced.resize(usize::try_from(MOST_READ).unwrap() + 1, b' ');
+    std::fs::write(&info, spaced).unwrap();
+    assert_eq!(listed_digest(dir.path()), None);
+}
+
+#[test]
 fn a_standalone_lrc_is_lyrics_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = located(dir.path(), "x.lrc");

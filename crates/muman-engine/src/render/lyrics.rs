@@ -9,12 +9,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 
 use super::{Inputs, Job};
 use crate::artifact::{LyricText, Parts};
 use crate::facts::{LRC_ARGS, LyricsAt};
 use crate::ffmpeg::{self, Output};
+use crate::given;
 use crate::runner::Runner;
 use crate::store::Located;
 
@@ -66,7 +67,7 @@ pub(super) fn text<R: Runner>(
         for result in ffmpeg::run_outputs(runner, &paths, &outputs) {
             result?;
         }
-        let read = fs::read(&raw).with_context(|| format!("reading {}", raw.display()))?;
+        let read = given::read(&raw, crate::lyrics::LONGEST as u64)?;
         text = Some(cleaned(&crate::lyrics::decode(&read), lyrics, problems));
     }
     Ok(text.filter(|t| crate::lyrics::sings(t)))
@@ -122,7 +123,7 @@ pub(super) fn planned(
     } else {
         let file = lyrics_file(lyrics.at, source)
             .ok_or_else(|| anyhow!("the lyrics beside {} are gone", source.path.display()))?;
-        let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        let bytes = given::read(&file, crate::lyrics::LONGEST as u64)?;
         let (text, doubt) = crate::lyrics::decode_doubting(&bytes);
         if let Some(doubt) = doubt {
             problems.push(format!("lyrics of {}: {doubt}", lyrics.key));

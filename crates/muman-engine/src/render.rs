@@ -427,8 +427,8 @@ pub fn render<R: Runner>(runner: &R, job: &Job<'_>) -> Result<Rendered> {
                     problems.push(format!("no lyrics: {e}"));
                     None
                 }
-                None => fs::read(&lyrics_raw)
-                    .map_err(|e| problems.push(format!("no lyrics: {e}")))
+                None => crate::given::read(&lyrics_raw, crate::lyrics::LONGEST as u64)
+                    .map_err(|e| problems.push(format!("no lyrics: {e:#}")))
                     .ok()
                     .map(|b| lyrics::cleaned(&crate::lyrics::decode(&b), l, &mut problems)),
             },

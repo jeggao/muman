@@ -91,6 +91,7 @@ use crate::chapters::Chapter;
 use crate::errors::caught;
 use crate::ffmpeg::{self, Input, Output, Piped};
 use crate::fingerprint::{self, Print};
+use crate::given::{self, MOST_READ};
 use crate::info::{self, VideoInfo};
 use crate::integrity::{self, Damage, Found, Timeline};
 use crate::lyrics::{self, Language, Timing};
@@ -1010,7 +1011,7 @@ fn tags_digest(
 /// The digest of the fields tags are read from of the info JSON dumped
 /// into `scratch` ([`info::tags_digest`]).
 fn listed_digest(scratch: &Path) -> Option<String> {
-    info::tags_digest(&std::fs::read(scratch.join("info.json")).ok()?)
+    info::tags_digest(&given::read(&scratch.join("info.json"), MOST_READ).ok()?)
 }
 
 /// What a media file's tags offer: for what yt-dlp fetched, its info
@@ -1037,7 +1038,7 @@ fn own_tags(probed: &Probed, path: &Path) -> std::collections::BTreeMap<String, 
 }
 
 fn read_text(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = given::read(path, lyrics::LONGEST as u64)?;
     crate::lyrics::read(&bytes).with_context(|| format!("{} holds no text", path.display()))
 }
 
@@ -1748,7 +1749,7 @@ fn media<R: Runner>(
 /// keep.
 fn unkept(path: &Path) -> Vec<Unkept> {
     let cue = path.with_extension("cue");
-    let sheet = std::fs::read(&cue).ok().map(|b| crate::lyrics::decode(&b));
+    let sheet = (given::read(&cue, MOST_READ).ok()).map(|b| crate::lyrics::decode(&b));
     let mut unkept = Vec::new();
     let flagged = sheet.as_deref().is_some_and(|text| {
         text.lines().any(|l| {
@@ -2156,7 +2157,7 @@ fn dump_attachments<R: Runner>(
         return None;
     }
     let _ = runner.run(&ffmpeg::dump_command(&[(located.path.as_path(), dumps)]));
-    info::parse(&std::fs::read(&info_json).ok()?).ok()
+    info::parse(&given::read(&info_json, MOST_READ).ok()?).ok()
 }
 
 #[cfg(test)]

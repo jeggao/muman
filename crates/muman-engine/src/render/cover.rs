@@ -15,6 +15,7 @@ use super::{Inputs, Job, failure};
 use crate::artifact::{CoverPart, CoverSource, Parts};
 use crate::facts::CoverAt;
 use crate::ffmpeg::{self, Output};
+use crate::given;
 use crate::quality::Rect;
 use crate::resolve::{CoverPlace, ImageFormat};
 use crate::runner::Runner;
@@ -337,7 +338,7 @@ pub(super) fn cover_bytes(
         .map(|((place, c), rel)| {
             let read = match failed(&c.path).filter(|_| c.by_run) {
                 Some(e) => Err(anyhow!("{e}")),
-                None => fs::read(&c.path).with_context(|| format!("reading {}", c.path.display())),
+                None => given::read(&c.path, given::MOST_PICTURE),
             };
             let wanted = place.format.mimetype();
             read.and_then(|bytes| match crate::picture::sniff(&bytes) {
@@ -391,7 +392,7 @@ pub(super) fn cover_files<R: Runner>(
 /// The picture at `path`, of `format` unless its bytes say what it is:
 /// JPEG or PNG, which every container holds.
 pub(super) fn read_picture(path: &Path, format: ImageFormat) -> Result<Picture> {
-    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = given::read(path, given::MOST_PICTURE)?;
     let format = match crate::picture::sniff(&bytes) {
         Some(sniffed) => kept(sniffed).ok_or_else(|| {
             anyhow!(
