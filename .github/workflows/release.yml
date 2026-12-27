@@ -142,7 +142,18 @@ jobs:
         with:
           python-version: "3.x"
       - if: matrix.glibc
-        run: pip install ziglang==0.17.0 cargo-zigbuild==0.23.4
+        # The x86_64 and the aarch64 wheel's sha256, as PyPI lists them: a
+        # version may be given another wheel later, and these link the binary.
+        run: |
+          cat > "$RUNNER_TEMP/zig.txt" <<'EOF'
+          ziglang==0.17.0 \
+            --hash=sha256:97079827064a7492cce5541ceb438ae8003ce1e54e399676da2d62fb7a5dc08b \
+            --hash=sha256:d2804f94f54f7fcf8169f4b212a619ad688a4e2e6592e976f0cf2e58e2cd8af3
+          cargo-zigbuild==0.23.4 \
+            --hash=sha256:0a149a2a07b9513d422efa9cc23e1add9741f08abe86845fa418eaeb4cca7931 \
+            --hash=sha256:9f848addf9ca16e8df52b4a86eb41f7555bb4205aea117ad521f501a307129f5
+          EOF
+          pip install --require-hashes --no-deps --only-binary :all: -r "$RUNNER_TEMP/zig.txt"
       - if: matrix.glibc
         run: cargo zigbuild --release --locked --package muman --target ${{ matrix.target }}.${{ matrix.glibc }}
       - if: ${{ !matrix.glibc }}
