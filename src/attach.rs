@@ -112,6 +112,7 @@ use crate::picture::{self, Alike, Look};
 use crate::query::QueryMatch;
 use crate::query::{self, Query, View};
 use crate::reconcile;
+use crate::relpath::show_whole;
 use crate::runner::Runner;
 use crate::similar::{self, Name};
 use crate::source::SourceKey;
@@ -238,7 +239,7 @@ pub fn sort(within: &Folder, path: &Path) -> Result<Option<What>> {
     }
     bail!(
         "{}, which is no song, lyrics, picture or tags muman reads",
-        path.display()
+        show_whole(path)
     )
 }
 
@@ -974,7 +975,7 @@ fn subtitles_as_lrc<R: Runner>(runner: &R, given: &Given, lrc: &Path) -> Result<
     let decoded = scratch.join(name.as_str());
     let ran = crate::ffmpeg::run_outputs(runner, &[&decoded], std::slice::from_ref(&output));
     if !ran.into_iter().all(|r| r.is_ok()) {
-        bail!("{} reads as no subtitles", path.display());
+        bail!("{} reads as no subtitles", show_whole(path));
     }
     std::fs::read(lrc).with_context(|| format!("reading {}", lrc.display()))
 }
@@ -984,8 +985,8 @@ fn subtitles_as_lrc<R: Runner>(runner: &R, given: &Given, lrc: &Path) -> Result<
 fn read_item<R: Runner>(runner: &R, given: &Given, scratch: &Path) -> Result<Item> {
     let (path, what) = (given.path.as_path(), given.what);
     let label = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
+        || show_whole(path),
+        |n| ui::inline(&n.to_string_lossy()).into_owned(),
     );
     let mut clues = Clues {
         stem: folded_stem(path),
@@ -1011,10 +1012,10 @@ fn read_item<R: Runner>(runner: &R, given: &Given, scratch: &Path) -> Result<Ite
                 let raw = given.within.read(path, given.what.most())?;
                 clues.digest = Some(crate::hash::digest(&raw));
                 lyrics::read(&raw)
-                    .with_context(|| format!("{} reads as no text", path.display()))?
+                    .with_context(|| format!("{} reads as no text", show_whole(path)))?
             };
             if !lyrics::sings(&text) {
-                bail!("{} holds no lyrics", path.display());
+                bail!("{} holds no lyrics", show_whole(path));
             }
             let h = lyrics::headers(&text);
             if h.title.is_some() {
@@ -1044,7 +1045,7 @@ fn read_item<R: Runner>(runner: &R, given: &Given, scratch: &Path) -> Result<Ite
             drop(raw);
             clues.look = look_of(runner, path, scratch);
             if clues.look.is_none() {
-                bail!("{} reads as no picture", path.display());
+                bail!("{} reads as no picture", show_whole(path));
             }
             clues.readings.extend(name_readings(path, what));
         }
@@ -1499,7 +1500,7 @@ pub fn attach<R: Runner, W: Write>(
             Ok(item) => items.push(item),
             Err(e) => {
                 ui::warning(out, &format!("{e:#}; not added"))?;
-                attached.unread.push(given.path.display().to_string());
+                attached.unread.push(show_whole(&given.path));
             }
         }
     }
@@ -1533,7 +1534,7 @@ pub fn attach<R: Runner, W: Write>(
                 },
                 Err(e) => {
                     ui::warning(ask.out, &format!("{e:#}"))?;
-                    attached.unread.push(item.path.display().to_string());
+                    attached.unread.push(show_whole(&item.path));
                     Decision::Declined
                 }
             },
@@ -1621,7 +1622,7 @@ pub fn attach<R: Runner, W: Write>(
                 }
             }
             Decision::Already => {}
-            Decision::Declined if attached.unread.contains(&item.path.display().to_string()) => {}
+            Decision::Declined if attached.unread.contains(&show_whole(&item.path)) => {}
             Decision::Declined => ui::info(ask.out, &format!("{}: not added", item.label))?,
             Decision::LeftOut { by_yes } => {
                 attached.left_out += 1;

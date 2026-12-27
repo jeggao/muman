@@ -42,6 +42,7 @@ use crate::history::Run;
 use crate::http::HttpTransport;
 use crate::manifest::{Edit, Manifest, Recorder};
 use crate::reconcile::Options;
+use crate::relpath::show_whole;
 use crate::runner::Runner;
 use crate::source::{SourceKey, id_of};
 use crate::store::{Kind, Store};
@@ -384,7 +385,7 @@ pub(crate) fn import<R: Runner, W: Write>(
         // An add refused partway, as by two names one once composed,
         // leaves none of its copies for the next sync to list.
         for file in copied.made.split_off(start.0).into_iter().rev() {
-            atomic::remove(&file).with_context(|| format!("removing {}", file.display()))?;
+            atomic::remove(&file).with_context(|| format!("removing {}", show_whole(&file)))?;
             copied.forget(&file);
         }
         // Deepest first; one that holds a file put there since stays.
@@ -420,7 +421,7 @@ fn import_all<R: Runner, W: Write>(
                 .copied()
                 .unwrap_or_else(|| reads_as_audio(runner, file));
         if !reads {
-            unread.push(format!("{}, which reads as no audio", file.display()));
+            unread.push(format!("{}, which reads as no audio", show_whole(file)));
         }
         reads
     };
@@ -444,7 +445,7 @@ fn import_all<R: Runner, W: Write>(
             not_read.push(format!(
                 "{}, which is hidden, its name starting with a dot, and muman reads no hidden \
                  file; rename it without the dot",
-                path.display()
+                show_whole(path)
             ));
             continue;
         }
@@ -628,7 +629,7 @@ impl Manual {
             if !self.others {
                 not_read.push(format!(
                     "{}, which holds no song muman reads",
-                    self.path.display()
+                    show_whole(&self.path)
                 ));
             }
             return Ok(Vec::new());
@@ -637,7 +638,7 @@ impl Manual {
             out,
             &format!(
                 "Copied {} into {}",
-                self.path.display(),
+                show_whole(&self.path),
                 dirs.manual().display()
             ),
         )?;
@@ -756,14 +757,14 @@ fn found_loose(
 fn say_left_out<W: Write>(dir: &Path, files: &[PathBuf], out: &mut W) -> Result<()> {
     let other: Vec<String> = files
         .iter()
-        .map(|f| f.strip_prefix(dir).unwrap_or(f).display().to_string())
+        .map(|f| show_whole(f.strip_prefix(dir).unwrap_or(f)))
         .collect();
     if !other.is_empty() {
         ui::warning(
             out,
             &format!(
                 "Left out of {}, as no song, lyrics, picture or tags: {}",
-                dir.display(),
+                show_whole(dir),
                 other.join(", ")
             ),
         )?;
@@ -816,7 +817,7 @@ impl<R: Runner> Originals<'_, R> {
                 out,
                 &format!(
                     "{} is {key}, which sources/yt-dlp holds already",
-                    file.display()
+                    show_whole(file)
                 ),
             )?;
         } else {
@@ -826,17 +827,17 @@ impl<R: Runner> Originals<'_, R> {
             copy_new(within, file, &to, copied)?;
             ui::info(
                 out,
-                &format!("Copied {} into sources/yt-dlp as {key}", file.display()),
+                &format!("Copied {} into sources/yt-dlp as {key}", show_whole(file)),
             )?;
             let scrubbed =
                 atomic::Scratch::new().and_then(|s| download::scrub(self.runner, &to, s.path()));
             if let Err(e) = scrubbed {
-                atomic::remove(&to).with_context(|| format!("removing {}", to.display()))?;
+                atomic::remove(&to).with_context(|| format!("removing {}", show_whole(&to)))?;
                 copied.made.retain(|c| *c != to);
                 copied.forget(&to);
                 bail!(
                     "{}: not added, its info JSON not cleared of what its fetch sent: {e:#}",
-                    file.display()
+                    show_whole(file)
                 );
             }
             self.brought.insert(key.clone());
@@ -940,7 +941,7 @@ fn add_torrents<R: Runner, W: Write>(
                 &format!(
                     "Taking up {copied} file(s) of {} from {}, checked piece by piece",
                     meta.name,
-                    from.display()
+                    show_whole(from)
                 ),
             )?;
         }
@@ -1029,7 +1030,7 @@ fn propose_torrents<R: Runner, W: Write>(
         let songs: Vec<(SourceKey, String)> = crate::torrent::selected(meta)
             .into_iter()
             .filter(|f| store::kind_of(&f.path) == Some(Kind::Media) && on_disk(root, meta, f))
-            .map(|f| (meta.key(f), f.path.display().to_string()))
+            .map(|f| (meta.key(f), show_whole(&f.path)))
             .collect();
         for (lost, kept) in crate::torrent::shadowed(meta) {
             let why = if lost.path == kept.path {
@@ -1042,8 +1043,8 @@ fn propose_torrents<R: Runner, W: Write>(
                 &format!(
                     "{}: {} is not fetched: {why} {}",
                     meta.name,
-                    lost.named_path().display(),
-                    kept.named_path().display()
+                    show_whole(&lost.named_path()),
+                    show_whole(&kept.named_path())
                 ),
             )?;
         }
@@ -1354,8 +1355,8 @@ pub(crate) fn copy_new(
     if copied.made.iter().any(|c| c == to) {
         return Err(change::Refused(format!(
             "{} and another file given are both named {} once composed; rename one of them first",
-            from.display(),
-            to.display()
+            show_whole(from),
+            show_whole(to)
         ))
         .into());
     }
@@ -1363,20 +1364,20 @@ pub(crate) fn copy_new(
         let why = if from.file_name() != to.file_name() {
             format!(
                 "{} exists already, the name {} takes once composed; rename one of them first",
-                to.display(),
-                from.display()
+                show_whole(to),
+                show_whole(from)
             )
         } else if crate::hash::digest_file(from) == crate::hash::digest_file(to) {
             format!(
                 "{} is a source already, as {}; `muman edit` moves it to another song",
-                from.display(),
-                to.display()
+                show_whole(from),
+                show_whole(to)
             )
         } else {
             format!(
                 "{} exists already; rename {} first",
-                to.display(),
-                from.display()
+                show_whole(to),
+                show_whole(from)
             )
         };
         return Err(change::Refused(why).into());
@@ -1453,7 +1454,7 @@ pub(crate) fn copy_tree(
     if to.exists() {
         return Err(change::Refused(format!(
             "{} exists already; rename one of them first",
-            to.display()
+            show_whole(to)
         ))
         .into());
     }
@@ -1474,7 +1475,7 @@ fn composed(name: &Path, from: &Path) -> Result<PathBuf> {
     if name.to_str().is_none() {
         return Err(change::Refused(format!(
             "{} has a name that is no UTF-8 text; rename it first",
-            from.display()
+            show_whole(from)
         ))
         .into());
     }

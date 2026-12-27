@@ -66,12 +66,19 @@ pub fn to_portable(path: &Path) -> String {
 }
 
 /// A path inside the library or the home as muman shows it: with `/`,
-/// as the song list and state write it, on every platform. A path from
-/// the root is shown as the platform writes it, by `display`.
+/// as the song list and state write it, on every platform, and on one
+/// line ([`crate::ui::inline`]), as a file's name may hold a line break
+/// on Unix. A path from the root is shown by [`show_whole`].
 #[must_use]
 pub fn show(path: &Path) -> String {
     debug_assert!(path.is_relative(), "{} is not relative", path.display());
-    to_portable(path)
+    crate::ui::inline(&to_portable(path)).into_owned()
+}
+
+/// A path as the platform writes it, on one line, for a message to name.
+#[must_use]
+pub fn show_whole(path: &Path) -> String {
+    crate::ui::inline(&path.display().to_string()).into_owned()
 }
 
 /// A path written with `/`, in NFC. On Windows a `\` typed by hand
@@ -223,6 +230,20 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(from_portable(r"Artist\Album\01 Song.opus"), path);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_of_two_lines_is_shown_on_one() {
+        let path = Path::new("Album/x\nDeleted 40 songs.flac");
+        assert_eq!(show(path), "Album/x\u{FFFD}Deleted 40 songs.flac");
+        let whole = Path::new("/tmp").join(path);
+        assert_eq!(show_whole(&whole), format!("/tmp/{}", show(path)));
+        assert_eq!(
+            to_portable(path),
+            path.to_str().unwrap(),
+            "its key as it is"
+        );
     }
 
     #[test]

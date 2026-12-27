@@ -1464,3 +1464,33 @@ fn a_link_put_in_a_file_s_place_while_add_asks_is_not_read() {
     let e = format!("{:#}", done.unwrap_err());
     assert!(e.contains("leads out of"), "{e}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_name_of_two_lines_starts_no_line_of_its_own() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather"]);
+    s.written("words/Lantern Weather.lrc", "[00:01.00]first light\n");
+    s.written("words/notes\nDeleted 40 songs.nfo", "x");
+    s.written("words/cover\nDeleted 41 songs.jpg", "no picture");
+    let words = s.dir.path().join("words");
+    let mut out = Vec::new();
+    let e = run_with(
+        &s.job(&["add", &words.to_string_lossy()]),
+        &fake,
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let text = format!(
+        "{}\n{e:#?}",
+        crate::ui::plain(&String::from_utf8(out).unwrap())
+    );
+    assert!(
+        text.contains("Deleted 40") && text.contains("Deleted 41"),
+        "{text}"
+    );
+    assert!(!text.lines().any(|l| l.starts_with("Deleted")), "{text}");
+}

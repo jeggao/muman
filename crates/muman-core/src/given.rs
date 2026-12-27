@@ -64,6 +64,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::relpath::show_whole;
+
 /// The most bytes read whole of a file of text or data from elsewhere:
 /// lyrics, a cue sheet, a tag file, a torrent's metainfo, a kept record,
 /// an info JSON. As much as an answer of a server may hold
@@ -105,7 +107,7 @@ impl Named {
             Ok(_) => bail!(
                 "`{}` is no file or folder but a pipe, a device or a socket, which muman \
                  never reads",
-                path.display()
+                show_whole(path)
             ),
             Err(_) => Ok(None),
         }
@@ -242,7 +244,7 @@ impl Folder {
     fn open(&self, from: &Path) -> Result<File> {
         let real = self.resolved(from)?;
         if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
-            bail!("{} is no regular file", from.display());
+            bail!("{} is no regular file", show_whole(from));
         }
         let file = open(&real, Final::NoLink)?;
         self.still(&file, from)?;
@@ -257,8 +259,8 @@ impl Folder {
             let handle = same_file::Handle::from_file;
             Ok(handle(file.try_clone()?)? == handle(now)?)
         })();
-        if !same.with_context(|| format!("reading {}", from.display()))? {
-            bail!("{} was replaced as it was read", from.display());
+        if !same.with_context(|| format!("reading {}", show_whole(from)))? {
+            bail!("{} was replaced as it was read", show_whole(from));
         }
         Ok(())
     }
@@ -266,13 +268,17 @@ impl Folder {
     /// The real path of `from`, refused where it leads out of the folder.
     fn resolved(&self, from: &Path) -> Result<PathBuf> {
         let real =
-            dunce::canonicalize(from).with_context(|| format!("reading {}", from.display()))?;
+            dunce::canonicalize(from).with_context(|| format!("reading {}", show_whole(from)))?;
         if !self
             .real
             .as_ref()
             .is_some_and(|root| real.starts_with(root))
         {
-            bail!("{} leads out of {}", from.display(), self.path.display());
+            bail!(
+                "{} leads out of {}",
+                show_whole(from),
+                show_whole(&self.path)
+            );
         }
         Ok(real)
     }
@@ -317,7 +323,7 @@ impl Folder {
                 let _ = std::fs::remove_file(&part);
             })
         })()
-        .with_context(|| format!("copying {} to {}", from.display(), to.display()))
+        .with_context(|| format!("copying {} to {}", show_whole(from), show_whole(to)))
     }
 }
 
@@ -337,11 +343,11 @@ pub fn read(path: &Path, most: u64) -> Result<Vec<u8>> {
 fn whole(file: File, path: &Path, most: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     (file.take(most.saturating_add(1)).read_to_end(&mut bytes))
-        .with_context(|| format!("reading {}", path.display()))?;
+        .with_context(|| format!("reading {}", show_whole(path)))?;
     if bytes.len() as u64 > most {
         bail!(
             "{} holds more than {}, the most muman reads of such a file",
-            path.display(),
+            show_whole(path),
             crate::ui::bytes(most)
         );
     }
@@ -372,9 +378,9 @@ fn open(path: &Path, last: Final) -> Result<File> {
     #[cfg(not(unix))]
     let _ = last;
     let opened = (options.open(path)).and_then(|file| Ok((file.metadata()?.is_file(), file)));
-    let (regular, file) = opened.with_context(|| format!("reading {}", path.display()))?;
+    let (regular, file) = opened.with_context(|| format!("reading {}", show_whole(path)))?;
     if !regular {
-        bail!("{} is no regular file", path.display());
+        bail!("{} is no regular file", show_whole(path));
     }
     Ok(file)
 }
@@ -462,7 +468,7 @@ fn say_passed_over<W: Write>(dir: &Path, files: &[PathBuf], as_: &str, out: &mut
     }
     let named: Vec<String> = files
         .iter()
-        .map(|f| f.strip_prefix(dir).unwrap_or(f).display().to_string())
+        .map(|f| show_whole(f.strip_prefix(dir).unwrap_or(f)))
         .collect();
     let shown = if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -473,7 +479,7 @@ fn say_passed_over<W: Write>(dir: &Path, files: &[PathBuf], as_: &str, out: &mut
         out,
         &format!(
             "Left out of {}, as {as_}: {}",
-            shown.display(),
+            show_whole(shown),
             named.join(", ")
         ),
     )?;
