@@ -210,7 +210,7 @@ const MUTATIONS: &[(&str, &str)] = &[
         "crates/muman-net/src/download.rs",
         "a file just fetched or copied in, written again without the cookies \
          and headers of its info JSON, that JSON kept in scratch; a remux left \
-         cut short in partial downloads",
+         cut short, and a link, in partial downloads",
     ),
     (
         "src/editor.rs",

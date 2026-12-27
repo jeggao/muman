@@ -72,6 +72,17 @@
 //! each such `.mkv` is deleted ([`drop_cut_remuxes`]), and yt-dlp
 //! remuxes the original again. None is where a linked folder of the home
 //! leads, which in a home handed over could be the user's own videos.
+//!
+//! yt-dlp opens an unfinished file as any program does, through a link,
+//! and takes a file already at its name for its own, deleting it once
+//! remuxed. A home handed over could so have it write what a site serves
+//! over any file of the user's, or take one, by a link in `partial/`
+//! named as an ID in its song list is. So before each run every link
+//! there is removed, the link alone ([`clear_links`]). `partial/` may be
+//! a link itself, to a larger disk: that folder may hold links of the
+//! user's own, so none is removed there, and while it holds any where
+//! yt-dlp would write, unfinished downloads are kept in the run's own
+//! folder instead, and not resumed.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -219,6 +230,46 @@ fn config(args: &[String]) -> Vec<u8> {
         text.push_str("'\n");
     }
     text.into_bytes()
+}
+
+/// Remove what is neither a file nor a folder, a link or a pipe, from
+/// where yt-dlp keeps unfinished downloads in `partial`, its extractors'
+/// folders, but `torrent/`, which aria2c's fetches are kept in; whether
+/// yt-dlp may write there. Where `partial` is itself a link nothing is
+/// removed, and it may only where there is nothing to remove.
+// Removes links planted among the unfinished downloads, never what they lead to.
+#[expect(clippy::disallowed_methods)]
+pub fn clear_links(partial: &Path) -> Result<bool> {
+    let linked = std::fs::symlink_metadata(partial).is_ok_and(|m| m.file_type().is_symlink());
+    let mut folders = vec![partial.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) if linked => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", folder.display())),
+        };
+        for entry in entries {
+            let entry = entry.with_context(|| format!("reading {}", folder.display()))?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            if folder == partial && path.ends_with(crate::source::TORRENT) || kind.is_file() {
+                continue;
+            }
+            if kind.is_dir() {
+                if folder == partial {
+                    folders.push(path);
+                }
+            } else if linked {
+                return Ok(false);
+            } else {
+                // Windows removes a link to a folder as the folder it reads as.
+                std::fs::remove_dir(&path)
+                    .or_else(|_| crate::atomic::remove(&path))
+                    .with_context(|| format!("removing the link {}", path.display()))?;
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Delete each `<id>.mkv` in a download folder of `partial` that has a

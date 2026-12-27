@@ -82,6 +82,7 @@ impl Fetcher<'_> {
         });
         let n = self.runs.get();
         self.runs.set(n + 1);
+        let resumed = self.resumes(n == 0, out)?;
         download::drop_cut_remuxes(self.partial);
         let done = self.temp.join(format!("done-{n}"));
         // Well under Windows' 32,767-character command line, with room
@@ -95,9 +96,10 @@ impl Fetcher<'_> {
         std::fs::create_dir_all(self.store)
             .with_context(|| format!("creating {}", self.store.display()))?;
         let staging = crate::atomic::Scratch::within(self.store)?;
+        let unfinished = staging.path().join(crate::dirs::PARTIAL);
         let places = download::Places {
             store: staging.path(),
-            temp: self.partial,
+            temp: if resumed { self.partial } else { &unfinished },
             done: &done,
             plugins: self.plugins,
             options: asked.as_ref().unwrap_or(self.options),
@@ -173,6 +175,23 @@ impl Fetcher<'_> {
 }
 
 impl Fetcher<'_> {
+    /// Whether unfinished downloads are kept in [`Self::partial`], its
+    /// links removed ([`download::clear_links`]); where not, said if `say`.
+    fn resumes<W: Write>(&self, say: bool, out: &mut W) -> Result<bool> {
+        let resumes = download::clear_links(self.partial)?;
+        if !resumes && say {
+            crate::ui::warning(
+                out,
+                &format!(
+                    "{} is a link to a folder that holds links, which a download could be written \
+                     through: one left unfinished is not kept to resume",
+                    crate::ui::inline(&self.partial.display().to_string())
+                ),
+            )?;
+        }
+        Ok(resumes)
+    }
+
     /// One yt-dlp run, its lines relayed: whether it succeeded, and what
     /// its lines said beyond that.
     fn stream<R: Runner, W: Write>(

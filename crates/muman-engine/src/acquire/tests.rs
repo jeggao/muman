@@ -679,6 +679,99 @@ fn fetch_with(s: &Setup, runner: &Failing, plugins: Option<&Path>) -> (bool, Str
     (ok, crate::ui::plain(&String::from_utf8(out).unwrap()))
 }
 
+/// A yt-dlp that writes an unfinished file where it is told to keep
+/// them, following a link as any program opening a file does.
+fn unfinished() -> crate::testing::Fake {
+    crate::testing::Fake {
+        on_stream: Some(Box::new(|cmd: &[String]| {
+            let temp = cmd.iter().find_map(|a| a.strip_prefix("temp:")).unwrap();
+            let folder = Path::new(temp).join("Youtube");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("vid00000009.webm.part"), "theirs").unwrap();
+            true
+        })),
+        ..crate::testing::Fake::default()
+    }
+}
+
+/// Fetch once with unfinished downloads in `partial`; what it said.
+fn fetch_into(root: &Path, partial: &Path) -> String {
+    let options = Ytdlp::default();
+    let fetcher = Fetcher {
+        store: &root.join("store"),
+        temp: root,
+        partial,
+        plugins: None,
+        options: &options,
+        passed: &Passed::default(),
+        sites: &crate::sites::Sites::default(),
+        live: false,
+        runs: Cell::new(0),
+    };
+    let mut out = Vec::new();
+    fetcher
+        .fetch(&unfinished(), &mut out, None, &["https://v".to_string()])
+        .unwrap();
+    crate::ui::plain(&String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn nothing_yt_dlp_writes_goes_through_a_link_among_the_unfinished_downloads() {
+    let part = "vid00000009.webm.part";
+    for (at, to) in [
+        (vec!["Youtube", part], part),
+        (vec!["Youtube", part], "none yet"),
+        (vec!["Youtube"], ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("mine");
+        std::fs::create_dir(&mine).unwrap();
+        std::fs::write(mine.join(part), "mine").unwrap();
+        let partial = dir.path().join("partial");
+        let link = at.iter().fold(partial.clone(), |p, name| p.join(name));
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let apart = partial.join(crate::source::TORRENT);
+        std::fs::create_dir_all(&apart).unwrap();
+        if !crate::testing::link(&mine.join(to), &link)
+            || !crate::testing::link(&mine, &apart.join("beside"))
+        {
+            return;
+        }
+        fetch_into(dir.path(), &partial);
+        assert_eq!(std::fs::read(mine.join(part)).unwrap(), b"mine", "{at:?}");
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "{at:?} {to}");
+        let kept = partial.join("Youtube").join(part);
+        assert!(kept.is_file(), "kept to resume");
+        assert!(apart.join("beside").exists(), "a torrent's are aria2.rs's");
+    }
+}
+
+#[test]
+fn unfinished_downloads_stay_in_a_linked_folder_unless_it_holds_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = Path::new("Youtube").join("vid00000009.webm.part");
+    let (disk, partial) = (dir.path().join("disk"), dir.path().join("partial"));
+    std::fs::create_dir_all(disk.join("Youtube")).unwrap();
+    if !crate::testing::link(&disk, &partial) {
+        return;
+    }
+    let said = fetch_into(dir.path(), &partial);
+    assert!(disk.join(&part).is_file(), "{said}");
+    assert!(!said.contains("link"), "{said}");
+
+    std::fs::remove_file(disk.join(&part)).unwrap();
+    let mine = dir.path().join("mine");
+    std::fs::write(&mine, "mine").unwrap();
+    assert!(crate::testing::link(&mine, &disk.join(&part)));
+    let said = fetch_into(dir.path(), &partial);
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    assert!(
+        disk.join(&part).is_symlink(),
+        "a link of the user's own stays"
+    );
+    assert!(said.contains("holds links"), "{said}");
+}
+
 #[test]
 fn postprocessors_that_do_not_load_are_left_out_of_a_second_run() {
     let s = setup();
