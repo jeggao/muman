@@ -364,6 +364,9 @@ const PEAK_MARGIN: f64 = 1.0 + 1e-4;
 /// zero; the coefficients are the crate's windowed sinc, cast to f32. Any
 /// frame whose window could not lift the peak is skipped; the rest are
 /// filtered exactly as the crate filters them, so the peak is the same.
+/// Samples near the largest an f32 holds sum past it, to infinity, which
+/// no JSON holds: the measure would not read back, and be taken again on
+/// every run, so the peak kept is an f32's largest at most.
 struct TruePeak {
     /// Each phase's coefficients, by tap from the newest sample.
     phases: Vec<Vec<f32>>,
@@ -561,7 +564,8 @@ impl Analyzer for Meter {
                 .as_ref()
                 .map_or(0.0, |tp| tp.peak(c as usize));
             Some(sample.max(tp))
-        });
+        })
+        .min(f64::from(f32::MAX));
         let value = (!self.momentary.is_empty()).then(|| Measure {
             momentary: std::mem::take(&mut self.momentary),
             short_term: std::mem::take(&mut self.short_term),
@@ -936,6 +940,16 @@ mod tests {
         let m = measure(rate, 2, Some(0x3), &s).unwrap();
         assert!(near(m.sample_peak, 0.5 * 0.707, 0.01), "{}", m.sample_peak);
         assert!(near(m.true_peak, 0.5, 0.02), "{}", m.true_peak);
+    }
+
+    #[test]
+    fn a_true_peak_past_what_a_float_holds_is_still_a_number() {
+        let samples: Vec<f32> = (0..48_000)
+            .map(|n| if n % 5 < 2 { f32::MAX } else { -f32::MAX })
+            .collect();
+        let m = measure(48_000, 1, None, &samples).unwrap();
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(serde_json::from_str::<Measure>(&text).is_ok(), "{text}");
     }
 
     #[test]
