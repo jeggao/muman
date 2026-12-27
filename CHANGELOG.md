@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-27
+
 ### Fixed
 
 - **The Nix package builds on nixpkgs 26.11**: nixpkgs now links
@@ -3589,7 +3591,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 - **Hooks** run a command for each song written or once a run changed
   the library, with values as placeholders and `MUMAN_*` variables.
 
-[Unreleased]: https://github.com/jeggao/muman/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/jeggao/muman/compare/v0.11.3...HEAD
+[0.11.3]: https://github.com/jeggao/muman/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/jeggao/muman/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/jeggao/muman/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/jeggao/muman/compare/v0.10.1...v0.11.0

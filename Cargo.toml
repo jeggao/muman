@@ -58,7 +58,7 @@ members = [".", "crates/muman-config", "crates/muman-core", "crates/muman-engine
 # What every crate of muman shares; they are released together, at one
 # version.
 [workspace.package]
-version = "0.11.2"
+version = "0.11.3"
 edition = "2024"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
@@ -66,11 +66,11 @@ repository = "https://github.com/jeggao/muman"
 
 # The workspace's crates, each pinned at the one version they share.
 [workspace.dependencies]
-muman-config = { path = "crates/muman-config", version = "=0.11.2" }
-muman-core = { path = "crates/muman-core", version = "=0.11.2" }
-muman-engine = { path = "crates/muman-engine", version = "=0.11.2" }
-muman-media = { path = "crates/muman-media", version = "=0.11.2" }
-muman-net = { path = "crates/muman-net", version = "=0.11.2" }
+muman-config = { path = "crates/muman-config", version = "=0.11.3" }
+muman-core = { path = "crates/muman-core", version = "=0.11.3" }
+muman-engine = { path = "crates/muman-engine", version = "=0.11.3" }
+muman-media = { path = "crates/muman-media", version = "=0.11.3" }
+muman-net = { path = "crates/muman-net", version = "=0.11.3" }
 
 # Every other crate, at the one version muman's crates share, with the
 # features all that use it take; a crate adds those it alone needs.
