@@ -752,15 +752,6 @@ pub fn secret_option<'w, 'k>(
     None
 }
 
-/// Whether aria2c's long option `name`, without its dashes, is one of
-/// [`ARIA2C_SECRET`].
-#[must_use]
-pub fn aria2c_secret(name: &str) -> bool {
-    ARIA2C_SECRET
-        .iter()
-        .any(|(o, _)| o.strip_prefix("--") == Some(name))
-}
-
 /// Whether an extractor argument named `key` holds a secret: a token, as
 /// YouTube's `po_token`, a password, a cookie or a key, as the generic
 /// extractor's `hls_key`; what names a signed-in account's session,

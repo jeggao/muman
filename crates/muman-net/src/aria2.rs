@@ -139,7 +139,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::runner::{Line, Runner, aria2c_secret};
+use crate::runner::{ARIA2C_SECRET, Line, Runner, secret_option};
 use crate::source::{SourceKey, TorrentKey};
 use crate::torrent::{File, Magnet, Metainfo};
 use crate::units::serde_as;
@@ -276,29 +276,25 @@ fn input_file(entries: &[Entry]) -> Result<Vec<u8>> {
     Ok(text)
 }
 
-/// The config file of a run's [`crate::runner::ARIA2C_SECRET`] options,
+/// The config file of a run's [`ARIA2C_SECRET`] options,
 /// beside its input file.
 const CONF: &str = "aria2.conf";
 
 /// `[torrent] args` apart: those for the command line, and each option
-/// of [`crate::runner::ARIA2C_SECRET`] with its value, as `--name=value`
-/// or `--name value` give it.
-fn secrets_apart(args: &[String]) -> (Vec<OsString>, Vec<(&str, &str)>) {
+/// of [`ARIA2C_SECRET`] with its value, as `--name=value` or `--name
+/// value` give it, by its whole name where the start of it was given: a
+/// config file takes no less.
+fn secrets_apart(args: &[String]) -> (Vec<OsString>, Vec<(&'static str, &str)>) {
     let (mut kept, mut secret) = (Vec::new(), Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let option = arg
-            .strip_prefix("--")
-            .map(|o| o.split_once('=').unwrap_or((o, "")));
-        match option {
-            Some((name, value)) if aria2c_secret(name) && arg.contains('=') => {
-                secret.push((name, value));
-            }
-            Some((name, _)) if aria2c_secret(name) => match args.next() {
-                Some(value) => secret.push((name, value.as_str())),
-                None => kept.push(arg.into()),
-            },
-            _ => kept.push(arg.into()),
+        let Some((option, _, joined)) = secret_option(arg, ARIA2C_SECRET) else {
+            kept.push(arg.into());
+            continue;
+        };
+        match joined.or_else(|| args.next().map(String::as_str)) {
+            Some(value) => secret.push((option.trim_start_matches("--"), value)),
+            None => kept.push(arg.into()),
         }
     }
     (kept, secret)
@@ -1399,6 +1395,18 @@ mod tests {
         }
         let alone = ["--header".to_string()];
         assert_eq!(secrets_apart(&alone), (vec!["--header".into()], Vec::new()));
+    }
+
+    #[test]
+    fn a_secret_option_given_by_the_start_of_its_name_goes_to_the_config_file_whole() {
+        let args = ["--http-pass=hunter-0001", "--all-proxy-u", "marlo", "-x4"].map(String::from);
+        let (kept, secret) = secrets_apart(&args);
+        assert_eq!(kept, ["-x4"]);
+        assert_eq!(
+            String::from_utf8(conf_file(&secret).unwrap()).unwrap(),
+            "http-passwd=hunter-0001\nall-proxy-user=marlo\n",
+            "aria2c reads a config file's options by their whole names alone"
+        );
     }
 
     #[test]
