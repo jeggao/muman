@@ -1550,6 +1550,34 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_song_s_neighbour_is_copied_to_no_place_a_dangling_link_names() {
+        let bytes = crate::testing::metainfo("The Glass Orchards", &["a.flac", "b.flac"]);
+        let meta = Metainfo::read(&bytes).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, partial) = (dir.path().join("store"), dir.path().join("partial"));
+        let (kept, files) = (
+            store.join(meta.hash()),
+            partial.join(meta.hash()).join("files"),
+        );
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(kept.join("b.flac"), "x").unwrap();
+        let elsewhere = dir.path().join("profile");
+        if !crate::testing::link(&elsewhere, &files.join("2.flac")) {
+            return;
+        }
+        let options = options();
+        let places = Places {
+            store: &store,
+            partial: &partial,
+            options: &options,
+        };
+        repair_from_store(&places, &meta, &[&meta.files[0]]).unwrap();
+        assert!(!elsewhere.exists());
+        assert_eq!(std::fs::read(files.join("2.flac")).unwrap(), b"x");
+    }
+
+    #[test]
     fn a_download_taken_up_or_mended_is_copied_through_no_link() {
         let bytes = crate::testing::metainfo("The Glass Orchards", &["a.flac", "b.flac"]);
         let meta = Metainfo::read(&bytes).unwrap();

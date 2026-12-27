@@ -173,9 +173,9 @@ const MUTATIONS: &[(&str, &str)] = &[
     (
         "crates/muman-net/src/aria2.rs",
         "the metainfo a magnet link's peers sent, dropped once read; a \
-         torrent's unfinished folder, once its files are placed; a \
-         damaged copy copied in to be checked; the input file of a run, \
-         in scratch",
+         torrent's unfinished folder, once its files are placed; a link \
+         among the unfinished fetches, removed; a damaged copy copied in \
+         to be checked; the input file of a run, in scratch",
     ),
     ("src/purge.rs", "sources no song uses, deleted on request"),
     (
