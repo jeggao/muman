@@ -165,8 +165,13 @@ like) reaches aria2c the same way, and the rest on its command line.
 
 aria2c does not read your `~/.netrc`, whose login for a host it would
 send to any tracker or web seed there that a torrent names, over plain
-`http` too. Where a tracker asks for a login, give it in `[torrent]
-args`, or set `--no-netrc=false` there.
+`http` too. Where a tracker asks for a login, keep it in that tracker's
+address, as `https://user:password@tracker.example/announce`, or in a
+file of its own, in the form of `.netrc` and readable by you alone,
+named by `[torrent] args = ["--no-netrc=false", "--netrc-path=<file>"]`:
+aria2c sends either to that host alone. Never give it as `--http-user`
+and `--http-passwd`, which aria2c sends to every tracker and web seed of
+every torrent.
 
 One aria2c run fetches a step's torrents, eight at a time unless
 `[torrent] args` sets `--max-concurrent-downloads`, so a torrent no
