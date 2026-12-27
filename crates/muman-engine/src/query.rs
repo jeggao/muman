@@ -145,16 +145,18 @@ impl View {
         }
     }
 
-    /// How a song is named in messages.
+    /// How a song is named in messages, on one line: a manual file's name,
+    /// which a song of no title goes by, may hold a line break.
     #[must_use]
     pub fn name(&self) -> String {
         let title = self.first("title");
         let artist = self.first("artist");
-        match (title.is_empty(), artist.is_empty()) {
+        let name = match (title.is_empty(), artist.is_empty()) {
             (false, false) => format!("{title} — {artist}"),
             (false, true) => title,
             _ => self.first("key"),
-        }
+        };
+        crate::ui::inline(&name).into_owned()
     }
 }
 
@@ -569,6 +571,19 @@ mod tests {
         let terms: Vec<String> = terms.iter().map(ToString::to_string).collect();
         let schemes = ["manual", "youtube.com", "youtube"].map(String::from);
         Query::parse(&terms, &schemes.into()).unwrap()
+    }
+
+    #[test]
+    fn a_song_is_named_on_one_line_whatever_its_file_is_called() {
+        let mut named = View::default();
+        named.keys = vec![SourceKey::Manual(
+            Path::new("x\nDeleted 40 songs.flac").into(),
+        )];
+        assert!(!named.name().contains('\n'), "{:?}", named.name());
+        assert_eq!(
+            view("Tide", "Ada Quill", "manual:a.flac").name(),
+            "Tide — Ada Quill"
+        );
     }
 
     #[test]
