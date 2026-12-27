@@ -551,7 +551,10 @@ fn past<F: Seek>(file: &mut F, size: u64, read: usize) -> std::io::Result<()> {
 /// its `data` chunk's size in packets, over its `desc` chunk's rate; none
 /// where that size is unknown, the file written as a stream. Packets of
 /// many sizes, as ALAC's or AAC's, its `pakt` chunk lists, and ffmpeg
-/// reads its length from them.
+/// reads its length from them. A `desc` chunk smaller than its fields is
+/// stepped past as any other: one of a size under 0 leads back to itself,
+/// and ffmpeg, which reads past an `info` chunk by its strings, not its
+/// size, may take one in it for text.
 fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
     let mut head = [0_u8; 8];
     file.read_exact(&mut head)?;
@@ -568,7 +571,7 @@ fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
         size.copy_from_slice(&chunk[4..]);
         let size = i64::from_be_bytes(size);
         match &chunk[..4] {
-            b"desc" => {
+            b"desc" if size >= 32 => {
                 let mut desc = [0_u8; 32];
                 file.read_exact(&mut desc)?;
                 let word = |at: usize| {
@@ -582,7 +585,7 @@ fn caf_length<F: Read + Seek>(mut file: F) -> std::io::Result<Stated> {
                 let mut hz = [0_u8; 8];
                 hz.copy_from_slice(&desc[..8]);
                 (rate, packet_bytes, packet_frames) = (f64::from_be_bytes(hz), word(16), word(20));
-                file.seek(SeekFrom::Current(size.saturating_sub(32)))?;
+                file.seek(SeekFrom::Current(size - 32))?;
             }
             b"data" if packet_bytes == 0 || packet_frames == 0 => return Ok(Stated::Probed),
             b"data" => {
@@ -1010,6 +1013,36 @@ mod tests {
         file.extend(data.to_be_bytes());
         file.extend([0; 12]);
         file
+    }
+
+    /// A file that gives up once read more often than its length needs.
+    struct Tired(Cursor<Vec<u8>>, usize);
+
+    impl Read for Tired {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(self.1 > 0, "read over and over");
+            self.1 -= 1;
+            self.0.read(buf)
+        }
+    }
+
+    impl Seek for Tired {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_caf_description_that_ends_before_it_begins_is_read_once() {
+        for size in [-12_i64, -1, i64::MIN] {
+            let mut file = caf(4, 40);
+            let mut again = b"desc".to_vec();
+            again.extend(size.to_be_bytes());
+            again.extend([0; 32]);
+            file.splice(52..52, again);
+            let read = stated("caf", || Ok(Tired(Cursor::new(file), 100)));
+            assert_eq!(read, Stated::Unstated, "{size}");
+        }
     }
 
     #[test]
