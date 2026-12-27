@@ -2815,6 +2815,25 @@ fn a_torrent_file_at_an_address_is_fetched_then_added_as_one_on_disk_is() {
     );
 }
 
+#[test]
+fn an_address_that_answers_no_torrent_is_named_without_its_key() {
+    let s = Setup::new();
+    let server = Server::default().answer_bytes("/comets.torrent", b"<html>Sign in</html>");
+    let given = "https://tracker.example/comets.torrent?passkey=k0k0k0k0";
+    let mut out = Vec::new();
+    let done = run_with(
+        &s.job(&["add", given]),
+        &Fake::default(),
+        &server,
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let text = format!("{}{done:?}", String::from_utf8(out).unwrap());
+    assert!(text.contains("tracker.example/comets.torrent"), "{text}");
+    assert!(!text.contains("k0k0k0k0"), "{text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_path_named_that_is_no_file_or_folder_is_refused_before_it_is_read() {

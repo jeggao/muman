@@ -1189,7 +1189,7 @@ fn keep_given(
     bytes: &[u8],
     trackers: Vec<String>,
 ) -> Result<crate::torrent::Metainfo> {
-    let meta = crate::torrent::Metainfo::read(bytes).with_context(|| input.to_owned())?;
+    let meta = crate::torrent::Metainfo::read(bytes).with_context(|| named(input))?;
     if !meta.fetchable() {
         bail!(
             "{} is a v2 torrent alone, and no fetcher here reads v2 torrents",
@@ -1198,6 +1198,19 @@ fn keep_given(
     }
     keep_torrent(places.store, (manifest, run), &meta, bytes, trackers)?;
     Ok(meta)
+}
+
+/// The torrent `input` as an error names it, without the personal key an
+/// address may hold: a tracker's, that a page answers in place of the
+/// torrent, or one a magnet link lists.
+fn named(input: &str) -> String {
+    if is_magnet(input) {
+        crate::torrent::shown_link(input)
+    } else if is_web(input) {
+        crate::http::shown(input).into_owned()
+    } else {
+        show_whole(Path::new(input))
+    }
 }
 
 /// Keep a torrent's metainfo in the store, `root`, and record it in the
