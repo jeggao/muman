@@ -31,11 +31,14 @@
 //! is gone, is no source.
 //!
 //! A linked folder is read like any other, as a user links the sources to
-//! a larger disk, and a fetch puts its file there; but nothing it leads
+//! a larger disk, and a fetch puts a new file there; but nothing it leads
 //! to is deleted as unused ([`crate::atomic::through_link`]). A home from
 //! someone else may hold `sources/yt-dlp/old` linked to the user's own
 //! folder, whose every file is no source of a song and so would go as a
-//! leftover.
+//! leftover. Nor does a fetch replace a file there, as a damaged source's
+//! is, where the link is below `sources/yt-dlp` or `sources/torrent`: it
+//! says which file to take away first. With one of those two, or `sources`
+//! itself, linked, it replaces the file as ever.
 //!
 //! A manual song file brings the `.lrc` and pictures named as it is in
 //! any case, as a folder's `COVER.JPG` covers it and as a filesystem

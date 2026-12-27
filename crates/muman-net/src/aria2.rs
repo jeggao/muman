@@ -946,7 +946,8 @@ fn put(places: &Places<'_>, key: TorrentKey, from: &Path, fetched: &mut Fetched)
     } else {
         ensure!(
             !to.exists() || !crate::atomic::through_link(places.store, &to),
-            "{} is not replaced: a linked folder leads to it",
+            "{} is not replaced, as a linked folder leads to it and it may be a file of yours; if \
+             it is not, delete it there and sync again",
             to.display()
         );
         crate::store::place_torrent(places.store, &key, from)?;
@@ -1597,7 +1598,12 @@ mod tests {
         assert_eq!(fetched.arrived, [meta.key(&meta.files[1])]);
         assert_eq!(std::fs::read(kept.join("b.flac")).unwrap(), b"x");
         let why = fetched.failure.unwrap().to_string();
-        assert!(why.contains("linked folder"), "{why}");
+        assert!(why.contains("delete it there and sync again"), "{why}");
+
+        std::fs::remove_file(mine.join("a.flac")).unwrap();
+        let fetched = fetch(&runner, &mut Vec::new(), &places, &meta, &wanted[..1]).unwrap();
+        assert_eq!(fetched.failure, None, "the way out it says");
+        assert_eq!(std::fs::read(mine.join("a.flac")).unwrap(), b"x");
     }
 
     #[test]
