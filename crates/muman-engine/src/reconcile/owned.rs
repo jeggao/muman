@@ -523,7 +523,29 @@ fn holds_files(folder: &Path) -> bool {
 /// Let go of what `state`, just read, cannot show to be muman's
 /// ([`State::claim_only_ours`]).
 pub fn ours(dirs: &crate::dirs::Dirs, state: &mut State) {
-    state.claim_only_ours(dirs, |path, written| {
+    let unstamped = (state.outputs.values())
+        .any(|w| w.stamp.is_none() || w.sidecars.iter().any(|s| s.stamp.is_none()));
+    let before = if unstamped {
+        crate::history::before_stopped(&dirs.home)
+    } else {
+        BTreeMap::new()
+    };
+    let mut unwritten = BTreeSet::new();
+    for (path, written) in before {
+        if !matches!(
+            as_written(&dirs.library.join(&path), &written),
+            AsWritten::Not
+        ) {
+            unwritten.insert(path);
+        }
+        let beside = written.sidecars.into_iter();
+        unwritten.extend(
+            beside
+                .filter(|s| !matches!(sidecar_written(&dirs.library, s), AsWritten::Not))
+                .map(|s| s.path),
+        );
+    }
+    state.claim_only_ours(dirs, &unwritten, |path, written| {
         !matches!(
             as_written(&dirs.library.join(path), written),
             AsWritten::Not

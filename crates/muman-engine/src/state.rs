@@ -51,7 +51,9 @@
 //! by a key only this user has ([`crate::mark`]), and one read without it
 //! is let go of ([`State::claim_only_ours`]): a home from elsewhere, or
 //! one a version before the marks left, loses the claim on a file a run
-//! was stopped writing, which is then the user's until `sync --force`. A
+//! was stopped writing, which is then the user's until `sync --force`. One
+//! that run had not come to yet is as its record says it was before, by
+//! its size and time or its bytes, and stays muman's. A
 //! file beside a song that an earlier version recorded by its place stays
 //! muman's while the song's own is as written. An output not named as
 //! muman names a file ([`crate::outputs::written_by_name`]) is let go of
@@ -975,11 +977,13 @@ impl State {
     /// Let go of each file a state just read names as muman's that it
     /// cannot show to be: one named as muman names none, and one of no
     /// stamp that no mark of this user's claims, as the module's docs say,
-    /// but a file beside an output `proved` says is as muman wrote it. For
-    /// a command that judges library files, before it judges any.
+    /// but one of `unwritten`, and a file beside an output `proved` says is
+    /// as muman wrote it. For a command that judges library files, before
+    /// it judges any.
     pub fn claim_only_ours(
         &mut self,
         dirs: &crate::dirs::Dirs,
+        unwritten: &BTreeSet<PathBuf>,
         proved: impl Fn(&Path, &Written) -> bool,
     ) {
         self.claims.key = dirs.key_folder().and_then(|f| Key::kept(f).ok().flatten());
@@ -991,8 +995,9 @@ impl State {
                 .collect();
         }
         let marked = &self.claims.read;
-        let ours =
-            |path: &Path, stamp: Option<&String>| stamp.is_some() || marked.contains_key(path);
+        let ours = |path: &Path, stamp: Option<&String>| {
+            stamp.is_some() || marked.contains_key(path) || unwritten.contains(path)
+        };
         let named = crate::outputs::written_by_name;
         self.outputs.retain(|path, written| {
             let beside = (written.sidecars.iter()).any(|s| !ours(&s.path, s.stamp.as_ref()));
@@ -2284,7 +2289,7 @@ mod tests {
         let claimed = |dirs: &crate::dirs::Dirs, change: &dyn Fn(&mut State)| {
             let mut state = State::load(&dirs.home).unwrap();
             change(&mut state);
-            state.claim_only_ours(dirs, |_, _| false);
+            state.claim_only_ours(dirs, &BTreeSet::new(), |_, _| false);
             state.outputs
         };
         let whole = BTreeMap::from([(PathBuf::from("A/x.flac"), about_to_be.clone())]);

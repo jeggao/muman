@@ -3668,6 +3668,52 @@ fn a_song_goes_through_a_linked_folder_but_never_to_where_a_shell_reads() {
 }
 
 #[test]
+fn a_song_a_stopped_sync_of_an_earlier_version_had_not_come_to_stays_muman_s() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+    h.run_plain(&infos(&["aaaaaaaaaaa"]), Options::default());
+    std::fs::write(h.lib("Chan/mine.flac"), "mine").unwrap();
+    let rel = PathBuf::from("Chan/Title aaaaaaaaaaa/Title aaaaaaaaaaa.opus");
+    let mut state = State::load(&h.dirs.home).unwrap();
+    let was = state.outputs[&rel].clone();
+    let forged = Written {
+        stamp: Some("4:1".into()),
+        ..was.clone()
+    };
+    // As 0.11.3 recorded every song of a sync before it wrote the first.
+    for file in [&PathBuf::from("Chan/mine.flac"), &rel] {
+        let beside = was.sidecars.iter().filter(|_| *file == rel);
+        let queued = Written {
+            sidecars: beside
+                .map(|s| crate::state::Sidecar::at(s.path.clone()))
+                .collect(),
+            plan: None,
+            stamp: None,
+            digest: None,
+            ..was.clone()
+        };
+        state.outputs.insert(file.clone(), queued);
+    }
+    state.save(&h.dirs.home).unwrap();
+    let run = h.dirs.home.join("history/999999999999-000000000-1-0");
+    std::fs::create_dir_all(&run).unwrap();
+    let song = crate::relpath::show(&rel);
+    let record = serde_json::json!({
+        "version": 3, "complete": false, "touched": [], "kept": [],
+        "before": {song: was, "Chan/mine.flac": forged},
+    });
+    std::fs::write(run.join("run.json"), record.to_string()).unwrap();
+    let mut out = Vec::new();
+    let (fake, opts) = (infos(&["aaaaaaaaaaa"]), Options::default());
+    let done = reconcile(&fake, &h.dirs, opts, Recording::Test, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(done.ok && !text.contains("not muman's"), "{text}");
+    assert_eq!(renders(&fake), 1, "{text}");
+    assert!(h.lib("Chan/mine.flac").exists(), "{text}");
+}
+
+#[test]
 fn a_state_claims_no_file_muman_never_writes() {
     let h = home();
     h.songs("");

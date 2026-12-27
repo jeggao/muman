@@ -1435,6 +1435,20 @@ pub fn moving(home: &Path) -> Vec<PathBuf> {
     record.moves.into_iter().map(|m| m.to).collect()
 }
 
+/// Each output the latest run, when it was stopped partway, had changed or
+/// was about to, as it was before that run: what a run records ahead of
+/// every song it is to write, whether it came to it or not.
+pub(crate) fn before_stopped(home: &Path) -> BTreeMap<PathBuf, Written> {
+    let record = (runs(home).ok())
+        .and_then(|mut r| r.pop())
+        .and_then(|dir| std::fs::read(dir.join(RECORD)).ok())
+        .and_then(|t| Record::parse(&t).ok())
+        .filter(|r| !r.complete);
+    (record.into_iter().flat_map(|r| r.before))
+        .filter_map(|(rel, was)| Some((rel, was?)))
+        .collect()
+}
+
 /// Undoing the latest run, as planned before asking: which run, and
 /// what it would do in words.
 #[derive(Debug)]
