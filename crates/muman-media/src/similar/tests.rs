@@ -484,3 +484,34 @@ fn titles_are_read_as_files_write_them_and_a_version_counts_where_the_record_nam
     );
     assert_eq!(without_disc("Rooms of Salt 2"), None);
 }
+
+#[test]
+fn titles_as_long_as_a_tag_holds_are_compared_in_a_moment() {
+    let words = |from: char| -> String {
+        (0..2048)
+            .map(|i| char::from_u32(u32::from(from) + i % 20).unwrap())
+            .flat_map(|c| [c, ' '])
+            .collect()
+    };
+    let (a, b) = (Name::new(&words('a')), Name::new(&words('c')));
+    assert!(compare(&a, &b).unwrap().distance > 0.0);
+    let ligatures = "\u{FDFA}".repeat(1365);
+    let (a, b) = (Name::new(&ligatures), Name::new(&format!("م{ligatures}")));
+    assert!(compare(&a, &b).unwrap().distance < 0.1);
+    assert_eq!(Name::new(&"Night Ferry ".repeat(10_000)).core.len(), 1024);
+}
+
+#[test]
+fn an_album_of_a_thousand_sides_is_read_a_few_ways() {
+    let sides = |c: char, from: usize| {
+        let sides: Vec<String> = (from..from + 800).map(|i| format!("{c}{i}")).collect();
+        sides.join(" - ")
+    };
+    let (a, b) = (sides('a', 0), sides('b', 1000));
+    assert_eq!(titles_agree(&[&a], &[vec![&b]], true), Some(false));
+    let own = format!("Night Ferry - {a}");
+    assert_eq!(
+        titles_agree(&["Night Ferry"], &[vec![&own]], true),
+        Some(true)
+    );
+}

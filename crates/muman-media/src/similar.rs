@@ -99,6 +99,14 @@
 //! folded, after splitting each credit where `&`, `and`, a comma or
 //! `feat.` joins two names: holding a name is not naming it, so a
 //! tribute act's `Marlo Venn Tribute Band` never credits `Marlo Venn`.
+//!
+//! Every edit distance costs the product of two lengths, and a title is
+//! whatever a file, a lyrics header or a server says it is: two titles of
+//! 4 KiB took a minute to compare, at every sync of the song. So a name is
+//! compared by its first `COMPARED` characters, past any song's title,
+//! counted once NFKC has written one character as up to eighteen, and the
+//! ways one source's titles read are taken while they hold `READ`
+//! characters in all, each counted as `LEAST` or more.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -116,6 +124,17 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::clean;
+
+/// How many characters of a name are compared, as the module says.
+const COMPARED: usize = 1024;
+
+/// How many characters the ways a source's titles read hold in all, as the
+/// module says.
+const READ: usize = 4 * COMPARED;
+
+/// The least a way a title reads counts toward [`READ`]: a short one costs
+/// what splitting it into words does.
+const LEAST: usize = 64;
 
 /// What a decoration's edits weigh against the core's.
 const DECORATION: f64 = 0.2;
@@ -450,16 +469,6 @@ fn units(s: &str) -> Vec<String> {
     out
 }
 
-/// One less the share of `a` and `b`'s units an edit leaves alone.
-fn edit_distance(a: &str, b: &str) -> f64 {
-    let (a, b) = (units(a), units(b));
-    let longest = a.len().max(b.len());
-    if longest == 0 {
-        return 0.0;
-    }
-    ratio(generic_levenshtein(&a, &b), longest)
-}
-
 fn ratio(part: usize, whole: usize) -> f64 {
     part as f64 / whole as f64
 }
@@ -472,14 +481,21 @@ fn monge_elkan(a: &[String], b: &[String]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
+    let units_of = |words: &[String]| words.iter().map(|w| units(w)).collect::<Vec<_>>();
+    let (a, b) = (units_of(a), units_of(b));
+    // The share of two words' units an edit changes.
+    let apart = |a: &Vec<String>, b: &Vec<String>| match a.len().max(b.len()) {
+        0 => 0.0,
+        longest => ratio(generic_levenshtein(a, b), longest),
+    };
     let mut free = vec![true; b.len()];
     let mut total = 0.0;
-    for w in a {
+    for w in &a {
         let best = b
             .iter()
             .enumerate()
             .filter(|(n, _)| free[*n])
-            .map(|(n, v)| (n, 1.0 - edit_distance(w, v)))
+            .map(|(n, v)| (n, 1.0 - apart(w, v)))
             .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)));
         if let Some((n, sim)) = best {
             free[n] = false;
@@ -546,7 +562,7 @@ pub struct Name {
 impl Name {
     #[must_use]
     pub fn new(raw: &str) -> Name {
-        let wide: String = raw.nfkc().collect();
+        let wide: String = raw.nfkc().take(COMPARED).collect();
         let (core, decorations) = split(clean::without_credits(&wide));
         let words = std::iter::once(&core)
             .chain(&decorations)
@@ -953,7 +969,8 @@ const READ_CLOSES: [char; 8] = [')', ']', '>', '＞', '）', '】', '〉', '」'
 /// even one cut off unclosed, or before a ` -` opening `-Kiri Version-`;
 /// a disc closing an album
 /// ([`without_disc`]); and with `sides`, each side of a [`SIDES`], as a
-/// file that names its performer before the title.
+/// file that names its performer before the title; in that order, while
+/// they hold [`READ`] characters in all.
 fn readings(values: &[&str], sides: bool) -> Vec<String> {
     let mut all: Vec<String> = values.iter().map(|v| (*v).to_string()).collect();
     if values.len() > 1 {
@@ -975,9 +992,13 @@ fn readings(values: &[&str], sides: bool) -> Vec<String> {
         }
         all.extend(without_disc(v).map(str::to_string));
     }
-    all.retain(|r| !r.trim().is_empty());
-    all.sort();
-    all.dedup();
+    let (mut seen, mut room) = (BTreeSet::new(), READ);
+    all.retain(|r| {
+        let long = r.chars().take(COMPARED).count().max(LEAST);
+        let kept = !r.trim().is_empty() && long <= room && seen.insert(r.clone());
+        room -= if kept { long } else { 0 };
+        kept
+    });
     all
 }
 
