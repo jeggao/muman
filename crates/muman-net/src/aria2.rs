@@ -1126,7 +1126,8 @@ fn fail<W: Write>(
     why: &str,
 ) -> Result<()> {
     for key in keys {
-        crate::ui::error(out, &format!("Could not fetch {key} again: {why}"))?;
+        let said = format!("Could not fetch {key} again: {why}");
+        crate::ui::error(out, &crate::ui::inline(&said))?;
         failed.push((key.clone(), why.to_string()));
     }
     Ok(())
@@ -1534,6 +1535,24 @@ mod tests {
             0,
             "the input file goes with the run"
         );
+    }
+
+    #[test]
+    fn a_key_with_a_line_break_starts_no_line_of_its_own_in_a_failure() {
+        let key = format!("torrent:{}/a\nNothing to do.flac", "0".repeat(40));
+        let key = SourceKey::parse(&key).unwrap();
+        let mut out = Vec::new();
+        let mut failed = Vec::new();
+        fail(
+            &mut out,
+            &mut failed,
+            std::slice::from_ref(&key),
+            "gone\nAll done",
+        )
+        .unwrap();
+        let said = String::from_utf8(out).unwrap();
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert_eq!(failed, [(key, "gone\nAll done".to_string())]);
     }
 
     /// The readouts of `lines`, aria2c's, read in turn.

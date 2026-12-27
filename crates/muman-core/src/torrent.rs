@@ -754,6 +754,7 @@ impl Magnet {
             name: None,
             trackers: Vec::new(),
         };
+        let link = crate::ui::inline(link);
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = percent_encoding::percent_decode_str(value)
@@ -763,6 +764,7 @@ impl Magnet {
                 "xt" => {
                     if let Some(h) = strip_prefix_ignore_case(&value, "urn:btih:") {
                         magnet.v1 = Some(v1_hash(h).with_context(|| {
+                            let h = crate::ui::inline(h);
                             format!("`{link}`: `{h}` is no v1 hash, in hex or base32")
                         })?);
                     } else if let Some(h) = strip_prefix_ignore_case(&value, "urn:btmh:") {
@@ -771,8 +773,11 @@ impl Magnet {
                             .strip_prefix("1220")
                             .filter(|h| is_hash(h) && h.len() == V2_HEX);
                         magnet.v2 = Some(
-                            hash.with_context(|| format!("`{link}`: `{h}` is no v2 hash"))?
-                                .to_string(),
+                            hash.with_context(|| {
+                                let h = crate::ui::inline(&h);
+                                format!("`{link}`: `{h}` is no v2 hash")
+                            })?
+                            .to_string(),
                         );
                     }
                 }
@@ -798,7 +803,10 @@ impl Magnet {
             .unwrap_or_default()
     }
 
-    /// The link again, to hand a fetcher: its hashes, name and trackers.
+    /// The link again, to hand a fetcher: its hashes, name and trackers,
+    /// without a name holding a control character. aria2c writes the name
+    /// as it is among its results, where a line break in it starts a line
+    /// that reads as another download's.
     #[must_use]
     pub fn link(&self) -> String {
         const KEPT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -810,7 +818,8 @@ impl Magnet {
         let mut parts = Vec::new();
         parts.extend(self.v1.iter().map(|h| format!("xt=urn:btih:{h}")));
         parts.extend(self.v2.iter().map(|h| format!("xt=urn:btmh:1220{h}")));
-        parts.extend(self.name.iter().map(|n| format!("dn={}", encode(n))));
+        let name = (self.name.iter()).filter(|n| !n.chars().any(char::is_control));
+        parts.extend(name.map(|n| format!("dn={}", encode(n))));
         parts.extend(self.trackers.iter().map(|t| format!("tr={}", encode(t))));
         format!("magnet:?{}", parts.join("&"))
     }

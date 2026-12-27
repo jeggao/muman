@@ -93,6 +93,18 @@ fn the_same_recording_joins_its_song_and_another_stands_alone() {
     );
 }
 
+#[test]
+fn a_new_source_s_name_with_a_line_break_starts_no_line_of_its_own() {
+    let h = home(&["same.flac"]);
+    let sly = Proposal {
+        label: "Paper Comets\nAll done: 1 song".into(),
+        ..proposal("same.flac")
+    };
+    let (_, text) = run(&h, vec![sly], Mode::Ask, None);
+    assert!(text.contains("Paper Comets"), "{text}");
+    assert!(!text.contains("\nAll done"), "{text}");
+}
+
 /// 8 kHz samples, a square wave at each of `levels` for 10 ms.
 fn pcm(levels: &[u32]) -> Vec<u8> {
     levels

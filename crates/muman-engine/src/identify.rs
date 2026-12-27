@@ -82,7 +82,7 @@ fn name_from(facts: Option<&Facts>, fallback: &str) -> String {
     match (offer(Field::Title), offer(Field::Artist)) {
         (Some(t), Some(a)) => format!("{t} — {a}"),
         (Some(t), None) => t,
-        _ => fallback.to_string(),
+        _ => crate::ui::inline(fallback).into_owned(),
     }
 }
 
@@ -151,7 +151,9 @@ pub fn identify<R: Runner, W: Write>(
         .collect();
 
     let mut edits = Vec::new();
-    for p in proposals {
+    for mut p in proposals {
+        // A site's title or a file's name, put in messages below.
+        p.label = crate::ui::inline(&p.label).into_owned();
         if mode == Mode::New || p.sources.iter().any(|k| listed.contains(k)) {
             edits.push(Edit::Add {
                 sources: p.sources,

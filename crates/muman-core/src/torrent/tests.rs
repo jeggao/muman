@@ -742,6 +742,27 @@ fn a_torrent_of_more_values_than_any_real_one_holds_is_refused() {
 }
 
 #[test]
+fn a_magnet_link_s_name_starts_no_line_in_what_its_fetcher_says() {
+    let hash = "a".repeat(40);
+    let sly = format!("magnet:?xt=urn:btih:{hash}&dn=Glass%0A000001%7COK%20%20%7Cx");
+    let magnet = Magnet::parse(&sly).unwrap();
+    assert_eq!(magnet.link(), format!("magnet:?xt=urn:btih:{hash}"));
+    let plain = format!("magnet:?xt=urn:btih:{hash}&dn=The%20Glass%20Orchards");
+    assert_eq!(Magnet::parse(&plain).unwrap().link(), plain);
+}
+
+#[test]
+fn a_magnet_link_refused_is_said_on_one_line() {
+    for sly in [
+        "magnet:?xt=urn:btih:x%0AAll%20done",
+        "magnet:?xt=urn:btmh:x%0AAll%20done",
+    ] {
+        let said = format!("{:#}", Magnet::parse(sly).unwrap_err());
+        assert_eq!(said.lines().count(), 1, "{said}");
+    }
+}
+
+#[test]
 fn a_name_or_path_longer_than_any_system_takes_refuses_the_torrent() {
     let named = |name: &str, parts: &[&str]| {
         let info = B::D(vec![
