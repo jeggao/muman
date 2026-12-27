@@ -840,7 +840,10 @@ impl Run {
         let inside = Path::new(if freeing { FREED } else { FILES }).join(rel);
         let to = self.dir.join(&inside);
         if linked(&self.dir, inside.parent().unwrap_or(Path::new(""))) {
-            anyhow::bail!("a folder {} is in is a link", to.display());
+            anyhow::bail!(
+                "a folder it keeps {} in is a link",
+                crate::relpath::show(rel)
+            );
         }
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

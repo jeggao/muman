@@ -763,11 +763,11 @@ fn emptied(
     dir: &Path,
     (ours, held): (&BTreeSet<String>, &BTreeSet<String>),
 ) -> bool {
-    let folder = library.join(dir);
-    if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
+    let at = library.join(dir);
+    if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
         return false;
     }
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = std::fs::read_dir(at) else {
         return false;
     };
     let mut any = false;
