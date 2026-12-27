@@ -32,9 +32,11 @@
 //! close enough to pass.
 //!
 //! YouTube Music names every album's playlist `OLAK5uy_…`; any other
-//! playlist is a list of separate songs. A track's number is its place in
-//! the album's full listing, counting entries no longer available, since
-//! a track fetched alone never says it.
+//! playlist is a list of separate songs, as is one of another site named
+//! so: yt-dlp names a plain page by its address, which is its author's
+//! to choose. A track's number is its place in the album's full listing,
+//! counting entries no longer available, since a track fetched alone
+//! never says it.
 //!
 //! A track's own thumbnails are 16:9 frames with the art pillarboxed in
 //! the middle. Only the `web_music` player client lists the square art,
@@ -233,6 +235,8 @@ struct Listed {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    extractor_key: Option<String>,
+    #[serde(default)]
     webpage_url: Option<String>,
     #[serde(default)]
     webpage_url_basename: Option<String>,
@@ -274,9 +278,14 @@ pub fn listing(json: &[u8], sites: &Sites) -> Option<Listing> {
         .iter()
         .map(|e| Entry::deserialize(e).ok().filter(|e| e.is_video(sites)))
         .collect();
+    let youtube = (listed.extractor_key.as_deref()).is_none_or(|k| k.starts_with("Youtube"));
+    let is_key = |id: &str| {
+        let key = SourceKey::playlist(id);
+        sites.accepts(&key) && SourceKey::parse(&key.to_string()).is_ok()
+    };
     let album = listed
         .id
-        .filter(|id| id.starts_with(ALBUM_PREFIX))
+        .filter(|id| youtube && id.starts_with(ALBUM_PREFIX) && is_key(id))
         .map(|id| AlbumListing {
             id,
             tracks: u32::try_from(all.len()).unwrap_or(u32::MAX),
@@ -791,6 +800,26 @@ not json
         assert_eq!(album.id, "OLAK5uy_abc");
         assert_eq!(album.tracks, 3);
         assert_eq!(album.places["vid00000010"], 3);
+    }
+
+    #[test]
+    fn a_page_named_as_an_album_is_none_unless_youtube_s_and_a_key() {
+        let album = |extractor: &str, id: &str| {
+            let json = format!(
+                r#"{{"_type": "playlist", "id": "{id}", "extractor_key": "{extractor}",
+                    "webpage_url_basename": "playlist", "entries": [{{"id": "vid00000009"}}]}}"#
+            );
+            match listing(json.as_bytes(), &Sites::default()) {
+                Some(Listing::Playlist { album, .. }) => album.map(|a| a.id),
+                other => panic!("not a playlist: {other:?}"),
+            }
+        };
+        assert_eq!(
+            album("YoutubeTab", "OLAK5uy_abc").as_deref(),
+            Some("OLAK5uy_abc")
+        );
+        assert_eq!(album("Generic", "OLAK5uy_abc"), None);
+        assert_eq!(album("YoutubeTab", "OLAK5uy_a b"), None);
     }
 
     #[test]
