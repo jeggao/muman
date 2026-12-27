@@ -916,3 +916,37 @@ fn a_cover_found_is_set_down_in_scratch_until_its_turn() {
         "a round finding hundreds would hold them all in memory"
     );
 }
+
+#[test]
+fn a_record_answered_under_another_s_id_leaves_the_one_kept_as_it_is() {
+    let (dir, manifest, _) = setup(
+        "[[song]]\nsources = [\"manual:a.flac\", \"lrclib:7\"]\n\n\
+         [[song]]\nsources = [\"manual:b.flac\", \"lrclib:8\"]\n",
+        &[],
+    );
+    let dirs = Dirs {
+        home: dir.path().to_path_buf(),
+        library: dir.path().join("lib"),
+        locks: Some(dir.path().join("locks")),
+        own: Some(dir.path().join("own")),
+    };
+    let record = |words: &str| -> Record {
+        serde_json::from_str(&format!(r#"{{"id": 8, "plainLyrics": "{words}"}}"#)).unwrap()
+    };
+    let kept = lrclib::keep(&dirs.lrclib(), &record("Is the harbor still awake?")).unwrap();
+    let other = serde_json::to_string(&record("Another song's words")).unwrap();
+    let server = lrclib::testing::Server::default().answer("/api/get/7", &other);
+    let refetched = refetch(
+        &dirs,
+        &manifest,
+        &server,
+        &Throttles::none(),
+        &BTreeMap::new(),
+        false,
+        &mut crate::manifest::Unrecorded,
+    )
+    .unwrap();
+    assert_eq!(refetched.moved.len(), 1, "{refetched:?}");
+    let words = std::fs::read_to_string(kept).unwrap();
+    assert!(words.contains("harbor"), "the other song's record: {words}");
+}

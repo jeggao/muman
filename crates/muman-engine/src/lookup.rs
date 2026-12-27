@@ -52,7 +52,8 @@
 //! waits as a source yt-dlp fetches does, an hour doubling, recorded in
 //! the state's `failures`. One answered under another ID is kept under
 //! that ID, which every song listing it takes in its place, so it is not
-//! fetched again on every run.
+//! fetched again on every run; a record the store holds under that ID
+//! stays as kept.
 //!
 //! A song makes at most one lookup per provider a run, so a release and
 //! its upload never look each other up in turn. A MusicBrainz record the
@@ -1628,21 +1629,36 @@ pub fn refetch(
             refetched.waiting += 1;
             continue;
         }
+        // Another song's record, answered in place of this one, stays as kept.
+        let lacks = |other: &str| {
+            !store.has(&SourceKey::Remote {
+                site: site.clone(),
+                id: other.to_string(),
+            })
+        };
         let kept = match site.as_str() {
             LRCLIB => id
                 .parse::<u64>()
                 .context("not a record ID")
                 .and_then(|id| lrclib.by_id(id))
                 .and_then(|r| {
-                    r.map(|r| lrclib::keep(&dirs.lrclib(), &r).map(|_| r.id.to_string()))
-                        .transpose()
+                    let Some(r) = r else { return Ok(None) };
+                    let id = r.id.to_string();
+                    if lacks(&id) {
+                        lrclib::keep(&dirs.lrclib(), &r)?;
+                    }
+                    Ok(Some(id))
                 }),
             MUSICBRAINZ => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| musicbrainz.by_id(&id, album_of_record(&key).as_deref()))
                 .and_then(|r| {
-                    r.map(|r| musicbrainz::keep(&dirs.musicbrainz(), &r).map(|_| r.id.to_string()))
-                        .transpose()
+                    let Some(r) = r else { return Ok(None) };
+                    let id = r.id.to_string();
+                    if lacks(&id) {
+                        musicbrainz::keep(&dirs.musicbrainz(), &r)?;
+                    }
+                    Ok(Some(id))
                 }),
             COVERART => Mbid::parse(id)
                 .context("not a record ID")
