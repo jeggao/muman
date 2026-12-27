@@ -1010,6 +1010,7 @@ impl Manifest {
 /// below it, are kept below it, in their order.
 fn with_header(text: &str) -> Option<String> {
     let comments: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
+    let last_end = comments.iter().rposition(|l| l.starts_with(HEADER_END));
     let mut kept = String::new();
     let mut header = false;
     for (n, line) in comments.iter().enumerate() {
@@ -1020,7 +1021,7 @@ fn with_header(text: &str) -> Option<String> {
             // is the user's, even with no blank line between.
             header = false;
             continue;
-        } else if header && !comments[n..].iter().any(|l| l.starts_with(HEADER_END)) {
+        } else if header && last_end.is_none_or(|end| end < n) {
             // A header cut short of its last line runs while it reads as this one.
             header = HEADER.lines().any(|h| h == *line);
         }

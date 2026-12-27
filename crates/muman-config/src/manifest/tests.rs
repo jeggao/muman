@@ -1864,3 +1864,20 @@ fn a_trashed_sidecar_follows_the_song_file_it_went_to_the_trash_beside() {
         "a song file still in the folder keeps its picture and its own .lrc there"
     );
 }
+
+/// What `f` returns, run on a thread of its own, if it ends within a few
+/// seconds.
+fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(f()));
+    received
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .ok()
+}
+
+#[test]
+fn a_header_of_many_lines_with_no_end_is_read_in_one_pass() {
+    let list = format!("{HEADER_START}\n{}version = 1\n", "#\n".repeat(50_000));
+    let headed = ends(move || with_header(&list)).expect("still at it");
+    assert!(headed.unwrap().ends_with("\nversion = 1\n"));
+}
