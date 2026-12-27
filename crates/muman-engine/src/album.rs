@@ -446,6 +446,11 @@ fn design(shown: &[Option<(Look, u32)>]) -> Option<Look> {
                 && picture::alike(&a, &b) == Alike::Same
             {
                 let (gi, gj) = (group[i], group[j]);
+                // Most pairs of an album are one group already, and joining
+                // one reads every song.
+                if gi == gj {
+                    continue;
+                }
                 let low = gi.min(gj);
                 for g in &mut group {
                     if *g == gi || *g == gj {
@@ -1315,5 +1320,11 @@ mod tests {
         let (a, b) = (look(0), look(u64::MAX));
         assert_eq!(design(&[Some((a, 600)), Some((b, 600))]), Some(a));
         assert_eq!(design(&[Some((b, 600)), Some((a, 600))]), Some(a));
+    }
+
+    #[test]
+    fn covers_alike_on_an_album_of_thousands_of_songs_are_one_design() {
+        let same = vec![Some((look(7), 600)); 4000];
+        assert_eq!(design(&same), Some(look(7)));
     }
 }
