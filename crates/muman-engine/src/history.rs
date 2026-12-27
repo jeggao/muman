@@ -1324,7 +1324,8 @@ pub enum Moves {
 /// library changes.
 // Moves the files beside a song a stopped run left behind it.
 #[expect(clippy::disallowed_methods)]
-pub fn follow_moves(home: &Path, library: &Path, state: &mut State, moves: Moves) -> usize {
+pub fn follow_moves(dirs: &Dirs, state: &mut State, moves: Moves) -> usize {
+    let (home, library) = (&dirs.home, dirs.library.as_path());
     let Some(dir) = runs(home).ok().and_then(|mut r| r.pop()) else {
         return 0;
     };
@@ -1366,6 +1367,7 @@ pub fn follow_moves(home: &Path, library: &Path, state: &mut State, moves: Moves
                 // Stopped between the audio and the files beside it: they follow now.
                 let to = crate::outputs::moved(&m.from, &m.to, &sidecar.path);
                 if !library.join(&to).exists()
+                    && crate::library::led_to_settings(dirs, &to).is_ok()
                     && atomic::rename(&library.join(&sidecar.path), &library.join(&to)).is_ok()
                 {
                     sidecar.path = to;
@@ -1568,7 +1570,11 @@ fn refuse_writing_over(
         .collect();
     let over = (record.touched.iter().map(|rel| (rel, FILES)))
         .chain(record.freed.iter().map(|rel| (rel, FREED)));
+    for m in &record.moves {
+        crate::library::led_to_settings(dirs, &m.from)?;
+    }
     for (rel, folder) in over {
+        crate::library::led_to_settings(dirs, rel)?;
         let kept = kept_file(dir, folder, rel);
         if record.undoing && kept.is_none() {
             continue;
@@ -3561,18 +3567,12 @@ mod tests {
         std::fs::create_dir_all(d.library.join("B")).unwrap();
         std::fs::rename(d.library.join("A/x.opus"), d.library.join("B/x.opus")).unwrap();
         drop(run);
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 1);
         assert_eq!(
             state.outputs.keys().collect::<Vec<_>>(),
             [Path::new("B/x.opus")]
         );
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            0
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 0);
     }
 
     #[test]
@@ -3597,10 +3597,7 @@ mod tests {
         run.checkpoint(&d.home).unwrap();
         drop(run);
         let saved = state.outputs.clone();
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            0
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 0);
         assert_eq!(state.outputs, saved, "each record stays with its own file");
     }
 
@@ -3629,17 +3626,11 @@ mod tests {
         let sidecar = |s: &State| s.outputs[Path::new("B/x.opus")].sidecars[0].path.clone();
 
         let mut foreseen = state.clone();
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut foreseen, Moves::Foresee),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut foreseen, Moves::Foresee), 1);
         assert_eq!(sidecar(&foreseen), Path::new("A/x.lrc"));
         assert!(d.library.join("A/x.lrc").exists(), "nothing moved");
 
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 1);
         assert_eq!(sidecar(&state), Path::new("B/x.lrc"));
         assert!(d.library.join("B/x.lrc").exists());
     }
@@ -3666,10 +3657,7 @@ mod tests {
         std::fs::rename(d.library.join("A/x.opus"), d.library.join("B/x.opus")).unwrap();
         std::fs::rename(d.library.join("A/y.opus"), d.library.join("A/x.opus")).unwrap();
         drop(run);
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            2
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 2);
         assert_eq!(
             state.outputs[Path::new("B/x.opus")].stamp.as_deref(),
             Some("1:1")
@@ -3681,7 +3669,7 @@ mod tests {
         assert!(!state.outputs.contains_key(Path::new("A/y.opus")));
         let saved = state.outputs.clone();
         assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
+            follow_moves(&d, &mut state, Moves::Follow),
             0,
             "said so already"
         );
@@ -3702,10 +3690,7 @@ mod tests {
         std::fs::create_dir_all(d.library.join("B")).unwrap();
         std::fs::rename(d.library.join("A/x.opus"), d.library.join("B/x.opus")).unwrap();
         drop(run);
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 1);
         assert_eq!(
             state.outputs.keys().collect::<Vec<_>>(),
             [Path::new("A/y.opus"), Path::new("B/x.opus")]
@@ -3732,15 +3717,9 @@ mod tests {
         .unwrap();
         drop(run);
         let mut foreseen = state.clone();
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut foreseen, Moves::Foresee),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut foreseen, Moves::Foresee), 1);
         assert!(d.library.join("A/Y.opus.moving").exists(), "nothing moved");
-        assert_eq!(
-            follow_moves(&d.home, &d.library, &mut state, Moves::Follow),
-            1
-        );
+        assert_eq!(follow_moves(&d, &mut state, Moves::Follow), 1);
         assert_eq!(foreseen.outputs, state.outputs);
         assert_eq!(
             state.outputs.keys().collect::<Vec<_>>(),

@@ -808,7 +808,7 @@ pub fn reconcile_into<R: Runner, W: Write>(
         });
     }
     let edits = std::mem::take(&mut intent.edits);
-    let mut ledger = Ledger::new(&dirs.library, home, rec.run());
+    let mut ledger = Ledger::new(dirs, rec.run());
     let job = Writing {
         runner,
         dirs,

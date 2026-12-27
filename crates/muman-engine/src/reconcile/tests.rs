@@ -3642,6 +3642,31 @@ fn a_state_from_someone_else_claims_no_file_by_its_place_alone() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_song_goes_through_a_linked_folder_but_never_to_where_a_shell_reads() {
+    for (leads, written) in [("disk/Chan", true), ("user/.bashrc.d", false)] {
+        let mut h = home();
+        let at = h._dir.path().to_path_buf();
+        h.dirs.user = Some(at.join("user"));
+        let folder = at.join(leads);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, h.lib("Chan")).unwrap();
+        h.fetched("aaaaaaaaaaa");
+        h.songs("[[song]]\nsources = [\"youtube.com:aaaaaaaaaaa\"]\n");
+        let mut out = Vec::new();
+        let (fake, opts) = (infos(&["aaaaaaaaaaa"]), Options::default());
+        let done = reconcile(&fake, &h.dirs, opts, Recording::Test, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(!files(&folder).is_empty(), written, "{leads}: {text}");
+        assert_eq!(done.ok, written, "{leads}: {text}");
+        assert!(
+            written || text.contains("a link leads the folder of"),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_state_claims_no_file_muman_never_writes() {
     let h = home();

@@ -555,7 +555,7 @@ pub fn as_found(
         if moves == crate::history::Moves::Foresee {
             state.halfway = crate::library::halfway(library, &crate::history::moving(&dirs.home));
         }
-        crate::history::follow_moves(&dirs.home, library, state, moves);
+        crate::history::follow_moves(dirs, state, moves);
     }
     let adopted = adopt(state, library)?;
     vouch_for_copies(library, state);

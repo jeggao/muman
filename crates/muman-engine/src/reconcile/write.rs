@@ -630,6 +630,7 @@ fn render_due<R: Runner, W: Write>(
     let build_one = |((n, r), retag): &(&PlannedSong, bool)| {
         let claim = &claims[n];
         let path = path_of(r);
+        crate::library::led_to_settings(dirs, &path)?;
         let recorded: Vec<PathBuf> = old
             .get(&path)
             .map_or_else(Vec::new, |w| w.sidecar_paths().cloned().collect());

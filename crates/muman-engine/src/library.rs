@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
+use crate::dirs::Dirs;
 use crate::history::Run;
 use crate::state::Written;
 
@@ -66,6 +67,7 @@ impl Owned {
 
 /// The library a sync changes, and the run that records each change.
 pub struct Ledger<'a> {
+    dirs: &'a Dirs,
     root: &'a Path,
     home: &'a Path,
     run: Option<&'a mut Run>,
@@ -81,8 +83,13 @@ impl std::fmt::Debug for Ledger<'_> {
 
 impl<'a> Ledger<'a> {
     #[must_use]
-    pub fn new(root: &'a Path, home: &'a Path, run: Option<&'a mut Run>) -> Self {
-        Self { root, home, run }
+    pub fn new(dirs: &'a Dirs, run: Option<&'a mut Run>) -> Self {
+        Self {
+            dirs,
+            root: &dirs.library,
+            home: &dirs.home,
+            run,
+        }
     }
 
     /// `rel` as muman's: a file `outputs` lists whose stamp is as written
@@ -207,7 +214,11 @@ impl<'a> Ledger<'a> {
         }
         let mut done = Vec::new();
         for m in moves {
-            let result = move_file(self.root, &m.from, &m.to).and_then(|()| {
+            let kept_out = m
+                .files()
+                .try_for_each(|(_, to)| led_to_settings(self.dirs, to));
+            let result = kept_out.and_then(|()| move_file(self.root, &m.from, &m.to));
+            let result = result.and_then(|()| {
                 for (n, (a, b)) in m.beside.iter().enumerate() {
                     if let Err(e) = move_file(self.root, a, b) {
                         for (a, b) in m.beside[..n].iter().rev() {
@@ -417,6 +428,31 @@ impl Relocation {
                 .map(|(a, b)| (a, b)),
         )
     }
+}
+
+/// Refuse the file `rel` of the library in `dirs` where a link below the
+/// library folder leads its folder to a place programs read commands or
+/// settings from ([`crate::platform::read_as_settings`]): lyrics are text
+/// of whoever wrote them, and a library from someone else may hold a link
+/// to a folder a shell reads whole. A link elsewhere, as an artist's folder
+/// kept on another disk, is followed, and so is one that stays in the
+/// library or the home.
+pub fn led_to_settings(dirs: &Dirs, rel: &Path) -> Result<()> {
+    use crate::platform::{read_as_settings, within};
+    let file = dirs.library.join(rel);
+    let folder = file.parent().unwrap_or(&dirs.library);
+    if crate::atomic::through_link(&dirs.library, &file)
+        && !within(folder, &dirs.library)
+        && !within(folder, &dirs.home)
+        && read_as_settings(folder, dirs.user.as_deref())
+    {
+        return Err(anyhow!(
+            "a link leads the folder of {} to where programs read commands or settings; muman \
+             writes nothing there, so delete the link",
+            crate::relpath::show(rel)
+        ));
+    }
+    Ok(())
 }
 
 /// Rename a library file, creating its new folder.
@@ -776,6 +812,17 @@ pub(crate) fn is_desktop_clutter(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A library in the folder `root`, its home beside it.
+    fn at(root: &Path) -> Dirs {
+        Dirs {
+            home: root.join("home"),
+            library: root.to_path_buf(),
+            locks: None,
+            own: None,
+            user: None,
+        }
+    }
+
     fn written(stamp: Option<String>, lyrics: Option<&str>) -> Written {
         Written {
             sources: Vec::new(),
@@ -801,7 +848,8 @@ mod tests {
             (PathBuf::from("A/x.opus"), written(stamp, Some("A/x.lrc"))),
             (PathBuf::from("A/y.opus"), written(Some("1:1".into()), None)),
         ]);
-        let ledger = Ledger::new(root, root, None);
+        let dirs = at(root);
+        let ledger = Ledger::new(&dirs, None);
         assert!(
             ledger
                 .owned(&outputs, Path::new("A/x.opus"), false)
@@ -908,7 +956,8 @@ mod tests {
         std::fs::create_dir_all(root.join("A/B")).unwrap();
         std::fs::write(root.join("A/B/x.opus"), "x").unwrap();
         std::fs::write(root.join("A/B/.DS_Store"), "").unwrap();
-        let mut ledger = Ledger::new(root, root, None);
+        let dirs = at(root);
+        let mut ledger = Ledger::new(&dirs, None);
         let removal = ledger
             .remove(&[Ledger::taken(Path::new("A/B/x.opus"))])
             .unwrap();
@@ -928,7 +977,8 @@ mod tests {
         std::fs::write(mine.join("desktop.ini"), "mine").unwrap();
         std::fs::write(mine.join("x.opus"), "x").unwrap();
         std::os::unix::fs::symlink(&mine, root.join("A")).unwrap();
-        let mut ledger = Ledger::new(&root, &root, None);
+        let dirs = at(&root);
+        let mut ledger = Ledger::new(&dirs, None);
         ledger
             .remove(&[Ledger::taken(Path::new("A/x.opus"))])
             .unwrap();
@@ -947,7 +997,7 @@ mod tests {
         std::fs::write(root.join("A/._notes.txt"), "words of my own").unwrap();
         std::fs::write(root.join("B/._x.opus"), b"\x00\x05\x16\x07\x00\x02").unwrap();
         let gone = ["A/x.opus", "B/x.opus"].map(|f| Ledger::taken(Path::new(f)));
-        Ledger::new(root, root, None).remove(&gone).unwrap();
+        Ledger::new(&at(root), None).remove(&gone).unwrap();
         assert!(root.join("A/._notes.txt").exists());
         assert!(!root.join("B").exists());
     }
@@ -992,7 +1042,8 @@ mod tests {
         std::fs::write(root.join("A/x.opus"), "x").unwrap();
         std::fs::write(root.join("A/x.lrc"), "l").unwrap();
         std::fs::write(root.join("B/x.lrc"), "taken").unwrap();
-        let mut ledger = Ledger::new(root, root, None);
+        let dirs = at(root);
+        let mut ledger = Ledger::new(&dirs, None);
         let moves = [Relocation::new(
             "A/x.opus".into(),
             "B/x.opus".into(),
