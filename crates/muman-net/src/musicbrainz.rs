@@ -370,6 +370,7 @@ impl Client<'_> {
                 ),
                 None => None,
             };
+            let looked = kept("MusicBrainz's release", looked)?;
             if let Ok(mut known) = self.releases.lock() {
                 known.insert(release.id.clone(), looked.clone());
             }

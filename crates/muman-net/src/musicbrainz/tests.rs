@@ -732,3 +732,22 @@ fn a_record_longer_than_any_recording_s_is_not_kept() {
     let e = ask(3 << 20).map(|found| found.is_some());
     assert!(e.is_err(), "kept in the store and in the song's tags");
 }
+
+#[test]
+fn a_release_longer_than_any_record_is_held_no_further() {
+    let recorded = recording(
+        1,
+        "Lantern Weather",
+        354_000,
+        &release(1, "Rooms", "Album", "", ""),
+    );
+    let looked = format!(r#"{{"barcode": "{}"}}"#, "5".repeat(3 << 20));
+    let server = Server::default()
+        .answer("/ws/2/recording/", &recorded)
+        .answer("/ws/2/release/", &looked);
+    let throttle = Throttle::none();
+    let client = client(&server, &throttle);
+    assert!(client.by_id(&mbid("1"), None).is_err());
+    let held = client.releases.lock().unwrap().len();
+    assert_eq!(held, 0, "in memory for the rest of the run");
+}
