@@ -5,13 +5,15 @@ name: Release
 # code is built into archives for each platform and published with its
 # CHANGELOG.md section as the notes. A tag pushed by hand releases the
 # same way, and `workflow_dispatch` builds a tag made before this
-# workflow existed. The tag the workflow pushes starts no second run:
-# GITHUB_TOKEN's pushes never do. Each package manager set up for it
-# then gets the release, from the templates in packaging/; AGENTS.md
-# says how to set each up. A pull request that changes this file or
-# packaging/ builds every archive and installs the Homebrew and AUR
-# packages from them, publishing nothing, so a broken build is found
-# before the release that needs it.
+# workflow existed. Either must be on main, where every commit came
+# through a pull request, and every job takes the commit the tag stood at
+# then, not the tag, which could be moved between two of them. The tag
+# the workflow pushes starts no second run: GITHUB_TOKEN's pushes never
+# do. Each package manager set up for it then gets the release, from the
+# templates in packaging/; AGENTS.md says how to set each up. A pull
+# request that changes this file or packaging/ builds every archive and
+# installs the Homebrew and AUR packages from them, publishing nothing,
+# so a broken build is found before the release that needs it.
 on:
   push:
     branches: [main]
@@ -46,6 +48,8 @@ jobs:
       release: ${{ steps.decide.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - id: decide
         shell: bash
         env:
@@ -78,8 +82,14 @@ jobs:
           fi
           build=$release
           [ "$GITHUB_EVENT_NAME" = pull_request ] && build=true
-          # A pull request builds its own head; a release builds its tag.
-          [ "$release" = true ] && ref="$tag" || ref=""
+          # A pull request builds its own head; a release builds its tag's
+          # commit.
+          ref=""
+          if [ "$release" = true ]; then
+            ref=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+            git merge-base --is-ancestor "$ref" refs/remotes/origin/main \
+              || { echo "::error::$tag is not on main"; exit 1; }
+          fi
           printf 'tag=%s\nref=%s\nbuild=%s\nrelease=%s\n' "$tag" "$ref" "$build" "$release" \
             >> "$GITHUB_OUTPUT"
 
@@ -391,7 +401,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.ref }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
