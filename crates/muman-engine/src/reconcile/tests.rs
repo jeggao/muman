@@ -4615,6 +4615,40 @@ fn copies_that_do_not_decode_are_not_compared_again_nor_with_the_setting_off() {
 }
 
 #[test]
+fn copies_holding_more_audio_than_they_state_are_not_decoded_together() {
+    let h = home();
+    h.fetched("aaaaaaaaaaa");
+    h.fetched("bbbbbbbbbbb");
+    h.songs(COPIES);
+    let fake = infos(&["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+    h.run_plain(&fake, Options::default());
+    let mut state = State::load(&h.dirs.home).unwrap();
+    let measure = |decoded: f64| crate::analysis::Measured {
+        method: muman_media::integrity::METHOD.into(),
+        value: Some(muman_media::integrity::Measure {
+            said: Some(60.0),
+            guessed: false,
+            exact: false,
+            decoded,
+            span: Some((0.0, 60.0)),
+            holes: 0.0,
+            unfinite: 0,
+        }),
+    };
+    let store = Store::scan(&h.dirs).unwrap();
+    let songs = Manifest::load(&h.dirs.home).unwrap().songs;
+    let mut compared = |decoded: f64| {
+        state.gates.clear();
+        for facts in state.facts.values_mut() {
+            facts.audio.as_mut().unwrap().analysis.integrity = Some(measure(decoded));
+        }
+        gate_copies(&fake, &store, &songs, &mut state, &mut Vec::new()).unwrap()
+    };
+    assert!(compared(60.0), "two minutes");
+    assert!(!compared(1365.0), "each states a minute and holds 22");
+}
+
+#[test]
 fn a_source_holding_audio_compared_before_is_not_compared_again() {
     let h = home();
     for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {

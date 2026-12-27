@@ -833,7 +833,8 @@ pub const GATE_SONGS: usize = 2;
 
 /// The most audio, in seconds over all its sources, of a song the gate
 /// compares, and of the songs it compares at a time: 20 minutes, five
-/// copies of a four-minute song.
+/// copies of a four-minute song. Of what each holds ([`Facts::held`]), as
+/// the gate keeps every sample in memory, not of what it states.
 pub const GATE_MOST_S: f64 = 1200.0;
 
 /// Each song's audio sources the gate has not compared together at their
@@ -846,7 +847,7 @@ fn ungated(store: &Store, songs: &[Song], state: &State) -> Vec<(Vec<SourceKey>,
         .filter(|keys| {
             let lengths = keys
                 .iter()
-                .map(|k| state.facts.get(k).and_then(Facts::length));
+                .map(|k| state.facts.get(k).and_then(Facts::held));
             lengths
                 .sum::<Option<f64>>()
                 .is_some_and(|s| s <= GATE_MOST_S)
@@ -897,7 +898,7 @@ pub fn gate_copies<R: Runner, W: Write>(
     let seconds = |keys: &[SourceKey]| -> f64 {
         let lengths = keys
             .iter()
-            .map(|k| state.facts.get(k).and_then(Facts::length));
+            .map(|k| state.facts.get(k).and_then(Facts::held));
         lengths.flatten().sum()
     };
     let (alone, together): (Vec<_>, Vec<_>) =
