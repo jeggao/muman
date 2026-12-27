@@ -455,9 +455,9 @@ fn spacing(l: &mut Lyrics, _: &Context<'_>) {
     l.0 = kept;
 }
 
-/// The letters of one script the lyrics hold, each with its skeleton,
-/// the form Unicode's confusables data gives every letter it looks like.
-type Letters = BTreeMap<Script, Vec<(char, String)>>;
+/// The letters of each script the lyrics hold, by their skeleton, the
+/// form Unicode's confusables data gives every letter it looks like.
+type Letters = BTreeMap<Script, BTreeMap<String, BTreeSet<char>>>;
 
 fn skeleton_of(c: char) -> String {
     skeleton(c.encode_utf8(&mut [0; 4])).collect()
@@ -477,7 +477,9 @@ fn homoglyphs(l: &mut Lyrics, _: &Context<'_>) {
                 letters
                     .entry(script(c))
                     .or_default()
-                    .push((c, skeleton_of(c)));
+                    .entry(skeleton_of(c))
+                    .or_default()
+                    .insert(c);
             }
         }
     }
@@ -540,7 +542,7 @@ fn mend_word(word: &mut [char], line: &BTreeMap<Script, usize>, letters: &Letter
     let Some(main) = main_script(&counts, line) else {
         return;
     };
-    let own = letters.get(&main).map_or(&[][..], Vec::as_slice);
+    let own = letters.get(&main);
     for c in word.iter_mut() {
         if !c.is_alphabetic()
             || script(*c) == main
@@ -552,10 +554,8 @@ fn mend_word(word: &mut [char], line: &BTreeMap<Script, usize>, letters: &Letter
         let prototype = looks.chars().next().filter(|p| {
             looks.chars().count() == 1 && script(*p) == main && skeleton_of(*p) == looks
         });
-        let alike: BTreeSet<char> = own
-            .iter()
-            .filter(|(_, s)| *s == looks)
-            .map(|(o, _)| *o)
+        let alike: BTreeSet<char> = (own.and_then(|own| own.get(&looks)).into_iter().flatten())
+            .copied()
             .chain(prototype)
             .filter(|o| o.is_uppercase() == c.is_uppercase())
             .collect();
@@ -728,15 +728,18 @@ fn commentary(l: &mut Lyrics, ctx: &Context<'_>) {
 /// What a line in sentence case may end with to close its sentence.
 const CLOSES: [char; 10] = ['.', '!', '?', '…', '。', '！', '？', '"', '”', ')'];
 
+/// The first letter of `text`.
+fn opens(text: &str) -> Option<char> {
+    text.chars().find(|c| c.is_alphabetic())
+}
+
 /// Whether `second`, at one time with `first`, is the rest of its line, as
-/// a subtitle wraps one long line in two: `first` opens in capitals and
-/// closes no sentence, and `second` opens in small letters.
+/// a subtitle wraps one long line in two: `first` opens in capitals, as
+/// the caller knows of it, and closes no sentence, and `second` opens in
+/// small letters.
 fn continues(first: &str, second: &str) -> bool {
-    let opens = |s: &str| s.chars().find(|c| c.is_alphabetic());
-    let first = first.trim();
-    opens(first).is_some_and(char::is_uppercase)
-        && first.chars().last().is_some_and(|c| !CLOSES.contains(&c))
-        && opens(second).is_some_and(char::is_lowercase)
+    let last = first.trim_end().chars().last();
+    last.is_some_and(|c| !CLOSES.contains(&c)) && opens(second).is_some_and(char::is_lowercase)
 }
 
 /// A subtitle's line wrapped in two at one time joined again, as `"Why
@@ -746,33 +749,35 @@ fn wrapped(l: &mut Lyrics, ctx: &Context<'_>) {
     if !ctx.subtitle {
         return;
     }
-    let mut i = 0;
-    while i + 1 < l.0.len() {
-        let joined = match (&l.0[i], &l.0[i + 1]) {
-            (
-                Line::Timed {
-                    ms: a, text: first, ..
-                },
-                Line::Timed {
-                    ms: b,
-                    text: second,
-                    ..
-                },
-            ) if a == b && a.len() == 1 && continues(first, second) => {
-                Some(format!("{} {}", first.trim_end(), second.trim_start()))
-            }
-            _ => None,
-        };
-        match joined {
-            Some(text) => {
-                if let Line::Timed { text: t, .. } = &mut l.0[i] {
-                    *t = text;
-                }
-                l.0.remove(i + 1);
-            }
-            None => i += 1,
+    let mut kept: Vec<Line> = Vec::with_capacity(l.0.len());
+    // Whether the last line kept opens in capitals, as it still does once
+    // another is joined to it.
+    let mut capital = false;
+    for line in l.0.drain(..) {
+        if let (
+            true,
+            Some(Line::Timed {
+                ms: a, text: first, ..
+            }),
+            Line::Timed {
+                ms: b,
+                text: second,
+                ..
+            },
+        ) = (capital, kept.last_mut(), &line)
+            && a == b
+            && a.len() == 1
+            && continues(first, second)
+        {
+            first.truncate(first.trim_end().len());
+            first.push(' ');
+            first.push_str(second.trim_start());
+            continue;
         }
+        capital = opens(line.text()).is_some_and(char::is_uppercase);
+        kept.push(line);
     }
+    l.0 = kept;
 }
 
 /// What a line of words is among the rest.
@@ -823,37 +828,53 @@ fn split_all<'t>(text: &'t str, seps: &[&str]) -> Vec<&'t str> {
         .collect()
 }
 
-impl Context<'_> {
+/// The song's title and artists as its lyrics' lines are held against
+/// them, normalized once for all the lines.
+struct Named {
+    /// The title, and it without the artists it credits.
+    titles: [String; 2],
+    artists: BTreeSet<String>,
+}
+
+impl Named {
+    fn of(ctx: &Context<'_>) -> Self {
+        let title = ctx.title.unwrap_or_default();
+        Self {
+            titles: [normalize(title), normalize(without_credits(title))],
+            artists: ctx.artists.iter().map(|a| normalize(a)).collect(),
+        }
+    }
+
     fn is_title(&self, text: &str) -> bool {
         let n = normalize(text);
-        !n.is_empty()
-            && self
-                .title
-                .is_some_and(|t| n == normalize(t) || n == normalize(without_credits(t)))
+        !n.is_empty() && self.titles.contains(&n)
     }
 
     /// Whether `text` names the song's artists and nothing else.
     fn is_artist(&self, text: &str) -> bool {
-        let names: Vec<String> = self.artists.iter().map(|a| normalize(a)).collect();
         let parts = split_all(text, &ARTIST_SEPARATORS);
         !parts.is_empty()
             && parts.iter().all(|p| {
                 let n = normalize(p);
-                !n.is_empty() && names.contains(&n)
+                !n.is_empty() && self.artists.contains(&n)
             })
     }
 
-    /// Whether `text` names the title and the artist, as `Title - Artist`.
+    /// Whether one part of `text` names the title and another the artist,
+    /// as `Title - Artist`: of either, two parts are enough to tell, so a
+    /// line of thousands that each name the title reads in one pass.
     fn is_title_and_artist(&self, text: &str) -> bool {
         let parts = split_all(text, &HEADING_SEPARATORS);
-        parts.len() >= 2
-            && parts.iter().enumerate().any(|(i, p)| {
-                self.is_title(p)
-                    && parts
-                        .iter()
-                        .enumerate()
-                        .any(|(j, q)| i != j && self.is_artist(q))
-            })
+        let two = |named: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            (parts.iter().enumerate())
+                .filter(|(_, p)| named(p))
+                .map(|(i, _)| i)
+                .take(2)
+                .collect()
+        };
+        let titles = two(&|p| self.is_title(p));
+        !titles.is_empty()
+            && (two(&|p| self.is_artist(p)).iter()).any(|j| titles.iter().any(|i| i != j))
     }
 }
 
@@ -877,14 +898,18 @@ fn classify(words: &[(usize, String)], ctx: &Context<'_>) -> Vec<Is> {
             kinds[i] = Is::Credit;
         }
     }
+    let song = Named::of(ctx);
     let opening = |w: &str| {
-        ctx.is_title_and_artist(w) || ctx.is_artist(w) || ctx.is_title(w) || unquoted(w).is_some()
+        song.is_title_and_artist(w)
+            || song.is_artist(w)
+            || song.is_title(w)
+            || unquoted(w).is_some()
     };
-    let closing = |w: &str| ctx.is_title_and_artist(w) || ctx.is_artist(w);
+    let closing = |w: &str| song.is_title_and_artist(w) || song.is_artist(w);
     let strong = |w: &str| {
-        ctx.is_title_and_artist(w)
-            || ctx.is_artist(w)
-            || unquoted(w).is_some_and(|q| ctx.is_title(q))
+        song.is_title_and_artist(w)
+            || song.is_artist(w)
+            || unquoted(w).is_some_and(|q| song.is_title(q))
     };
     for (range, shaped) in [
         (

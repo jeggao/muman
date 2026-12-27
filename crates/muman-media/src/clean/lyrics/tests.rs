@@ -393,3 +393,31 @@ fn a_subtitle_loses_its_notes_and_sounds_and_joins_its_wrapped_lines() {
         "two lines in small letters may be two lines sung"
     );
 }
+
+#[test]
+fn a_line_naming_the_title_again_and_again_is_read_in_one_pass() {
+    let line = vec!["Paper Comets"; 20_000].join(" / ");
+    let sung = format!("{line}\nLantern weather\n");
+    assert_eq!(run(&sung), sung, "no part of it names the artist");
+    let heading = format!("{line} - Marlo Venn\nLantern weather\n");
+    assert_eq!(run(&heading), "Lantern weather\n");
+}
+
+#[test]
+fn a_line_wrapped_over_many_is_joined_in_one_pass() {
+    let n = 200_000;
+    let text = format!("[00:01.00]Paper\n{}", "[00:01.00]comets \n".repeat(n));
+    let joined = only("lyrics.structure.wrapped", &text, &subtitle()).text;
+    assert_eq!(
+        joined.len(),
+        "[00:01.00]Paper".len() + n * " comets".len() + 2
+    );
+}
+
+#[test]
+fn a_word_of_two_scripts_is_mended_in_one_pass_however_many_letters_the_lyrics_hold() {
+    let every: String = ('\u{4E00}'..'\u{9000}').collect();
+    let word = format!("{}{}", "水".repeat(61_000), "а".repeat(60_000));
+    let text = format!("{every}\n{word}\n");
+    assert_eq!(only("lyrics.tidy.homoglyphs", &text, &song()).text, text);
+}
