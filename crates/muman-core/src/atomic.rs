@@ -290,6 +290,28 @@ pub fn remove(path: &Path) -> io::Result<()> {
     retry(|| std::fs::remove_file(path))
 }
 
+/// The lock file at `path`, open to write, made where `make` and none is
+/// there. A link or a pipe there is refused: a home unpacked from an
+/// archive may hold either, and so may a scratch folder another user made
+/// in the system's temporary folder, and to open one would make a file
+/// where the link leads, or wait for a reader of the pipe for good.
+fn lock_file(path: &Path, make: bool) -> io::Result<File> {
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other(format!(
+            "{} is no regular file",
+            path.display()
+        )));
+    }
+    let mut options = File::options();
+    options.write(true).create(make).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK,
+    );
+    options.open(path)
+}
+
 /// An exclusive lock on a folder, held until dropped.
 #[derive(Debug)]
 pub struct Lock {
@@ -351,9 +373,7 @@ impl Lock {
     /// [`Lock::runs`]; taking nothing.
     #[must_use]
     pub fn busy(home: &Path) -> bool {
-        File::options()
-            .write(true)
-            .open(home.join(RUNS_LOCK_FILE))
+        lock_file(&home.join(RUNS_LOCK_FILE), false)
             .is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
     }
 
@@ -395,12 +415,7 @@ impl Lock {
     fn at(path: &Path, dir: &Path) -> Result<Self> {
         let mut opened = None;
         retry(|| {
-            let writing = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(path);
-            opened = Some(match writing {
+            opened = Some(match lock_file(path, true) {
                 Err(e) if unwritable(&e) && path.is_file() => File::open(path)?,
                 writing => writing?,
             });
@@ -550,7 +565,7 @@ pub fn clear_scratch(parent: &Path) {
         if !ours || !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let Ok(lock) = File::options().write(true).open(path.join(LOCK_FILE)) else {
+        let Ok(lock) = lock_file(&path.join(LOCK_FILE), false) else {
             let settled = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -703,6 +718,54 @@ mod tests {
             assert_eq!(std::fs::read(&kept).unwrap(), b"a server's");
             assert!(kept.symlink_metadata().unwrap().is_file(), "{file}");
         }
+    }
+
+    /// Whether `run` ends within a few seconds.
+    #[cfg(unix)]
+    fn ends(run: impl FnOnce() + Send + 'static) -> bool {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run();
+            let _ = done.send(());
+        });
+        ended.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_at_a_lock_s_name_holds_no_run_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = |folder: &str, name: &str| {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(folder.join(name))
+                .status();
+            made.is_ok_and(|s| s.success())
+        };
+        if !pipe(".muman-scratch-planted", LOCK_FILE) || !pipe("home", RUNS_LOCK_FILE) {
+            return;
+        }
+        let parent = dir.path().to_path_buf();
+        assert!(ends(move || drop(Scratch::within(&parent))), "scratch");
+        let home = dir.path().join("home");
+        assert!(ends(move || drop(Lock::runs(&home))), "runs");
+        let home = dir.path().join("home");
+        assert!(ends(move || assert!(!Lock::busy(&home))), "busy");
+    }
+
+    #[test]
+    fn a_lock_is_made_through_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        if !crate::testing::link(&elsewhere, &home.join(LOCK_FILE)) {
+            return;
+        }
+        let e = Lock::folder(&home).err();
+        assert!(!elsewhere.exists(), "a file made where the link leads");
+        assert!(format!("{:#}", e.unwrap()).contains("locking"));
     }
 
     #[cfg(unix)]
