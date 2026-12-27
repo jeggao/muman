@@ -144,6 +144,7 @@ pub(crate) fn fetch_missing<R: Runner, W: Write>(
     if job.offline {
         return Ok(true);
     }
+    crate::trust::still(&job.trusted, manifest)?;
     let mut state = State::load(&job.dirs.home)?;
     let base = state.caches();
     let root = job.dirs.torrent();
@@ -340,6 +341,7 @@ pub(crate) fn network<R: Runner, W: Write, T>(
     step: impl FnOnce(&mut Acquire<'_, R, W>) -> Result<(bool, T)>,
 ) -> Result<(bool, T)> {
     let manifest = Manifest::load(&job.dirs.home)?;
+    crate::trust::still(&job.trusted, &manifest)?;
     let state = State::load(&job.dirs.home)?;
     let store = Store::scan(&job.dirs)?;
     let temp = atomic::Scratch::new()?;

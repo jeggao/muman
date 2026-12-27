@@ -158,6 +158,8 @@ pub struct Job {
     /// Trust the commands and servers the song list sets without asking
     /// ([`trust`]).
     pub trust: bool,
+    /// What the user trusted of the song list, which the run is held to.
+    pub trusted: trust::Trusted,
     /// The run whose hook runs this one, if one does.
     pub hooked: Option<Hooked>,
 }
@@ -196,6 +198,7 @@ impl Job {
             progress: cli.progress,
             offline: cli.offline,
             trust: cli.trust,
+            trusted: trust::Trusted::default(),
             hooked: None,
         }
     }
@@ -386,9 +389,14 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
         }
     }
     if traits.gated {
-        let held = trust::held_in(&dirs.home)?;
+        let held = trust::held_in(dirs)?;
         if !trust::gate(dirs, &held, job.trust, change::reborrow(&mut prompter), out)? {
             return Ok(true);
+        }
+        let asked = !held.is_empty();
+        job.trusted.keep(held);
+        if asked {
+            trust::within(&job.trusted, &trust::held_in(dirs)?)?;
         }
     }
     // yt-dlp is found when a run first fetches; a library made from
@@ -582,6 +590,7 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
             if !trust::gate(dirs, &held, job.trust, prompter, out)? {
                 return Ok(true);
             }
+            job.trusted.keep(held);
             let mut undone = {
                 let _lock = Lock::folder(&dirs.home)?;
                 let _library = Lock::library(&dirs.library, dirs.lock_folder()?)?;
@@ -809,8 +818,8 @@ pub(crate) fn reconcile_now<R: Runner, W: Write>(
     Ok(synced.ok)
 }
 
-/// Run the hooks `due` names, once the command has let go of the home; a
-/// muman a hook started runs none.
+/// Run the hooks `due` names, once the command has let go of the home,
+/// each the user trusted; a muman a hook started runs none.
 pub(crate) fn run_hooks<R: Runner, W: Write>(
     job: &Job,
     runner: &R,
@@ -820,6 +829,8 @@ pub(crate) fn run_hooks<R: Runner, W: Write>(
     if job.hooked.is_some() {
         return Ok(());
     }
+    let mut due = due.clone();
+    trust::hold_hooks(&job.trusted, &mut due);
     due.run(runner, &job.dirs.home, out)
 }
 

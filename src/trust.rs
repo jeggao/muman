@@ -24,6 +24,13 @@
 //! muman kept without a key are none, and the list is asked about. Where
 //! no key can be kept, it is asked about each time.
 //!
+//! A run is held to what the list set as the user was asked
+//! ([`Trusted`]). In a home shared with someone else, as through a synced
+//! folder, the list may change while the question stands on the terminal
+//! or during a long `sync`, so it is read again once the user answers, a
+//! step that fetches refuses a list setting more ([`still`]), and a hook
+//! set since is not run ([`hold_hooks`]).
+//!
 //! Each such setting is recorded by its name and a digest of its value as
 //! read, so the file's formatting and comments, the order of its keys, a
 //! setting [`crate::migrate`] renames and every song leave the record as
@@ -31,12 +38,12 @@
 //! [`crate::migrate::HISTORY`] records an edition had, is none of them: a
 //! new home's list holds nothing to trust, nor does one `sync
 //! --update-defaults` moved, nor the new home's list `undo` puts back.
-//! `[library] path` is none either: it places only the audio and lyrics
-//! muman writes, and muman deletes only files it wrote; but a hook that
-//! takes it as `{library}` is recorded with it, where a shell reading
-//! that word could act on the path. The servers a
-//! song's sources and a torrent's trackers name are what a sync fetches
-//! from, songs rather than settings; the docs say so.
+//! `[library] path` is none either, as it only places the audio, covers
+//! and lyrics muman writes, and muman deletes only files it wrote; but a
+//! hook that takes it as `{library}` is recorded with it, where a shell
+//! reading that word could act on the path. The servers a song's sources and a
+//! torrent's trackers name are what a sync fetches from, songs rather
+//! than settings; the docs say so.
 //!
 //! The list is trusted while each such setting it holds is recorded with
 //! the value it holds now. One taken out needs no trust, and the record
@@ -66,7 +73,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -74,6 +81,8 @@ use sha2::{Digest as _, Sha256};
 use toml_edit::DocumentMut;
 
 use crate::dirs::Dirs;
+use crate::hooks::Due;
+use crate::manifest::Manifest;
 use crate::mark::Key;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
@@ -116,11 +125,11 @@ impl Held {
     }
 }
 
-/// What the song list in `home` holds that runs a program or reaches a
-/// server; a new home's list when it has none.
-pub fn held_in(home: &Path) -> Result<Vec<Held>> {
-    let file = home.join(crate::dirs::MANIFEST);
-    let text = crate::manifest::text_in(home)?.unwrap_or_else(|| crate::manifest::NEW.into());
+/// What the song list in the home of `dirs` holds that runs a program or
+/// reaches a server; a new home's list when it has none.
+pub fn held_in(dirs: &Dirs) -> Result<Vec<Held>> {
+    let file = dirs.manifest();
+    let text = crate::manifest::text_in(&dirs.home)?.unwrap_or_else(|| crate::manifest::NEW.into());
     let doc: DocumentMut = text
         .trim_start_matches('\u{feff}')
         .parse()
@@ -147,19 +156,14 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
     let mut held = Vec::new();
     // A refused hook never runs, so there is nothing of it to trust.
     let hooks = crate::hooks::read(doc);
-    for (n, hook) in hooks
+    for (n, run) in hooks
         .iter()
         .enumerate()
         .filter(|(_, h)| h.refused.is_none())
+        .map(|(n, h)| (n, &h.run))
     {
-        let on = canonical(&json!("changed"));
-        let library = library_in(&hook.run, settings.library.path.as_deref());
-        let run = |run: &[String]| format!("on = {on}, run = {}{library}", canonical(&json!(run)));
-        held.push(Held::new(
-            format!("[[hook]] {}", n + 1),
-            &run(&hook.run),
-            run(&words(&hook.run, &[])),
-        ));
+        held.push(hook(n, run));
+        held.extend(library_in(n, run, settings.library.path.as_deref()));
     }
     let (tools, default) = (&settings.tools, &defaults.tools);
     for (name, program, default) in [
@@ -299,17 +303,25 @@ fn frank(word: &str, shown: &str) -> String {
     }
 }
 
-/// What a hook's words say of the library folder the song list sets,
-/// `path`: nothing, unless a word takes it as `{library}` and a shell or
-/// another program reading that word as code could act on it.
-fn library_in(run: &[String], path: Option<&str>) -> String {
+/// The song list's hook `n`, from 0, running `run`.
+fn hook(n: usize, run: &[String]) -> Held {
+    let of = |run: &[String]| format!("on = \"changed\", run = {}", canonical(&json!(run)));
+    Held::new(
+        format!("[[hook]] {}", n + 1),
+        &of(run),
+        of(&words(run, &[])),
+    )
+}
+
+/// The library folder the song list sets, `path`, as hook `n` running
+/// `run` is given it: nothing, unless a word takes it as `{library}` and
+/// a shell or another program reading that word as code could act on it.
+fn library_in(n: usize, run: &[String], path: Option<&str>) -> Option<Held> {
     let plain = |c: char| c.is_alphanumeric() || "/\\:._-~".contains(c);
-    match path {
-        Some(path) if run.iter().any(|w| w.contains("{library}")) && !path.chars().all(plain) => {
-            format!(", {{library}} = {}", canonical(&json!(path)))
-        }
-        _ => String::new(),
-    }
+    let path = path.filter(|p| !p.chars().all(plain))?;
+    let text = canonical(&json!(path));
+    let taken = run.iter().any(|w| w.contains("{library}"));
+    taken.then(|| Held::new(format!("[[hook]] {} {{library}}", n + 1), &text, text.clone()))
 }
 
 /// `text`, a TOML value, as JSON.
@@ -346,6 +358,55 @@ fn escaped(text: &str) -> String {
         }
         out
     })
+}
+
+/// What the song list set as the user was last asked about it, which is
+/// all this run may use: the list may change while the question stands,
+/// or while a long run fetches, in a home shared with someone else.
+#[derive(Debug, Default)]
+pub struct Trusted(Mutex<Vec<Held>>);
+
+impl Trusted {
+    /// Hold the run to `held` from here on.
+    pub fn keep(&self, held: Vec<Held>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = held;
+    }
+
+    fn has(&self, h: &Held) -> bool {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter()
+            .any(|t| t.name == h.name && t.digest == h.digest)
+    }
+}
+
+/// Refuse `manifest`, the song list as a step of a run reads it, where it
+/// sets anything `trusted` lacks.
+pub fn still(trusted: &Trusted, manifest: &Manifest) -> Result<()> {
+    let held = held_of(manifest.text().unwrap_or(crate::manifest::NEW))?;
+    within(trusted, &held)
+}
+
+/// Refuse a song list setting `held` where `trusted` lacks any of it.
+pub fn within(trusted: &Trusted, held: &[Held]) -> Result<()> {
+    match held.iter().find(|h| !trusted.has(h)) {
+        None => Ok(()),
+        Some(h) => Err(crate::errors::Refused(format!(
+            "The song list changed while muman ran, and its {} is not trusted; the next command \
+             asks about it",
+            escaped(&h.name)
+        ))
+        .into()),
+    }
+}
+
+/// `due` with each hook `trusted` lacks refused: one the song list set
+/// after the user was asked.
+pub fn hold_hooks(trusted: &Trusted, due: &mut Due) {
+    due.refuse(|n, due| {
+        (!trusted.has(&hook(n, &due.run))).then(|| {
+            "the song list set it after you were asked what to trust; the next command asks".into()
+        })
+    });
 }
 
 /// Go on only once the user trusts what `held`, the song list's, sets:
@@ -563,7 +624,7 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         let given = held_of(&list("\"/srv/tunes\"", "{library}")).unwrap();
         let other = held_of(&list("\"/srv/$(touch y)\"", "{library}")).unwrap();
         assert_ne!(given, other);
-        assert!(other[0].shown.contains("$(touch y)"), "{}", other[0].shown);
+        assert!(other[1].shown.contains("$(touch y)"), "{}", other[1].shown);
         assert_eq!(
             held_of(&list("\"/srv/$(touch y)\"", "$MUMAN_LIBRARY")).unwrap(),
             held_of(&list("\"/srv/tunes\"", "$MUMAN_LIBRARY")).unwrap(),

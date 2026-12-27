@@ -143,6 +143,14 @@ impl Due {
         self.removed += later.removed;
     }
 
+    /// Refuse each hook, by its place from 0, that `why` gives a reason
+    /// for and that is not refused already.
+    pub fn refuse(&mut self, why: impl Fn(usize, &Hook) -> Option<String>) {
+        for (n, hook) in self.hooks.iter_mut().enumerate() {
+            hook.refused = hook.refused.take().or_else(|| why(n, hook));
+        }
+    }
+
     /// Whether any run changed a file.
     #[must_use]
     pub fn changed(&self) -> bool {

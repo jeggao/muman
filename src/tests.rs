@@ -58,7 +58,7 @@ impl Setup {
             library: self.dir.path().join("lib"),
             locks: Some(self.dir.path().to_path_buf()),
             own: Some(self.dir.path().join("own")),
-        };
+            };
         job
     }
 
@@ -8245,6 +8245,129 @@ fn undo_putting_back_a_hook_taken_out_asks_again() {
     s.trusting(&flacs(), &["--trust", "undo", "-y"], None)
         .unwrap();
     assert!(std::fs::read_to_string(&songs).unwrap().contains(hook));
+}
+
+/// Someone else writes `text` over the song list `songs` meanwhile: as a
+/// question is answered yes, or as ffprobe first reads a file.
+struct Meanwhile {
+    fake: Fake,
+    songs: PathBuf,
+    text: String,
+}
+
+impl Meanwhile {
+    fn write(&self) {
+        std::fs::write(&self.songs, &self.text).unwrap();
+    }
+}
+
+impl Runner for Meanwhile {
+    fn run(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<()> {
+        self.fake.run(cmd)
+    }
+
+    fn output(&self, cmd: &[std::ffi::OsString]) -> anyhow::Result<Vec<u8>> {
+        if cmd.first().is_some_and(|p| p == "ffprobe") {
+            self.write();
+        }
+        self.fake.output(cmd)
+    }
+
+    fn stream(
+        &self,
+        cmd: &[std::ffi::OsString],
+        on_line: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> anyhow::Result<bool> {
+        self.fake.stream(cmd, on_line)
+    }
+}
+
+impl Prompter for Meanwhile {
+    fn ask(&mut self, _: &str) -> std::io::Result<bool> {
+        self.write();
+        Ok(true)
+    }
+
+    fn choose(&mut self, _: &str, _: &[String], _: &[usize]) -> std::io::Result<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
+    fn select(&mut self, _: &str, _: &[String]) -> std::io::Result<Option<usize>> {
+        Ok(None)
+    }
+
+    fn text(&mut self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn text_with(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: crate::ui::Check,
+    ) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// A home whose song list sets a hook, and the runner and prompter that
+/// change that hook meanwhile.
+fn changed_meanwhile(s: &Setup) -> Meanwhile {
+    s.file("home/sources/manual/a.flac");
+    let songs = s.dir.path().join("home/songs.toml");
+    std::fs::write(&songs, HOOKED).unwrap();
+    Meanwhile {
+        fake: flacs(),
+        songs,
+        text: HOOKED.replace("\"mpc\", \"update\"", "\"other\""),
+    }
+}
+
+#[test]
+fn a_song_list_changed_while_it_is_asked_about_is_refused() {
+    let s = Setup::new();
+    let (mut answering, fake) = (changed_meanwhile(&s), flacs());
+    let went = run_with(
+        &s.job(&["--offline", "sync"]),
+        &fake,
+        &Server::default(),
+        Some(&mut answering),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    assert!(!fake.ran("other"), "a hook no one was asked about ran");
+    let e = went.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+}
+
+#[test]
+fn a_hook_set_while_muman_runs_is_not_run() {
+    let s = Setup::new();
+    let meanwhile = changed_meanwhile(&s);
+    let (ok, text) = s.run(&meanwhile, &["--offline", "--trust", "sync"]);
+    assert!(ok, "{text}");
+    assert!(!meanwhile.fake.ran("other"), "{text}");
+    assert!(
+        text.contains("Hook 1 not run: the song list set it after"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_step_that_fetches_refuses_a_song_list_changed_since_it_was_trusted() {
+    let s = Setup::new();
+    let meanwhile = changed_meanwhile(&s);
+    let went = run_with(
+        &s.job(&["--trust", "sync"]),
+        &meanwhile,
+        &Server::default(),
+        None,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    let e = went.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
 }
 
 #[test]
