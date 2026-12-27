@@ -45,7 +45,7 @@
 //! breaks one is refused whole, as libtorrent refuses it. A piece is
 //! checked by reading it a chunk at a time, never whole, so a long piece
 //! costs time, not memory, and once for all the files that share it
-//! ([`whole`]).
+//! ([`whole`]). Nor does it hold more values than libtorrent reads.
 //!
 //! Of a torrent's files, muman fetches its songs and what they bring
 //! ([`selected`]): each `.lrc` and picture named as a song file is, and
@@ -83,6 +83,11 @@ pub const V2_HEX: usize = 64;
 /// How deep a bencoded value may nest: a real torrent's file tree is a
 /// few folders deep, and a hostile one must not exhaust the stack.
 const MAX_DEPTH: usize = 64;
+
+/// The most values a torrent's metainfo may hold, libtorrent's own limit:
+/// an empty string takes two bytes of the file and dozens in memory, so a
+/// file within [`crate::given::MOST_READ`] could still fill it.
+const MOST_VALUES: usize = 3_000_000;
 
 /// The longest piece read: libtorrent's, 2^15 - 1 blocks of 16 KiB.
 const MAX_PIECE: u64 = ((1 << 15) - 1) * V2_MIN_PIECE;
@@ -155,7 +160,9 @@ impl Metainfo {
     /// Read a `.torrent` file's bytes.
     #[deny(clippy::arithmetic_side_effects)]
     pub fn read(bytes: &[u8]) -> Result<Self> {
-        let (top, rest) = parse(bytes, 0).context("not a torrent: its bencoding does not read")?;
+        let mut left = MOST_VALUES;
+        let (top, rest) =
+            parse(bytes, 0, &mut left).context("not a torrent: its bencoding does not read")?;
         ensure!(rest.is_empty(), "not a torrent: bytes follow its metainfo");
         let Value::Dict(top, _) = top else {
             bail!("not a torrent: its metainfo is no dictionary");
@@ -901,9 +908,13 @@ fn text(dict: &[(&[u8], Value<'_>)], key: &str) -> Option<String> {
         .and_then(Value::text)
 }
 
-/// One bencoded value at the start of `bytes`, and what follows it.
-fn parse(bytes: &[u8], depth: usize) -> Result<(Value<'_>, &[u8])> {
+/// One bencoded value at the start of `bytes`, and what follows it,
+/// `left` the values it may still hold.
+fn parse<'a>(bytes: &'a [u8], depth: usize, left: &mut usize) -> Result<(Value<'a>, &'a [u8])> {
     ensure!(depth < MAX_DEPTH, "nested too deep");
+    *left = left
+        .checked_sub(1)
+        .with_context(|| format!("it holds more values than {MOST_VALUES}"))?;
     match bytes.first() {
         Some(b'i') => {
             let end = bytes
@@ -917,7 +928,7 @@ fn parse(bytes: &[u8], depth: usize) -> Result<(Value<'_>, &[u8])> {
             let mut rest = &bytes[1..];
             let mut items = Vec::new();
             while rest.first() != Some(&b'e') {
-                let (item, after) = parse(rest, depth + 1)?;
+                let (item, after) = parse(rest, depth + 1, left)?;
                 items.push(item);
                 rest = after;
             }
@@ -927,10 +938,10 @@ fn parse(bytes: &[u8], depth: usize) -> Result<(Value<'_>, &[u8])> {
             let mut rest = &bytes[1..];
             let mut entries = Vec::new();
             while rest.first() != Some(&b'e') {
-                let (Value::Bytes(key), after) = parse(rest, depth + 1)? else {
+                let (Value::Bytes(key), after) = parse(rest, depth + 1, left)? else {
                     bail!("a dictionary key that is no string");
                 };
-                let (value, after) = parse(after, depth + 1)?;
+                let (value, after) = parse(after, depth + 1, left)?;
                 entries.push((key, value));
                 rest = after;
             }

@@ -725,3 +725,18 @@ fn a_piece_many_files_share_is_read_once() {
         "each file opened once for their one piece"
     );
 }
+
+#[test]
+fn a_torrent_of_more_values_than_any_real_one_holds_is_refused() {
+    let (bytes, _) = torrent(album_v1(), &[]);
+    let with = |values: usize| {
+        let mut crafted = bytes[..bytes.len() - 1].to_vec();
+        crafted.extend(b"1:xl");
+        crafted.extend(b"0:".repeat(values));
+        crafted.extend(b"ee");
+        Metainfo::read(&crafted)
+    };
+    assert!(with(1000).is_ok());
+    let refused = format!("{:#}", with(3_000_000).unwrap_err());
+    assert!(refused.contains("more values"), "{refused}");
+}
