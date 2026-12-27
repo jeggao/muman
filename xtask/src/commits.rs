@@ -31,6 +31,8 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 
+use crate::comments::report::escape;
+
 const MAX_SUBJECT: usize = 72;
 const MAX_BODY_LINE: usize = 72;
 
@@ -100,12 +102,7 @@ pub fn run(
             }
             let severity = severity.as_str();
             if annotations {
-                println!(
-                    "::{severity} title=commits/{}::{}: {}",
-                    p.rule,
-                    commit.name,
-                    p.message.replace('\n', "%0A")
-                );
+                println!("{}", annotation(severity, &commit.name, &p));
             } else {
                 println!("{}: {severity}[{}]: {}", commit.name, p.rule, p.message);
             }
@@ -118,6 +115,15 @@ pub fn run(
         );
     }
     Ok(errors)
+}
+
+/// `p`, of the commit `name`, as a GitHub Actions annotation.
+fn annotation(severity: &str, name: &str, p: &Problem) -> String {
+    format!(
+        "::{severity} title=commits/{}::{name}: {}",
+        p.rule,
+        escape(&p.message)
+    )
 }
 
 /// The commits of `base..HEAD`, merges left out, or HEAD alone.
@@ -278,6 +284,28 @@ mod tests {
                    Co-Authored-By: Someone <someone@example.com>\n\
                    Claude-Session: https://example.com/session/a-long-identifier-that-runs-past-the-limit\n";
         assert_eq!(rules(msg), [] as [&str; 0]);
+    }
+
+    /// The runner ends a line at a lone carriage return too, and takes a
+    /// line that opens with `::` for a command.
+    #[test]
+    fn a_message_cannot_open_a_workflow_command_of_its_own() {
+        let problems = check(&Commit {
+            name: "abc1234".into(),
+            author: "Someone".into(),
+            message: "Tune\r::error::50%0Aforged\n\nWhy.\n".into(),
+        });
+        let printed: Vec<String> = problems
+            .iter()
+            .map(|p| annotation("warning", "abc1234", p))
+            .collect();
+        assert_eq!(
+            printed,
+            [
+                "::warning title=commits/subject-form::abc1234: `Tune%0D::error::50%250Aforged` \
+              does not read `<scope>: <imperative summary>`, lowercase"
+            ]
+        );
     }
 
     #[test]

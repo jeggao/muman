@@ -3,7 +3,7 @@
 
 mod diff;
 pub(crate) mod parse;
-mod report;
+pub(crate) mod report;
 mod rules;
 
 use std::io::Write;
