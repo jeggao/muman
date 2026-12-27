@@ -1634,36 +1634,22 @@ pub fn refetch(
             refetched.waiting += 1;
             continue;
         }
-        // Another song's record, answered in place of this one, stays as kept.
-        let lacks = |other: &str| {
-            !store.has(&SourceKey::Remote {
-                site: site.clone(),
-                id: other.to_string(),
-            })
-        };
         let kept = match site.as_str() {
             LRCLIB => id
                 .parse::<u64>()
                 .context("not a record ID")
                 .and_then(|id| lrclib.by_id(id))
                 .and_then(|r| {
-                    let Some(r) = r else { return Ok(None) };
-                    let id = r.id.to_string();
-                    if lacks(&id) {
-                        lrclib::keep(&dirs.lrclib(), &r)?;
-                    }
-                    Ok(Some(id))
+                    let id = |r: &Record| r.id.to_string();
+                    kept_as(&store, site, r, id, |r| lrclib::keep(&dirs.lrclib(), r))
                 }),
             MUSICBRAINZ => Mbid::parse(id)
                 .context("not a record ID")
                 .and_then(|id| musicbrainz.by_id(&id, album_of_record(&key).as_deref()))
                 .and_then(|r| {
-                    let Some(r) = r else { return Ok(None) };
-                    let id = r.id.to_string();
-                    if lacks(&id) {
-                        musicbrainz::keep(&dirs.musicbrainz(), &r)?;
-                    }
-                    Ok(Some(id))
+                    let id = |r: &musicbrainz::Record| r.id.to_string();
+                    let folder = dirs.musicbrainz();
+                    kept_as(&store, site, r, id, |r| musicbrainz::keep(&folder, r))
                 }),
             COVERART => Mbid::parse(id)
                 .context("not a record ID")
@@ -1694,6 +1680,30 @@ pub fn refetch(
     }
     list_in_place(&dirs.home, &refetched.moved, run)?;
     Ok(refetched)
+}
+
+/// The ID, by `id`, of the record of `site` a service answered, kept by
+/// `keep` unless the store holds one by that ID: another song's, which
+/// stays as kept.
+fn kept_as<T>(
+    store: &Store,
+    site: &str,
+    answered: Option<T>,
+    id: impl Fn(&T) -> String,
+    keep: impl FnOnce(&T) -> Result<PathBuf>,
+) -> Result<Option<String>> {
+    let Some(record) = answered else {
+        return Ok(None);
+    };
+    let id = id(&record);
+    let key = SourceKey::Remote {
+        site: site.to_string(),
+        id: id.clone(),
+    };
+    if !store.has(&key) {
+        keep(&record)?;
+    }
+    Ok(Some(id))
 }
 
 /// Each record of `moved` listed under its new key in place of its old
