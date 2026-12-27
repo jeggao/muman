@@ -11,7 +11,10 @@
 //! line ends, ends the cue before it and begins none. Times are whole
 //! milliseconds and lines end with LF alone, so one plan writes the same
 //! bytes on every system. Lyrics whose lines carry no times make no cues,
-//! and no WebVTT or SubRip file.
+//! and no WebVTT or SubRip file. A line's words are written again at each
+//! of its times, a few bytes each, so a line of a thousand times and a
+//! long text would fill the disk from a small file: past `MOST_SUNG`
+//! bytes of words, far more than a song sings, no more are written.
 //!
 //! WebVTT keeps a word's time, as `<00:00:12.300>`, where it falls inside
 //! its cue after the word before it, and escapes `&`, `<` and `>` in what
@@ -60,6 +63,9 @@ impl LyricsFormat {
 /// How long the last cue lasts where the song's length is not known or
 /// not after it.
 const LAST_CUE_MS: i64 = 4000;
+
+/// The most bytes of words written, as the module says.
+const MOST_SUNG: usize = 16 << 20;
 
 /// `lrc` written as `format`, with the word times `words` keeps, the last
 /// cue ending at `end_ms`; none where `format` needs times `lrc` has not.
@@ -120,13 +126,19 @@ struct Cue {
 /// the line before it.
 fn timed(lrc: &str) -> Vec<(i64, String)> {
     let mut sung: Vec<(i64, usize, String)> = Vec::new();
+    let mut room = MOST_SUNG;
     for (n, line) in lrc.lines().enumerate() {
         let opened = opened(line.trim());
         if opened.damaged {
             continue;
         }
+        let words = opened.rest.trim();
         for ms in opened.times {
-            sung.push((ms, n, opened.rest.trim().to_string()));
+            let Some(left) = room.checked_sub(words.len()) else {
+                break;
+            };
+            room = left;
+            sung.push((ms, n, words.to_string()));
         }
     }
     sung.sort_by_key(|(ms, n, _)| (*ms, *n));
@@ -153,7 +165,7 @@ fn cues(lrc: &str, end_ms: Option<i64>) -> Option<Vec<Cue>> {
             Some(next) => next[0].0,
             None => end_ms
                 .filter(|end| *end > start)
-                .unwrap_or(start + LAST_CUE_MS),
+                .unwrap_or(start.saturating_add(LAST_CUE_MS)),
         };
         if !lines.is_empty() {
             cues.push(Cue { start, end, lines });

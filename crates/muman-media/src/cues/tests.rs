@@ -176,3 +176,24 @@ fn writing_rises_with_what_it_makes() {
     }
     crate::testing::check(WRITTEN, &crate::lyrics::WRITING.to_string(), &digest.hex());
 }
+
+#[test]
+fn a_long_line_of_many_times_never_makes_a_file_many_times_its_size() {
+    let mut line = String::new();
+    for i in 0..2000 {
+        let _ = write!(line, "[{:02}:{:02}.{:02}]", i / 6000, i / 100 % 60, i % 100);
+    }
+    let words = "Paper comets ".repeat(1260);
+    let lrc = format!("{line}{words}\n[01:00.00]Lantern weather\n");
+    for format in [LyricsFormat::Vtt, LyricsFormat::Srt, LyricsFormat::Txt] {
+        let made = write(&lrc, format, true, None).unwrap();
+        assert!(made.len() < 17 << 20, "{format:?}: {}", made.len());
+        assert!(made.contains("Lantern weather"), "{format:?}");
+    }
+}
+
+#[test]
+fn a_time_at_the_end_of_time_makes_a_cue() {
+    let srt = write("[153722867280912:55.807]x\n", LyricsFormat::Srt, true, None).unwrap();
+    assert!(srt.ends_with("\nx\n"), "{srt}");
+}
