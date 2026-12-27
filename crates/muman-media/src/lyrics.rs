@@ -27,7 +27,9 @@
 //! up to a body of megabytes, so each line is read in time linear in its
 //! length: a time is read where it stands, never by copying the rest of
 //! the line, and a closing `>` or `}` found missing once is not looked
-//! for again from each later `<` or `{`.
+//! for again from each later `<` or `{`. A file longer than [`LONGEST`]
+//! is no lyrics: matched to its song by its words, it would take a hundred
+//! times its length in memory.
 //!
 //! Lyrics read from a file and from a tag are read alike ([`as_read`]):
 //! a control character, as a DOS end-of-file mark or a terminal's colour
@@ -836,10 +838,17 @@ pub fn decode_doubting(bytes: &[u8]) -> (String, Option<Doubt>) {
     (as_read(&text), doubt)
 }
 
+/// The most bytes a file of lyrics holds: the subtitles of a recording of
+/// ten hours run to a megabyte.
+pub const LONGEST: usize = 8 << 20;
+
 /// The lyrics of a file that reads as text ([`is_text`]), as [`decode`]
-/// reads them; none for a file of other data.
+/// reads them; none for a file of other data, or longer than [`LONGEST`].
 #[must_use]
 pub fn read(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > LONGEST {
+        return None;
+    }
     let (text, _) = decoded(bytes);
     is_text(&text).then(|| as_read(&text))
 }
@@ -2301,5 +2310,13 @@ mod tests {
         assert_eq!(stated_length("[length:0]\n"), None);
         assert_eq!(stated_length("[length:inf]\n"), None);
         assert_eq!(stated_length("[length:1e400]\n"), None);
+    }
+
+    #[test]
+    fn a_file_of_text_too_long_to_be_lyrics_is_none() {
+        let line = "[00:01.00]Paper comets\n";
+        let most = line.repeat((8 << 20) / line.len());
+        assert!(read(most.as_bytes()).is_some());
+        assert_eq!(read((most + line).as_bytes()), None);
     }
 }
