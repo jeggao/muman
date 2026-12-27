@@ -1586,8 +1586,14 @@ fn refuse_writing_over(
         } else {
             Some("is not muman's")
         };
-        // One an undo stopped as it copied it back holds what was kept.
-        let Some(why) = why.filter(|_| !kept.is_some_and(|k| same_bytes(&k, &there))) else {
+        // An undo stopped partway left there what it was copying back, or a
+        // file it put back for a move back still to come, which takes it away.
+        let resumed = record.undoing
+            && (kept.is_some_and(|k| begins(&k, &there))
+                || (folder == FREED
+                    && (record.moves.iter())
+                        .any(|m| m.to == *rel && !dirs.library.join(&m.from).exists())));
+        let Some(why) = why.filter(|_| !resumed) else {
             continue;
         };
         return Err(crate::errors::Refused(format!(
@@ -1620,11 +1626,26 @@ fn refuse_writing_over(
     Ok(())
 }
 
-/// Whether two files are there and hold the same bytes.
-fn same_bytes(a: &Path, b: &Path) -> bool {
-    let size = |p: &Path| std::fs::metadata(p).ok().map(|m| m.len());
-    size(a).is_some_and(|n| size(b) == Some(n))
-        && crate::hash::digest_file(a).is_some_and(|d| crate::hash::digest_file(b) == Some(d))
+/// Whether the file `part` holds the first bytes of `whole`, or all of
+/// them, as a copy of it stopped anywhere does.
+fn begins(whole: &Path, part: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let compared = || -> std::io::Result<bool> {
+        let mut whole = BufReader::new(std::fs::File::open(whole)?);
+        let mut part = BufReader::new(std::fs::File::open(part)?);
+        loop {
+            let there = part.fill_buf()?;
+            if there.is_empty() {
+                return Ok(true);
+            }
+            let mut kept = vec![0; there.len()];
+            if whole.read_exact(&mut kept).is_err() || kept != there {
+                return Ok(false);
+            }
+            part.consume(kept.len());
+        }
+    };
+    compared().unwrap_or(false)
 }
 
 // allow-no-comments-on-unchanged-code: moved off `refuse_another_library`, which it never described
@@ -2020,9 +2041,15 @@ fn put_file_back(kept: &Path, library: &Path, rel: &Path) -> Result<()> {
         std::fs::create_dir_all(library.join(parent))
             .with_context(|| format!("creating {}", crate::relpath::show(parent)))?;
     }
-    atomic::rename(kept, &to)
-        .or_else(|_| std::fs::copy(kept, &to).map(drop))
-        .with_context(|| format!("putting back {}", crate::relpath::show(rel)))
+    if atomic::rename(kept, &to).is_ok() {
+        return Ok(());
+    }
+    // Whole or not at all, and once: an undo run again finds none to copy.
+    crate::given::Folder::new(kept.parent().unwrap_or(kept))
+        .copy(kept, &to)
+        .with_context(|| format!("putting back {}", crate::relpath::show(rel)))?;
+    let _ = atomic::remove(kept);
+    Ok(())
 }
 
 /// What undoing does with each copy `add` made that is still there, a
@@ -2266,6 +2293,18 @@ fn as_copied(file: &Path, digest: &str) -> bool {
     crate::hash::digest_file(file).as_deref() == Some(digest)
 }
 
+/// Whether `now` records each output the run changed under the sources and
+/// with the files it had before, as an undo of `record` puts them back.
+fn put_back_already(record: &Record, now: &BTreeMap<PathBuf, Written>) -> bool {
+    record.before.iter().all(|(rel, was)| {
+        let of = |w: &Written| {
+            let files: BTreeSet<PathBuf> = w.files(rel).map(Path::to_path_buf).collect();
+            (w.sources.clone(), files)
+        };
+        now.get(rel).map(of) == was.as_ref().map(of)
+    })
+}
+
 /// The library files `record`'s run made that undoing it takes out, by
 /// the outputs `now` records: each file, an output or one beside it,
 /// that the outputs as the run began did not record, still as muman
@@ -2278,6 +2317,10 @@ fn as_copied(file: &Path, digest: &str) -> bool {
 /// the old one went with a song: no later move filled the path, and a
 /// file kept there is put back instead.
 fn made_by_run(record: &Record, now: &BTreeMap<PathBuf, Written>, library: &Path) -> Vec<PathBuf> {
+    // An undo stopped once the state was put back made the moves back too.
+    if record.undoing && put_back_already(record, now) {
+        return Vec::new();
+    }
     let then: BTreeSet<&Path> = (record.was.iter())
         .flat_map(|(rel, w)| w.files(rel))
         .collect();
@@ -2633,6 +2676,41 @@ mod tests {
                 "{name} {digest:?}: {undone:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_undo_stopped_as_it_copied_a_file_back_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut state) = library(dir.path());
+        let song = d.library.join("A/x.opus");
+        std::fs::write(&song, "the file as it was").unwrap();
+        let mut run = Run::begin(&d.home).unwrap();
+        run.outputs_before(&state.outputs);
+        run.keep(&d.library, Path::new("A/x.opus")).unwrap();
+        std::fs::remove_file(&song).unwrap();
+        std::fs::write(&song, "written over").unwrap();
+        let written = Written {
+            stamp: store::stamp_text(&song),
+            digest: crate::hash::digest_file(&song),
+            ..written()
+        };
+        state.outputs.insert("A/x.opus".into(), written);
+        state.save(&d.home).unwrap();
+        run.finish(&d.home).unwrap();
+        let record = runs(&d.home).unwrap().remove(0).join(RECORD);
+        let text = std::fs::read_to_string(&record).unwrap();
+        let text = text.replace("\"undoing\":false", "\"undoing\":true");
+        std::fs::write(&record, text).unwrap();
+        // As a copy from another disk, stopped, leaves it.
+        std::fs::write(&song, "the file").unwrap();
+        undo(&d, plan(&d).unwrap(), &mut Vec::new())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&song).unwrap(),
+            "the file as it was"
+        );
     }
 
     #[cfg(unix)]

@@ -11491,15 +11491,50 @@ fn an_undo_survives_a_kill_anywhere_and_finishes_when_run_again() {
 
 #[test]
 fn an_undo_killed_anywhere_is_finished_by_the_next_and_goes_no_further() {
-    let set = |s: &Setup| {
-        two_songs(s);
+    an_undo_killed_is_finished(&two_songs, &|s: &Setup| {
         s.run(
             &flacs(),
             &["set", "-y", "manual:a.flac", "album=Lanternfall"],
         );
+    });
+}
+
+#[test]
+fn an_undo_of_a_song_retitled_onto_a_removed_one_is_finished_wherever_it_was_killed() {
+    let titled = |s: &Setup| {
+        two_songs(s);
+        for song in [
+            ["manual:a.flac", "title=Kite"],
+            ["manual:b.flac", "title=Tide"],
+        ] {
+            let (ok, text) = s.run(&flacs(), &["set", "-y", song[0], song[1]]);
+            assert!(ok, "{text}");
+        }
+    };
+    an_undo_killed_is_finished(&titled, &|s: &Setup| {
+        let songs = s.dir.path().join("home/songs.toml");
+        let listed = std::fs::read_to_string(&songs).unwrap();
+        let (kept, removed) = listed.rsplit_once("[[song]]").unwrap();
+        assert!(
+            kept.contains("Kite") && removed.contains("Tide"),
+            "{listed}"
+        );
+        std::fs::write(&songs, kept.replace("Kite", "Tide")).unwrap();
+        let (ok, text) = s.run(&flacs(), &["sync"]);
+        assert!(ok && library_of(s).len() == 1, "{text}");
+    });
+}
+
+/// `change`, one run, made to a home as `before` leaves it, and its undo
+/// killed at each step and run again: the library and the song list are
+/// as before the change.
+fn an_undo_killed_is_finished(before: &dyn Fn(&Setup), change: &dyn Fn(&Setup)) {
+    let set = |s: &Setup| {
+        before(s);
+        change(s);
     };
     let whole = Setup::new();
-    two_songs(&whole);
+    before(&whole);
     let listed = std::fs::read_to_string(whole.dir.path().join("home/songs.toml")).unwrap();
     let synced = library_of(&whole);
     let whole = Setup::new();
