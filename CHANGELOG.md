@@ -7,6 +7,93 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
 
 ## [Unreleased]
 
+### Fixed
+
+- **`remove "title:"` no longer matches every song.** A term with no text,
+  as a script writes when its variable is empty, is refused, exit 5;
+  `title:=` still finds songs with an empty title.
+- **One song larger than `max_size` no longer empties the library.** Listed
+  first, it had every other song left out before it.
+- **An undo stopped partway finishes when run again**, and takes out no
+  song it had just put back.
+- **A file of yours named `._something` stays** when its folder is emptied,
+  unless macOS made it.
+
+### Security
+
+- **A home folder from someone else runs nothing until you trust it.** What
+  you trusted was recorded in the home itself, so a home handed over whole
+  could vouch for its own hooks and programs. The record now counts only
+  with a key of yours, kept outside every home. You are asked once more
+  after this update, and once on each machine that uses a home; a scheduled
+  `muman sync` whose song list sets a hook, a program or a server needs
+  `--trust` once.
+- **The trust prompt hides no command.** Text shown as `<redacted>` could
+  hold what a hook or `--exec` runs; the prompt now says where a hidden
+  part may be a command. A hook that takes `{library}` is asked about again
+  when the library moves, and a song list that changes while muman asks or
+  runs, as in a shared folder, runs nothing it set since.
+- **A library in a hidden folder of your home folder, or in `/etc`, is
+  asked about**, as a shell may run any text put there, and lyrics are
+  text. A library anywhere else is not. A linked folder inside the library
+  that leads to such a place is not written to.
+- **A home folder from someone else no longer has your files deleted or
+  written over.** Links in its sources, downloads, history or library, and
+  files its state or a run's record claimed as muman's, could have `sync`,
+  `purge` or `undo` change files of yours elsewhere. muman now deletes
+  nothing it reaches through a linked folder, and `undo` puts back only
+  files muman writes, over its own. If you link `sources/` to a larger
+  disk, fetching goes on as before and `purge` lists the unused files it
+  leaves there for you to delete. A song an earlier version's sync was
+  stopped while writing is left alone until `sync --force`.
+- **yt-dlp run as `python -m yt_dlp` loads no code from the folder you are
+  in**, where Python looked first. This needs Python 3.11 or newer. On
+  Windows, a `.cmd` wrapper starts no program from that folder either.
+- **`export --redact` hides more forms of a secret**: an option given by
+  the start of its name (`--passw x`) or among short ones (`-qpx`), a
+  password holding an `@` or a comma, a login in an address with no scheme,
+  query values such as `pwd=`, a magnet link's trackers, `visitor-data`
+  spelled with a dash, what `--downloader-args` hands on, and secrets in
+  comments. A comment inside a setting that holds secrets is hidden whole.
+- **An export whose song list holds a secret is yours alone, and says so.**
+  Without `--redact`, every user of the machine could read it. On Linux and
+  macOS, one meant for another account now needs a `chmod` or `--redact`.
+- **Logins and keys stay out of messages.** A login in an address, or a
+  tracker's key, was printed in errors, in yt-dlp's lines and by
+  `--verbose`, and kept in the state.
+- **aria2c no longer reads your `~/.netrc`.** It sent the login that file
+  holds for a host, over plain `http` too, to any tracker or web seed there
+  that a torrent names. Put a tracker's login in its own address, or name a
+  file of its own with `[torrent] args = ["--no-netrc=false",
+  "--netrc-path=<file>"]`; `--http-user` goes to every tracker.
+- **A fetched file keeps no cookie or header of its download** where the
+  site served an info JSON of its own, or stated a number that is none.
+- **A crafted file no longer hangs muman, or fills the memory or the
+  disk.** Audio that decodes to far more than it states, pictures by the
+  hundred, containers that lead back to themselves, and lyrics, cue sheets,
+  tag files and torrents whose cost grew with the square of their length
+  are read in bounds or refused by name. Lyrics are read up to 8 MiB, a tag
+  file or a `.torrent` file up to 64 MiB and a picture up to 256 MiB; a tag
+  field offers its first 256 values. The next `sync` reads every source's
+  tags again, once.
+- **A file that crashes its measuring fails alone.** It ended the whole
+  sync, and the next; now every other song goes on.
+- **A `.torrent` file holding two torrents in one is refused.** muman read
+  the first and aria2c the last, so one was listed under the other's name.
+- **A library template is held to a bound of work**, so one from someone
+  else cannot hang muman before it asks.
+- **A lookup service cannot hold a run for days or fill the memory.** An
+  answer past 16 MiB fails its lookup alone, and once a service has refused
+  or left unanswered an hour of requests, its other lookups wait for the
+  next run.
+- **A file's name cannot forge what muman says.** A line break in one
+  started a line that read as muman's, or an entry of the song list in the
+  file `muman edit` opens; one shaped as an option reached the terminal
+  with its escape sequences.
+- **`add` cannot be handed another file while it works** by another user
+  who may write the folder given, and another user's pipe in the temporary
+  folder no longer hangs every run.
+
 ## [0.11.3] - 2026-12-27
 
 ### Fixed
