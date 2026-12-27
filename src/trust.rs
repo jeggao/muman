@@ -120,11 +120,7 @@ impl Held {
 /// server; a new home's list when it has none.
 pub fn held_in(home: &Path) -> Result<Vec<Held>> {
     let file = home.join(crate::dirs::MANIFEST);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::manifest::NEW.to_string(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-    };
+    let text = crate::manifest::text_in(home)?.unwrap_or_else(|| crate::manifest::NEW.into());
     let doc: DocumentMut = text
         .trim_start_matches('\u{feff}')
         .parse()

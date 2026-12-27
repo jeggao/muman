@@ -1881,3 +1881,20 @@ fn a_header_of_many_lines_with_no_end_is_read_in_one_pass() {
     let headed = ends(move || with_header(&list)).expect("still at it");
     assert!(headed.unwrap().ends_with("\nversion = 1\n"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_song_list_that_is_a_pipe_is_refused_and_one_that_is_a_link_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join(MANIFEST);
+    let made = std::process::Command::new("mkfifo").arg(&list).status();
+    assert!(made.unwrap().success());
+    let home = dir.path().to_path_buf();
+    let read = ends(move || Manifest::load(&home).map(|_| ())).expect("waits on the pipe");
+    assert!(read.is_err());
+    std::fs::remove_file(&list).unwrap();
+    write(&dir.path().join(""), "");
+    std::fs::rename(&list, dir.path().join("mine.toml")).unwrap();
+    std::os::unix::fs::symlink("mine.toml", &list).unwrap();
+    assert!(Manifest::load(dir.path()).is_ok());
+}

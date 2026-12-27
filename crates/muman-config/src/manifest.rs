@@ -1080,15 +1080,29 @@ fn read(dir: &Path) -> Result<DocumentMut> {
     read_text(dir).map(|(doc, ..)| doc)
 }
 
+/// The most a song list is read to: over ten times what a hundred
+/// thousand songs of a few sources each take.
+const MOST: u64 = 1 << 30;
+
+/// The song list in `home` as the file holds it, a link followed; `None`
+/// for none. A pipe or a device in its place is refused, not waited on.
+pub fn text_in(home: &Path) -> Result<Option<String>> {
+    let file = home.join(MANIFEST);
+    match std::fs::metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        Ok(_) => {}
+    }
+    let text = String::from_utf8(crate::given::read(&file, MOST)?);
+    text.map(Some)
+        .with_context(|| format!("reading {}", file.display()))
+}
+
 /// The song list in `dir`, its text as read with LF endings and no mark,
 /// `None` for none, and the form it was read in.
 fn read_text(dir: &Path) -> Result<(DocumentMut, Option<String>, Form)> {
     let file = dir.join(MANIFEST);
-    let raw = match std::fs::read_to_string(&file) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-    };
+    let raw = text_in(dir)?;
     let form = raw.as_deref().map(Form::of).unwrap_or_default();
     let raw = raw.as_deref().map(plain);
     let doc: DocumentMut = raw

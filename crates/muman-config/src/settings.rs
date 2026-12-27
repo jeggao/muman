@@ -1505,10 +1505,8 @@ const AHEAD: isize = 1 << 20;
 /// The settings of the song list in `home`, if it has one.
 pub fn of_home(home: &Path) -> Result<Option<Settings>> {
     let file = home.join(crate::dirs::MANIFEST);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    let Some(text) = crate::manifest::text_in(home)? else {
+        return Ok(None);
     };
     let doc: DocumentMut = text
         .parse()
