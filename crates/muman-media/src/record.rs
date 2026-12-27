@@ -22,7 +22,12 @@
 //! hundred, one per language, and every compilation credits it. A record
 //! kept before any of these were asked for reads with none, and gains
 //! them when it is next fetched.
+//!
+//! An answer runs to megabytes, so whatever is kept once, a genre, an
+//! artist, an alias, a release, is told by a set of those before it,
+//! never by looking through them.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -134,7 +139,7 @@ pub struct CreditedArtist {
 
 /// Another name of an artist, as MusicBrainz answers and a record keeps
 /// it: a spelling, a legal name, or its name in a locale or a script.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Alias {
     #[serde(default, deserialize_with = "or_default")]
     pub name: String,
@@ -331,17 +336,14 @@ pub struct Work {
 /// The lyrics languages of `relations`' works, each once.
 #[must_use]
 pub fn languages(relations: &[Relation]) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
-    for language in relations
+    let mut seen = HashSet::new();
+    relations
         .iter()
         .filter_map(|r| r.work.as_ref())
         .flat_map(|w| &w.languages)
-    {
-        if !all.contains(language) {
-            all.push(language.clone());
-        }
-    }
-    all
+        .filter(|l| seen.insert(l.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// An ISRC: a search lists each as `{"id": …}`, a lookup as text.
@@ -475,11 +477,12 @@ pub fn artist_ids(credit: &[Credit]) -> Vec<String> {
 #[must_use]
 pub fn credited_artists(credit: &[Credit]) -> Vec<CreditedArtist> {
     let mut all: Vec<CreditedArtist> = Vec::new();
+    let mut seen = HashSet::new();
     for artist in credit.iter().filter_map(|c| c.artist.as_ref()) {
-        if !is_mbid(&artist.id) || all.iter().any(|a| a.id == artist.id) {
+        if !is_mbid(&artist.id) || !seen.insert(artist.id.as_str()) {
             continue;
         }
-        let mut aliases: Vec<Alias> = Vec::new();
+        let (mut aliases, mut seen): (Vec<Alias>, HashSet<Alias>) = Default::default();
         for alias in &artist.aliases {
             let alias = Alias {
                 name: alias.name.trim().to_string(),
@@ -492,7 +495,7 @@ pub fn credited_artists(credit: &[Credit]) -> Vec<CreditedArtist> {
                     .map(str::to_string),
                 ..alias.clone()
             };
-            if !alias.name.is_empty() && !aliases.contains(&alias) {
+            if !alias.name.is_empty() && seen.insert(alias.clone()) {
                 aliases.push(alias);
             }
         }
@@ -521,9 +524,10 @@ pub fn credited_artists(credit: &[Credit]) -> Vec<CreditedArtist> {
 #[must_use]
 pub fn genres(answered: &[Genre]) -> Vec<Genre> {
     let mut all: Vec<Genre> = Vec::new();
+    let mut seen = HashSet::new();
     for genre in answered {
         let name = genre.name.trim();
-        if !name.is_empty() && !all.iter().any(|g| g.name == name) {
+        if !name.is_empty() && seen.insert(name) {
             all.push(Genre {
                 name: name.to_string(),
                 count: genre.count,
@@ -584,7 +588,7 @@ impl Found {
             country: text(self.country.as_ref()),
             track: track
                 .and_then(|t| t.position)
-                .or_else(|| medium?.offset.map(|o| o + 1)),
+                .or_else(|| medium?.offset?.checked_add(1)),
             tracks: medium.and_then(|m| m.count),
             track_id: text(track.and_then(|t| t.id.as_ref())),
             disc: medium.and_then(|m| m.position),
@@ -619,11 +623,10 @@ impl Recording {
     /// The other releases of `best`'s group, each once.
     fn editions(&self, best: &Found) -> Vec<Release> {
         let group = |f: &Found| f.group.as_ref().and_then(|g| g.id.clone());
-        let mut seen = vec![best.id.as_str()];
+        let mut seen = HashSet::from([best.id.as_str()]);
         let mut editions = Vec::new();
         for f in &self.releases {
-            if group(f).is_some() && group(f) == group(best) && !seen.contains(&f.id.as_str()) {
-                seen.push(&f.id);
+            if group(f).is_some() && group(f) == group(best) && seen.insert(&f.id) {
                 editions.push(f.release());
             }
         }
@@ -674,5 +677,56 @@ pub fn parse_recording(json: &str, album: Option<&str>) -> Result<Record> {
     match found.record(album) {
         Some(record) => Ok(record),
         None => anyhow::bail!("{:?} is no recording ID", found.id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[test]
+    fn an_answer_of_many_names_keeps_each_once_in_one_pass() {
+        let twice = |make: &dyn Fn(usize) -> serde_json::Value| -> Vec<serde_json::Value> {
+            (0..40_000).chain(0..40_000).map(make).collect()
+        };
+        let genres = twice(&|n| serde_json::json!({"name": format!("genre {n}"), "count": 1}));
+        let answer = serde_json::json!({
+            "id": ID,
+            "title": "Lantern Weather",
+            "genres": genres,
+            "artist-credit": [{"name": "Marlo Venn", "artist": {
+                "id": ID,
+                "name": "Marlo Venn",
+                "aliases": twice(&|n| serde_json::json!({"name": format!("Venn {n:05}")})),
+            }}],
+            "releases": twice(&|n| serde_json::json!({
+                "id": format!("r{n}"), "release-group": {"id": "g"},
+            })),
+            "relations": [{"work": {"languages": twice(&|n| format!("l{n}").into())}}],
+        });
+        let record = parse_recording(&answer.to_string(), None).unwrap();
+        assert_eq!(record.genres.len(), 40_000);
+        assert_eq!(record.languages.len(), 40_000);
+        assert_eq!(record.editions.len(), 39_999, "all but its own release");
+        let aliases = &record.credited_artists[0].aliases;
+        assert_eq!(aliases.len(), MAX_ALIASES);
+        assert_eq!(aliases[1].name, "Venn 00001");
+    }
+
+    #[test]
+    fn a_track_offset_past_any_medium_is_no_track() {
+        let answer = |offset: u32| {
+            serde_json::json!({"id": ID, "title": "Lantern Weather", "releases": [
+                {"id": "r1", "media": [{"track-offset": offset}]},
+            ]})
+        };
+        let track = |offset| {
+            let record = parse_recording(&answer(offset).to_string(), None).unwrap();
+            record.release.unwrap().track
+        };
+        assert_eq!(track(2), Some(3));
+        assert_eq!(track(u32::MAX), None);
     }
 }

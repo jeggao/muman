@@ -41,7 +41,8 @@ pub fn of(record: &Record) -> Vec<String> {
     let details = record.release.as_ref().map(|r| &r.details);
     let mut artists: BTreeMap<&str, i32> = BTreeMap::new();
     for g in record.credited_artists.iter().flat_map(|a| &a.genres) {
-        *artists.entry(&g.name).or_default() += g.count;
+        let votes = artists.entry(&g.name).or_default();
+        *votes = votes.saturating_add(g.count);
     }
     let artists: Vec<Genre> = artists
         .into_iter()
@@ -144,5 +145,24 @@ mod tests {
             genre("post-rock", 5),
         ];
         assert_eq!(of(&record), ["Dream Pop", "Indie Rock", "Noise Pop"]);
+    }
+
+    #[test]
+    fn votes_past_any_count_are_the_most_there_are() {
+        let artist = |id: &str| crate::record::CreditedArtist {
+            id: id.into(),
+            name: "Marlo Venn".into(),
+            sort_name: String::new(),
+            aliases: Vec::new(),
+            genres: vec![genre("folk", i32::MAX), genre("noise pop", 1)],
+        };
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "title": "Lantern Weather",
+            "artists": ["Marlo Venn"],
+        }))
+        .unwrap();
+        record.credited_artists = vec![artist("a"), artist("b")];
+        assert_eq!(of(&record), ["Folk"]);
     }
 }
