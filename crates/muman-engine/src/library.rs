@@ -475,7 +475,8 @@ pub struct Leftovers {
 impl Leftovers {
     /// What runs may have left that `outputs` records and that the moves
     /// to `moving` a stopped run records: a `.part` beside each file of an
-    /// output with no plan, as a sync records a song before it writes it,
+    /// output with no plan and no stamp, as a sync records a song before it
+    /// writes it,
     /// and a `.moving` beside each path moved to.
     #[must_use]
     pub fn of<'a>(
@@ -483,7 +484,7 @@ impl Leftovers {
         moving: impl IntoIterator<Item = &'a PathBuf>,
     ) -> Self {
         let parts = (outputs.iter())
-            .filter(|(_, w)| w.plan.is_none())
+            .filter(|(_, w)| w.plan.is_none() && w.stamp.is_none())
             .flat_map(|(path, w)| w.files(path))
             .map(|file| named(file, PART))
             .collect();

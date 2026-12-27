@@ -1639,7 +1639,7 @@ pub fn plan_hearing(
     hear: impl FnMut(&crate::store::Located) -> Option<String>,
 ) -> Result<UndoPlan> {
     let home = &dirs.home;
-    let state = ours(home)?;
+    let state = ours(dirs)?;
     let (dir, record) = latest(home, &state.outputs)?;
     let songs = songs_text(home)?;
     // An undo of a home's first run leaves a song list listing nothing.
@@ -1750,10 +1750,10 @@ pub fn plan_hearing(
     Ok(UndoPlan { dir, record, lines })
 }
 
-/// The state in `home`, naming only files that can be muman's.
-fn ours(home: &Path) -> Result<State> {
-    let mut state = State::load(home)?;
-    state.claim_only_ours();
+/// The state in `dirs`' home, naming only files it shows to be muman's.
+fn ours(dirs: &Dirs) -> Result<State> {
+    let mut state = State::load(&dirs.home)?;
+    crate::reconcile::ours(dirs, &mut state);
     Ok(state)
 }
 
@@ -1916,7 +1916,8 @@ pub fn undo<W: Write>(dirs: &Dirs, plan: UndoPlan, out: &mut W) -> Result<Undone
     let UndoPlan {
         dir, mut record, ..
     } = plan;
-    let mut state = ours(home)?;
+    let mut state = ours(dirs)?;
+    state.mark_claims(dirs);
     let mut changed = Changed::default();
     if !record.undoing {
         record.undoing = true;
@@ -2883,6 +2884,7 @@ mod tests {
             ..written()
         };
         state.outputs.insert("A/x.opus".into(), about_to_be);
+        state.mark_claims(&d);
         state.save(&d.home).unwrap();
         drop(run);
 

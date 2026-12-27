@@ -3599,6 +3599,48 @@ fn a_state_naming_no_library_folder_claims_only_the_files_it_proves() {
 }
 
 #[test]
+fn a_state_from_someone_else_claims_no_file_by_its_place_alone() {
+    let h = home();
+    h.songs("");
+    std::fs::create_dir_all(h.lib("A")).unwrap();
+    let mine = ["A/mine.flac", "A/mine.lrc", "A/next.flac.part"];
+    for file in mine.iter().chain(&["A/made.flac", "A/made.lrc"]) {
+        std::fs::write(h.lib(file), file).unwrap();
+    }
+    let written = |stamp: Option<String>, lyrics: &str| Written {
+        sources: vec![],
+        sidecars: vec![crate::state::Sidecar::at(lyrics.into())],
+        plan: None,
+        stamp,
+        digest: None,
+    };
+    let made = crate::store::stamp_text(&h.lib("A/made.flac"));
+    let state = State {
+        library: Some(h.dirs.library.clone()),
+        outputs: BTreeMap::from([
+            ("A/mine.flac".into(), written(None, "A/mine.lrc")),
+            (
+                "A/next.flac".into(),
+                written(Some("1:1".into()), "A/next.lrc"),
+            ),
+            ("A/made.flac".into(), written(made, "A/made.lrc")),
+        ]),
+        ..State::default()
+    };
+    state.save(&h.dirs.home).unwrap();
+    let mut out = Vec::new();
+    let opts = Options::default();
+    let _ = reconcile(&infos(&[]), &h.dirs, opts, Recording::Test, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(mine.iter().all(|f| h.lib(f).exists()), "{text}");
+    let gone = |f: &str| !h.lib(f).exists();
+    assert!(
+        gone("A/made.flac") && gone("A/made.lrc"),
+        "proved by its stamp, its lyrics with it: {text}"
+    );
+}
+
+#[test]
 fn a_state_claims_no_file_muman_never_writes() {
     let h = home();
     h.songs("");

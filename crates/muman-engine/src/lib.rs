@@ -16,7 +16,7 @@ use muman_core::kill;
 #[cfg(test)]
 use muman_core::testing;
 use muman_core::{
-    atomic, dirs, errors, fingerprint, given, hash, http, lang, parallel, platform, progress,
+    atomic, dirs, errors, fingerprint, given, hash, http, lang, mark, parallel, platform, progress,
     provider, relpath, runner, sites, source, store, tools, ui, units,
 };
 use muman_media::{

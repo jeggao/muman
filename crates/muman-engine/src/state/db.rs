@@ -69,6 +69,10 @@ const APPLICATION_ID: i32 = i32::from_be_bytes(*b"muSt");
 /// The schema this muman writes: 1 holds each row of the state as JSON.
 pub(crate) const SCHEMA: i32 = 1;
 
+/// The `meta` row of the marks of the files recorded with no stamp
+/// ([`State::claim_only_ours`]).
+const CLAIMS: &str = "claims";
+
 /// The renamings a step without the run's lock recorded of a source's
 /// parts, in the order made, which a load applies to the kept plans and
 /// a whole save, writing them renamed, clears ([`Db::keep`]).
@@ -536,6 +540,13 @@ fn state_of(read: &BTreeMap<&'static str, Vec<Row>>, file: &Path) -> Result<Stat
         if row.keys[0] == "library" {
             state.library = serde_json::from_str(&value(row)).ok();
         }
+        if row.keys[0] == CLAIMS {
+            let read: BTreeMap<String, String> =
+                serde_json::from_str(&value(row)).unwrap_or_default();
+            state.claims.read = (read.into_iter())
+                .filter_map(|(path, mark)| Some((crate::relpath::recorded(&path).ok()?, mark)))
+                .collect();
+        }
     }
     for row in parse(&OUTPUTS) {
         let refused = || {
@@ -637,6 +648,12 @@ fn rows_of(state: &State) -> Result<Vec<(&'static Table, Vec<Row>)>> {
     let mut meta = Vec::new();
     if let Some(library) = &state.library {
         meta.push(Row::new(vec!["library".into()], Some(json(library)?)));
+    }
+    let marks: BTreeMap<String, String> = (state.marks().into_iter())
+        .map(|(path, mark)| (crate::relpath::to_portable(&path), mark))
+        .collect();
+    if !marks.is_empty() {
+        meta.push(Row::new(vec![CLAIMS.into()], Some(json(&marks)?)));
     }
     let mut tables = vec![(&META, meta)];
     tables.push((

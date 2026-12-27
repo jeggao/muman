@@ -46,11 +46,16 @@
 //!
 //! A state may come with a home from someone else, naming files of the
 //! user's as outputs. One with a stamp is muman's only while the file has
-//! that size and time, which the one who wrote it cannot know; one with
-//! none is muman's by its place alone, so it is believed only in a state
-//! that names the library folder it is in, as a run names it before it
-//! records its first output. An output not named as muman names a file
-//! ([`crate::outputs::written_by_name`]) is let go of too.
+//! that size and time, which the one who wrote it cannot know. One with
+//! none is muman's by its place alone, so each is saved with a mark made
+//! by a key only this user has ([`crate::mark`]), and one read without it
+//! is let go of ([`State::claim_only_ours`]): a home from elsewhere, or
+//! one a version before the marks left, loses the claim on a file a run
+//! was stopped writing, which is then the user's until `sync --force`. A
+//! file beside a song that an earlier version recorded by its place stays
+//! muman's while the song's own is as written. An output not named as
+//! muman names a file ([`crate::outputs::written_by_name`]) is let go of
+//! too.
 //!
 //! A source that could not be read is not read again until its revision,
 //! each of its files' size and modification time, changes; one that could
@@ -84,6 +89,7 @@ use crate::analysis::Analysis;
 use crate::atomic;
 use crate::codec::Layout;
 use crate::facts::Facts;
+use crate::mark::Key;
 use crate::provider::Provider;
 use crate::resolve::Plan;
 use crate::source::SourceKey;
@@ -384,6 +390,24 @@ pub struct State {
     /// what differs.
     #[serde(skip)]
     pub(crate) held: Held,
+    /// What claims the files recorded with no stamp.
+    #[serde(skip)]
+    pub(crate) claims: Claims,
+}
+
+/// The marks read of the files recorded with no stamp, by their paths,
+/// and the key a save marks them by; two states are equal whatever claims
+/// their files.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Claims {
+    read: BTreeMap<PathBuf, String>,
+    key: Option<Key>,
+}
+
+impl PartialEq for Claims {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// What a state read from the store holds of its rows ([`db::Loaded`]);
@@ -943,20 +967,73 @@ impl State {
     }
 
     /// Let go of each file a state just read names as muman's that it
-    /// cannot be: one named as muman names none, and one of no stamp where
-    /// the state names no library folder it is in, as the module's docs
-    /// say. For a command that judges library files, before it judges any.
-    pub fn claim_only_ours(&mut self) {
-        let placed = self.library.as_deref().is_some_and(Path::is_absolute);
-        let ours = |path: &Path, stamp: Option<&String>| {
-            crate::outputs::written_by_name(path) && (placed || stamp.is_some())
-        };
-        for outputs in std::iter::once(&mut self.outputs).chain(self.left.values_mut()) {
+    /// cannot show to be: one named as muman names none, and one of no
+    /// stamp that no mark of this user's claims, as the module's docs say,
+    /// but a file beside an output `proved` says is as muman wrote it. For
+    /// a command that judges library files, before it judges any.
+    pub fn claim_only_ours(
+        &mut self,
+        dirs: &crate::dirs::Dirs,
+        proved: impl Fn(&Path, &Written) -> bool,
+    ) {
+        self.claims.key = dirs.key_folder().and_then(|f| Key::kept(f).ok().flatten());
+        let read = std::mem::take(&mut self.claims.read);
+        if self.claims.key.is_some() {
+            let marks = self.marks();
+            self.claims.read = (read.into_iter())
+                .filter(|(path, mark)| marks.get(path) == Some(mark))
+                .collect();
+        }
+        let marked = &self.claims.read;
+        let ours =
+            |path: &Path, stamp: Option<&String>| stamp.is_some() || marked.contains_key(path);
+        let named = crate::outputs::written_by_name;
+        self.outputs.retain(|path, written| {
+            let beside = (written.sidecars.iter()).any(|s| !ours(&s.path, s.stamp.as_ref()));
+            let whole = beside && proved(path, written);
+            (written.sidecars)
+                .retain(|s| named(&s.path) && (whole || ours(&s.path, s.stamp.as_ref())));
+            named(path) && ours(path, written.stamp.as_ref())
+        });
+        for outputs in self.left.values_mut() {
             outputs.retain(|path, written| {
-                (written.sidecars).retain(|s| ours(&s.path, s.stamp.as_ref()));
-                ours(path, written.stamp.as_ref())
+                (written.sidecars).retain(|s| named(&s.path));
+                named(path)
             });
         }
+    }
+
+    /// Have each save from here on mark the files it records with no stamp
+    /// as this user's: for a command about to write such a record, once
+    /// [`State::claim_only_ours`] let go of the others. A key that cannot
+    /// be made marks none, and a run stopped then leaves its file the
+    /// user's.
+    pub fn mark_claims(&mut self, dirs: &crate::dirs::Dirs) {
+        self.claims.key = dirs.key_folder().and_then(|f| Key::made(f).ok());
+    }
+
+    /// The mark of each file recorded with no stamp, by its path: of the
+    /// library folder and the path both, so it claims no other file. Those
+    /// read, where the key is not known.
+    fn marks(&self) -> BTreeMap<PathBuf, String> {
+        let Some(key) = &self.claims.key else {
+            return self.claims.read.clone();
+        };
+        let library = self.library.as_deref().unwrap_or(Path::new(""));
+        let unstamped = self.outputs.iter().flat_map(|(path, w)| {
+            let beside = (w.sidecars.iter()).filter(|s| s.stamp.is_none());
+            (w.stamp.is_none().then_some(path).into_iter()).chain(beside.map(|s| &s.path))
+        });
+        unstamped
+            .map(|path| {
+                let of = format!(
+                    "{}\0{}",
+                    library.display(),
+                    crate::relpath::to_portable(path)
+                );
+                (path.clone(), key.mark("claim", &of))
+            })
+            .collect()
     }
 
     /// The commands and servers trusted in `home`, as [`Self::load`] reads
@@ -2171,6 +2248,61 @@ mod tests {
             "the source's mix of new audio replaces it"
         );
         assert!(state.mix("1:2", Layout::STEREO).is_none());
+    }
+
+    #[test]
+    fn a_file_with_no_stamp_is_claimed_by_its_own_mark_of_this_user_s_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = crate::dirs::Dirs {
+            home: dir.path().join("home"),
+            library: dir.path().join("lib"),
+            locks: None,
+            own: Some(dir.path().join("own")),
+        };
+        let about_to_be = Written {
+            sources: Vec::new(),
+            sidecars: vec![Sidecar::at("A/x.lrc".into())],
+            plan: None,
+            stamp: None,
+            digest: None,
+        };
+        let mut state = State {
+            library: Some(dirs.library.clone()),
+            outputs: BTreeMap::from([("A/x.flac".into(), about_to_be.clone())]),
+            ..State::default()
+        };
+        state.mark_claims(&dirs);
+        state.save(&dirs.home).unwrap();
+        let claimed = |dirs: &crate::dirs::Dirs, change: &dyn Fn(&mut State)| {
+            let mut state = State::load(&dirs.home).unwrap();
+            change(&mut state);
+            state.claim_only_ours(dirs, |_, _| false);
+            state.outputs
+        };
+        let whole = BTreeMap::from([(PathBuf::from("A/x.flac"), about_to_be.clone())]);
+        assert_eq!(claimed(&dirs, &|_| ()), whole);
+        let none = BTreeMap::new();
+        let elsewhere = |s: &mut State| s.library = Some(dir.path().join("other"));
+        assert_eq!(claimed(&dirs, &elsewhere), none, "another library folder's");
+        let another = |s: &mut State| {
+            let written = s.outputs.remove(Path::new("A/x.flac")).unwrap();
+            s.outputs.insert("A/mine.flac".into(), written);
+            let mark = s.claims.read[Path::new("A/x.flac")].clone();
+            s.claims.read.insert("A/mine.flac".into(), mark);
+        };
+        assert_eq!(claimed(&dirs, &another), none, "another file's mark");
+        for own in [Some(dir.path().join("someone else")), None] {
+            let theirs = crate::dirs::Dirs {
+                own,
+                ..dirs.clone()
+            };
+            assert_eq!(claimed(&theirs, &|_| ()), none);
+        }
+        // A command that knows no key saves the marks as it read them.
+        let mut state = State::load(&dirs.home).unwrap();
+        state.listed.push(SourceKey::Manual("a.flac".into()));
+        state.save(&dirs.home).unwrap();
+        assert_eq!(claimed(&dirs, &|_| ()), whole);
     }
 
     #[test]

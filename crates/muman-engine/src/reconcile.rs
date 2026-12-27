@@ -61,7 +61,7 @@ pub use self::measure::{Measuring, look, measure};
 use self::measure::{analyze, hash, sizes};
 pub use self::measure::{analyze_mixes, compare, gate_copies};
 pub use self::owned::{
-    Adopted, LEFT_KEPT, adopt, as_found, changed_since_written, edited_since_written, found,
+    Adopted, LEFT_KEPT, adopt, as_found, changed_since_written, edited_since_written, found, ours,
     rehome, sidecar_as_written, sidecar_unchanged, vouch_for_copies,
 };
 use self::plan::plan_awaiting;

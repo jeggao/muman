@@ -6,7 +6,7 @@
 //! `info`, `export` and a query's commands, `remove`'s listing among them,
 //! reads the state as the library is found ([`as_found`]), in one order:
 //! the files it names that cannot be muman's let go of
-//! ([`State::claim_only_ours`]), the moves a stopped run made followed, a library folder named anew
+//! ([`ours`]), the moves a stopped run made followed, a library folder named anew
 //! taken ([`adopt`]), then each file a copy gave new times, its bytes as
 //! written, vouched for ([`vouch_for_copies`]). Only then is any file
 //! judged, by its plan or by its stamp, so a library put back from a
@@ -520,9 +520,20 @@ fn holds_files(folder: &Path) -> bool {
     })
 }
 
+/// Let go of what `state`, just read, cannot show to be muman's
+/// ([`State::claim_only_ours`]).
+pub fn ours(dirs: &crate::dirs::Dirs, state: &mut State) {
+    state.claim_only_ours(dirs, |path, written| {
+        !matches!(
+            as_written(&dirs.library.join(path), written),
+            AsWritten::Not
+        )
+    });
+}
+
 /// Take the library `dirs` names as it is found, before any of its files
 /// is judged, in the order the module's docs give: what it cannot have
-/// written let go of ([`State::claim_only_ours`]); the moves a stopped run
+/// written let go of ([`ours`]); the moves a stopped run
 /// made into it followed ([`crate::history::follow_moves`]), finished in
 /// the library only under [`Moves::Follow`](crate::history::Moves::Follow),
 /// as a sync alone does, and otherwise each file a move of case alone left
@@ -536,7 +547,10 @@ pub fn as_found(
     moves: crate::history::Moves,
 ) -> Result<Option<Adopted>> {
     let library = &dirs.library;
-    state.claim_only_ours();
+    ours(dirs, state);
+    if moves == crate::history::Moves::Follow {
+        state.mark_claims(dirs);
+    }
     if (state.library.as_deref()).is_some_and(|l| crate::platform::same_path(l, library)) {
         if moves == crate::history::Moves::Foresee {
             state.halfway = crate::library::halfway(library, &crate::history::moving(&dirs.home));

@@ -737,6 +737,7 @@ mod tests {
             )
         };
         state.outputs.insert("A/sung.opus".into(), sung);
+        state.mark_claims(&dirs);
         state.save(&dirs.home).unwrap();
         let (mut out, mut report) = (Vec::new(), Vec::new());
         let ok = check(
