@@ -1408,9 +1408,9 @@ pub fn brought_by(files: &[&Path], songs: &[&Path]) -> BTreeSet<PathBuf> {
         }
         // Of the files named as this song but for case, each picture is
         // some song's; those no song is named as exactly are any's.
-        let folded = folded_stem(song);
-        let (lyrics, picture) = *named.entry((folder, folded.clone())).or_insert_with(|| {
-            let alike = here.alike.get(&folded).map_or(&[][..], Vec::as_slice);
+        let stem = folded_stem(song);
+        let (lyrics, picture) = *named.entry((folder, stem.clone())).or_insert_with(|| {
+            let alike = here.alike.get(&stem).map_or(&[][..], Vec::as_slice);
             let of = |kind: Kind| alike.iter().filter(move |(_, k)| *k == kind);
             brought.extend(of(Kind::Image).map(|(p, _)| *p));
             let any_s = |(p, _): &&(&'_ Path, Kind)| !here.songs.contains_key(&p.file_stem());
@@ -2044,7 +2044,7 @@ mod tests {
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let songs: Vec<&Path> = (files.iter().copied())
                 .filter(|f| {
-                    kind_of(f) == Some(Kind::Media) && pick(&["listed", "listed", ""]) != ""
+                    kind_of(f) == Some(Kind::Media) && !pick(&["listed", "listed", ""]).is_empty()
                 })
                 .collect();
             let kinds = files.iter().filter_map(|f| Some((*f, kind_of(f)?)));

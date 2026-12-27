@@ -452,7 +452,7 @@ fn in_comments(text: &str, f: &mut dyn FnMut(&mut String) -> usize) -> (String, 
 fn remarks(item: Option<&mut Item>) -> Result<usize> {
     static QUOTED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#""[^"\n]+"|'[^'\n]+'"#).expect("valid"));
-    let Some(Item::Value(value)) = item else {
+    let Some(value) = item.and_then(Item::as_value_mut) else {
         return Ok(0);
     };
     let mut decor = std::mem::take(value.decor_mut());

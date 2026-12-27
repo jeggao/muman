@@ -1194,7 +1194,9 @@ pub fn assign(costs: &[Vec<(usize, i64)>], alone: i64) -> Vec<Option<usize>> {
             for c in &taken {
                 col_potential[*c] -= delta;
             }
-            slack.values_mut().for_each(|more| *more -= delta);
+            for more in slack.values_mut() {
+                *more -= delta;
+            }
             own.0 -= delta;
             let Some((_, col)) = next else {
                 break given[own.1].take();

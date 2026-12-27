@@ -1521,22 +1521,22 @@ mod tests {
             if !crate::testing::link(&to, &link) {
                 return;
             }
-            let (fetches, own_hash) = (partial.clone(), hash.clone());
+            let (unfinished, own_hash) = (partial.clone(), hash.clone());
             let metainfo = bytes.clone();
             let runner = crate::testing::Fake {
                 on_stream: Some(Box::new(move |cmd: &[String]| {
                     if cmd.contains(&"--bt-metadata-only=true".to_string()) {
-                        let temp = fetches.join(format!("{own_hash}.torrent__temp"));
+                        let temp = unfinished.join(format!("{own_hash}.torrent__temp"));
                         std::fs::write(&temp, &metainfo).unwrap();
                         std::fs::rename(&temp, temp.with_extension("torrent")).unwrap();
                     } else {
-                        let files = fetches.join(&own_hash).join("files");
+                        let files = unfinished.join(&own_hash).join("files");
                         std::fs::create_dir_all(&files).unwrap();
                         for n in 1..=2 {
                             std::fs::write(files.join(format!("{n}.flac")), "x").unwrap();
                         }
                     }
-                    std::fs::write(fetches.join("dht.dat__temp"), "nodes").unwrap();
+                    std::fs::write(unfinished.join("dht.dat__temp"), "nodes").unwrap();
                     true
                 })),
                 ..crate::testing::Fake::default()
