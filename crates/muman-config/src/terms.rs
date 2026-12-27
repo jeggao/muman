@@ -182,6 +182,14 @@ impl Query {
                     }
                 }
             };
+            let says_nothing = match &test {
+                Test::Word(text) | Test::Contains(_, text) => text.trim().is_empty(),
+                Test::Matches(_, re) => re.as_str().is_empty(),
+                _ => false,
+            };
+            if says_nothing {
+                bail!("`{raw}` names no text, and so would match every song");
+            }
             parsed.push(Term { negated, test });
         }
         Ok(Self(parsed))
@@ -376,6 +384,39 @@ mod tests {
             assert_eq!(text(quoted), read(plain), "{quoted} in the song list");
         }
         assert_eq!(read("\"paper comets\"").1, "Word(\"paper comets\")");
+    }
+
+    #[test]
+    fn a_term_that_names_no_text_is_refused() {
+        let parse = |t: &str| Query::parse(&[t.to_string()], &BTreeSet::new());
+        for term in [
+            "title:",
+            "title:\"\"",
+            "title:\" \"",
+            "title::",
+            "title:\u{301}",
+            "\u{fe0f}",
+            "\u{301}",
+            "^title:",
+            "\"\"",
+            "''",
+        ] {
+            let e = parse(term).map(|q| format!("{q:?}")).unwrap_err();
+            assert!(
+                e.downcast_ref::<crate::errors::Refused>().is_some(),
+                "{term:?}"
+            );
+        }
+        for term in [
+            "title:=",
+            "title:=\"\"",
+            "title::.",
+            "title:.",
+            "'til",
+            "has:title",
+        ] {
+            assert!(parse(term).is_ok(), "{term:?}");
+        }
     }
 
     #[test]
