@@ -300,3 +300,32 @@ fn an_album_artist_taken_from_an_artist_set_by_hand_is_left_alone() {
     let facts = knowing(VENN, "Marlo Venn", &[]);
     assert!(spell(&planned, &facts, Spelling::Original).is_empty());
 }
+
+#[test]
+fn a_name_a_server_wrote_wrong_spells_a_song_as_any_source_s_value_is_read() {
+    let planned = vec![
+        song(
+            0,
+            &[
+                (Field::Artist, "Marlo Venn", RECORD),
+                (Field::MusicBrainzArtistId, VENN, RECORD),
+            ],
+        ),
+        song(1, &[(Field::Artist, "MARLO VENN", "manual:a.flac")]),
+    ];
+    let spelled_as = |name: &str| {
+        let spelled = spell(&planned, &knowing(VENN, name, &[]), Spelling::Original);
+        names(&spelled)
+            .iter()
+            .map(|(n, _, name)| (*n, (*name).to_string()))
+            .collect::<Vec<_>>()
+    };
+    let venn = |n: usize| (n, "Marlo Venn".to_string());
+    assert_eq!(spelled_as("Marlo\u{0} Venn\u{202E}"), [venn(1)]);
+    assert_eq!(spelled_as("Marlo\nVenn"), [venn(1)]);
+    assert_eq!(
+        spelled_as(&"Marlo Venn ".repeat(1000)),
+        [venn(1)],
+        "no name"
+    );
+}

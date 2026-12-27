@@ -27,7 +27,9 @@
 //!   artist's.
 //!
 //! Only a credit naming one artist is spelled so: no one name stands for
-//! a credit of several. A tag set by hand is never changed.
+//! a credit of several. A tag set by hand is never changed. A record's
+//! names are read as any source's values are ([`tags::offer`]): a control
+//! character in one is dropped, and one longer than any name spells none.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +40,7 @@ use crate::record::CreditedArtist;
 use crate::resolve::Resolved;
 use crate::similar;
 use crate::source::SourceKey;
-use crate::tags::Field;
+use crate::tags::{self, Field, Offers};
 
 /// The credits spelled, each with the field holding its artist's ID.
 const CREDITS: [(Field, Field); 2] = [
@@ -227,6 +229,13 @@ fn is_hint(alias: &crate::record::Alias) -> bool {
     alias.kind.as_deref() == Some("Search hint")
 }
 
+/// `name`, a record's, as an artist any source offers is read.
+fn read(name: &str) -> Option<String> {
+    let mut offers = Offers::new();
+    tags::offer(&mut offers, Field::Artist, vec![name.to_string()], true);
+    offers.remove(&Field::Artist)?.values.pop()
+}
+
 /// How the group of artist `id` is spelled, why, and the spellings as
 /// common among its records, which a credit keeps; none where no
 /// spelling is known.
@@ -237,8 +246,8 @@ fn spelled<'a>(
     artist: Option<&&CreditedArtist>,
     spelling: Spelling,
 ) -> Option<(String, String, Vec<&'a str>)> {
-    if let Some(artist) = artist.filter(|a| !a.name.is_empty()) {
-        if spelling == Spelling::Latin && !latin_only(&artist.name) {
+    if let Some((artist, own)) = artist.and_then(|a| Some((a, read(&a.name)?))) {
+        if spelling == Spelling::Latin && !latin_only(&own) {
             let latin = artist
                 .aliases
                 .iter()
@@ -247,14 +256,15 @@ fn spelled<'a>(
                     let english = a.locale.as_deref().is_some_and(|l| l.starts_with("en"));
                     let legal = a.kind.as_deref() == Some("Legal name");
                     (!a.primary, legal, !english, a.name.as_str())
-                });
+                })
+                .and_then(|a| read(&a.name));
             if let Some(alias) = latin {
                 let why = format!("musicbrainz artist {id}'s name in Latin letters");
-                return Some((alias.name.clone(), why, Vec::new()));
+                return Some((alias, why, Vec::new()));
             }
         }
         let why = format!("musicbrainz artist {id}'s own name");
-        return Some((artist.name.clone(), why, Vec::new()));
+        return Some((own, why, Vec::new()));
     }
     let by_record: Vec<&Credit<'a>> = members
         .iter()

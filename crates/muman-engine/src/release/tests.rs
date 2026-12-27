@@ -1,6 +1,7 @@
 use super::*;
 use crate::codec::Codec;
 use crate::resolve::{AudioRef, Format, Plan, TAGGING, TagWhy, Why, render_version};
+use crate::tags::Offer;
 
 const ALBUM: &str = "00000000-0000-0000-0000-0000000000a1";
 const BEST_OF: &str = "00000000-0000-0000-0000-0000000000a2";
@@ -416,4 +417,18 @@ fn a_release_holding_more_of_an_album_beats_the_one_most_of_it_is_on() {
             .values()
             .all(|p| value(p, Field::MusicBrainzAlbumId) == Some(ALBUM))
     );
+}
+
+#[test]
+fn a_release_s_fields_are_read_as_any_source_s_values_are() {
+    let mut found = recording(1, &[(ALBUM, "Harbor\u{0} Nights\nLive", &["Album"], 1)]);
+    found.releases[0].date = Some("../2001".into());
+    found.releases[0].track = Some(0);
+    let mut lib = library(&[BEST_OF], vec![vec![found]]);
+    lib.songs[0].release = Some(ALBUM.into());
+    let picks = choose_in(&lib, &Release::default());
+    let first = |f: Field| picks[&0].offers.get(&f).map(|o| o.values[0].as_str());
+    assert_eq!(first(Field::Album), Some("Harbor Nights Live"));
+    assert_eq!(first(Field::MusicBrainzAlbumId), Some(ALBUM));
+    assert_eq!((first(Field::Date), first(Field::Track)), (None, None));
 }

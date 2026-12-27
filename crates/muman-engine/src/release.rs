@@ -47,7 +47,7 @@ use crate::resolve::Resolved;
 use crate::settings::{Release, ReleasePrefer};
 use crate::similar;
 use crate::source::SourceKey;
-use crate::tags::{Field, Offer, Offers};
+use crate::tags::{self, Field, Offers};
 
 /// The share of an album unit's songs a release must hold, in percent,
 /// to be the unit's: under it, the songs are more likely on several
@@ -563,18 +563,9 @@ fn least_cost(costs: &[Vec<Option<i64>>]) -> Vec<Option<usize>> {
 fn pick(m: &Member<'_>, place: &Place<'_>, why: String) -> Pick {
     let r = place.release;
     let mut offers = Offers::new();
-    let mut give = |field: Field, values: Vec<String>| {
-        if !values.is_empty() {
-            offers.insert(
-                field,
-                Offer {
-                    values,
-                    structured: true,
-                    also: Vec::new(),
-                },
-            );
-        }
-    };
+    // As a server wrote it, so read as any source's values are.
+    let mut give =
+        |field: Field, values: Vec<String>| tags::offer(&mut offers, field, values, true);
     let number = |n: Option<u32>| n.map(|n| n.to_string()).into_iter().collect();
     give(Field::Album, vec![r.title.clone()]);
     give(Field::MusicBrainzAlbumId, vec![r.id.clone()]);
