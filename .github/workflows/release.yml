@@ -95,6 +95,9 @@ jobs:
           printf 'tag=%s\nref=%s\nbuild=%s\nrelease=%s\n' "$tag" "$ref" "$build" "$release" \
             >> "$GITHUB_OUTPUT"
 
+  # What is shipped is compiled here, from locked sources: no cache, as any
+  # job that ran on main could have written it, and no third party's
+  # action, whose `pre` script would run even where its step is skipped.
   build:
     name: build (${{ matrix.target }})
     needs: version
@@ -134,10 +137,6 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update \
             --target ${{ matrix.target }}
           rustup default "$RUST_TOOLCHAIN"
-      # A release is compiled from its locked sources alone: any job that
-      # ran on main could have written what this cache holds.
-      - if: needs.version.outputs.release != 'true'
-        uses: Swatinem/rust-cache@v2
       - if: matrix.glibc
         uses: actions/setup-python@v7
         with:
