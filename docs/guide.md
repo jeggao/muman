@@ -217,7 +217,7 @@ is written as `1` or `0`. These tags take a value in a set form:
 | `initialkey` | Written as `KEY` and `INITIALKEY` in Vorbis comments; in MP3 as `TKEY` when it is a key that frame holds (`Abm`, `F#`), else as a user text frame |
 
 A song's `language` is the one it is sung in, which decides what its
-[lyrics](configuration.md#which-lyrics-a-song-takes) are. A source's
+[lyrics](metadata.md#which-lyrics-a-song-takes) are. A source's
 own `comment` is written only with `[library] source_comments`. `add
 --artist`, `--album` and the other tag flags set tags on every song an
 `add` lists, and `muman status` shows each tag's value and the source

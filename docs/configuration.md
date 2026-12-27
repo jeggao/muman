@@ -112,7 +112,7 @@ is bytes, hertz or a fraction; a bitrate, time, loudness or level needs its unit
 |---|---|
 | `[library]` | The library folder, the [path template](#the-path-template), [safe names](#safe-names-on-every-system), fallback names, whether sources' comments are written, and [the most the library may take](audio.md#library-size) |
 | `[tags]`, `[release]` | [Which kind of source is believed](metadata.md#which-source-is-believed) first, [which release](metadata.md#which-release) a song is on and its date, [how an artist is spelled](metadata.md#one-name-for-each-artist), [overrides by torrent or channel](metadata.md#overrides-by-torrent-or-channel), the [house style](metadata.md#house-style), and how [cleaning](metadata.md#cleaning) writes quotes, apostrophes and hyphens |
-| `[lyrics]` | The languages you read, [which lyrics a song takes](#which-lyrics-a-song-takes) and [where they go](#where-lyrics-go) |
+| `[lyrics]` | The languages you read, [which lyrics a song takes](metadata.md#which-lyrics-a-song-takes) and [where they go](#where-lyrics-go) |
 | `[audio]` | [The codecs](audio.md#codecs) copied as they are, what the rest is encoded to, each encoder's bitrate, and the speaker layouts kept |
 | `[audio.pick.*]` | [How audio sources are ranked](#how-sources-are-ranked) |
 | `[loudness]` | [How songs are levelled](audio.md#loudness) |
@@ -253,55 +253,6 @@ A setting at its default needs no trust, nor does one taken out, which
 is asked about again when put back. `list`, `duplicates`, `purge`,
 `completions`, `check` without `--decode` or `--upstream`, and an
 export that encodes nothing never ask.
-
-## Which lyrics a song takes
-
-Lyrics have one of three roles, set by their language against the one
-the song is sung in:
-
-- **Original:** in the language sung.
-- **Romanization:** in that language's Latin letters, as `ja-Latn` for
-  a song sung in `ja`.
-- **Translation:** in a language `[lyrics] read` names. A translation
-  into any other language is never taken.
-
-Lyrics that say nothing of their language, as LRCLIB's, count as the
-original. The language sung is the song's `language` tag: one set by
-hand, else a MusicBrainz work's lyrics language, a file's own tag, the
-language YouTube gives a video's audio, or that of the audio file's own
-lyrics tag; never a subtitle's, which may be a translation. YouTube's
-language is the one its uploader set, so it counts only where the
-song's title and its release's script could be in it: a title in kana
-is Japanese, never Korean or Chinese.
-
-`[lyrics] prefer` lists the roles, and `"timed"` or `"untimed"`, best
-first. Lyrics rank by the first entry that tells them apart, and a role
-left out is never taken. Its default is in
-[new.toml](../crates/muman-core/src/new.toml). This takes a song's own words,
-else their romanization, timed lyrics before untimed ones of the same
-role, and never a translation:
-
-```toml
-[lyrics]
-read = ["en"]
-prefer = ["original", "romanization", "timed"]
-```
-
-Put `"timed"` first to take timed lyrics of any role before untimed
-ones. A translation is for lyrics you can read, so the original counts
-as one too when it is in a language `read` names. With
-`"translation"` first and `"original"` after, a song sung in a language
-you read takes its own lyrics, and one sung in another a translation.
-
-Of lyrics `prefer` ranks alike, those in the language `read` names
-first win, then those surest to be the chosen audio's recording. Where
-the language sung is unknown, no lyrics have a role, so `prefer` ranks
-them all alike, and only lyrics in a language `read` names are taken; a
-song file's own lyrics in another language rank after those.
-
-Languages match as a browser matches them: `zh` takes `zh-Hant`,
-`zh-TW` takes `zh-Hant` but never `zh-Hans`, `pt-BR` takes `pt-PT`
-after any `pt-BR`, and `ger`, `deu` and `de` are one language.
 
 ## Where lyrics go
 

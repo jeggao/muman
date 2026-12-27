@@ -112,7 +112,7 @@ written as PNG; one that does not decode is said, and is no cover.
 
 ### Lyrics
 
-Lyrics rank first by [role, timing and language](configuration.md#which-lyrics-a-song-takes).
+Lyrics rank first by [role, timing and language](metadata.md#which-lyrics-a-song-takes).
 Only subtitles a person wrote count; generated captions never do. Lyrics from a source
 other than the chosen audio must be of the same recording. muman shifts
 them by the offset it measured between the two, and stretches them when

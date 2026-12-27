@@ -330,6 +330,55 @@ source's own, so an artist it reads stands though `credits = false`
 left out the source's own. A title the pattern does not fit is left as
 it is.
 
+## Which lyrics a song takes
+
+Lyrics have one of three roles, set by their language against the one
+the song is sung in:
+
+- **Original:** in the language sung.
+- **Romanization:** in that language's Latin letters, as `ja-Latn` for
+  a song sung in `ja`.
+- **Translation:** in a language `[lyrics] read` names. A translation
+  into any other language is never taken.
+
+Lyrics that say nothing of their language, as LRCLIB's, count as the
+original. The language sung is the song's `language` tag: one set by
+hand, else a MusicBrainz work's lyrics language, a file's own tag, the
+language YouTube gives a video's audio, or that of the audio file's own
+lyrics tag; never a subtitle's, which may be a translation. YouTube's
+language is the one its uploader set, so it counts only where the
+song's title and its release's script could be in it: a title in kana
+is Japanese, never Korean or Chinese.
+
+`[lyrics] prefer` lists the roles, and `"timed"` or `"untimed"`, best
+first. Lyrics rank by the first entry that tells them apart, and a role
+left out is never taken. Its default is in
+[new.toml](../crates/muman-core/src/new.toml). This takes a song's own words,
+else their romanization, timed lyrics before untimed ones of the same
+role, and never a translation:
+
+```toml
+[lyrics]
+read = ["en"]
+prefer = ["original", "romanization", "timed"]
+```
+
+Put `"timed"` first to take timed lyrics of any role before untimed
+ones. A translation is for lyrics you can read, so the original counts
+as one too when it is in a language `read` names. With
+`"translation"` first and `"original"` after, a song sung in a language
+you read takes its own lyrics, and one sung in another a translation.
+
+Of lyrics `prefer` ranks alike, those in the language `read` names
+first win, then those surest to be the chosen audio's recording. Where
+the language sung is unknown, no lyrics have a role, so `prefer` ranks
+them all alike, and only lyrics in a language `read` names are taken; a
+song file's own lyrics in another language rank after those.
+
+Languages match as a browser matches them: `zh` takes `zh-Hant`,
+`zh-TW` takes `zh-Hant` but never `zh-Hans`, `pt-BR` takes `pt-PT`
+after any `pt-BR`, and `ger`, `deu` and `de` are one language.
+
 ## Cleaning
 
 muman cleans every tag a source offers before ranking it, so `Paper
