@@ -67,7 +67,10 @@
 //! so the rules reading quotes read them as the source wrote them.
 //!
 //! `brackets`, which writes `((x))` once as `(x)`, and the tidying after
-//! every rule read nested brackets in one pass, however deep.
+//! every rule read nested brackets in one pass, however deep. A source may
+//! offer 64 values of 4 KiB for a field, read again at every resolve, so
+//! no rule holds each part of a value against every other: `restated`
+//! reads the first `MOST_QUALIFIERS` qualifiers alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -450,12 +453,9 @@ pub fn clean(field: Field, offer: &Offer, ctx: &Context<'_>, settings: &Settings
         }
         if changed {
             rules.push(rule.name);
-            values = next.into_iter().fold(Vec::new(), |mut seen, v| {
-                if !seen.contains(&v) {
-                    seen.push(v);
-                }
-                seen
-            });
+            let mut seen = BTreeSet::new();
+            next.retain(|v| seen.insert(v.clone()));
+            values = next;
         }
     }
     Cleaned { values, rules }
@@ -523,21 +523,29 @@ fn spans(s: &str) -> Vec<Span> {
 /// closed, and whether it is inside no other.
 fn pairs(s: &str) -> Vec<(Span, bool)> {
     let mut out = Vec::new();
-    let mut open: Vec<(usize, char)> = Vec::new();
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // How many of each kind are open, so a close of none is passed over
+    // without looking through those of the others.
+    let mut waiting = [0_usize; BRACKETS.len()];
     for (i, c) in s.char_indices() {
-        if BRACKETS.iter().any(|(o, _)| *o == c) {
-            open.push((i, c));
-        } else if let Some((o, _)) = BRACKETS.iter().find(|(_, close)| *close == c)
-            && let Some(at) = open.iter().rposition(|(_, oc)| oc == o)
+        if let Some(kind) = BRACKETS.iter().position(|(o, _)| *o == c) {
+            open.push((i, kind));
+            waiting[kind] += 1;
+        } else if let Some(kind) = BRACKETS.iter().position(|(_, close)| *close == c)
+            && waiting[kind] > 0
         {
-            let (start, _) = open[at];
-            open.truncate(at);
-            let span = Span {
-                start,
-                end: i + c.len_utf8(),
-                open: *o,
-            };
-            out.push((span, open.is_empty()));
+            while let Some((start, inner)) = open.pop() {
+                waiting[inner] -= 1;
+                if inner == kind {
+                    let span = Span {
+                        start,
+                        end: i + c.len_utf8(),
+                        open: BRACKETS[kind].0,
+                    };
+                    out.push((span, open.is_empty()));
+                    break;
+                }
+            }
         }
     }
     out
@@ -963,8 +971,14 @@ fn remaster(v: &str, _: &At<'_>) -> Option<Vec<String>> {
 /// Words a restatement may add to what an earlier qualifier said.
 const RESTATING: [&str; 5] = ["remaster", "remastered", "digitally", "version", "edition"];
 
+/// The most qualifiers read for one said before, as the module says.
+const MOST_QUALIFIERS: usize = 64;
+
 fn restated(v: &str, _: &At<'_>) -> Option<Vec<String>> {
-    let qualifiers: Vec<Span> = spans(v).into_iter().filter(|s| s.is_qualifier()).collect();
+    let qualifiers: Vec<Span> = (spans(v).into_iter())
+        .filter(|s| s.is_qualifier())
+        .take(MOST_QUALIFIERS)
+        .collect();
     let mut doomed: Vec<Span> = Vec::new();
     for (i, later) in qualifiers.iter().enumerate() {
         let said: BTreeSet<String> = words(later.inner(v))
@@ -1397,6 +1411,11 @@ fn opens(prev: Option<char>) -> bool {
 
 fn typographic(v: &str) -> String {
     let chars: Vec<char> = v.chars().map(ascii).collect();
+    let last_close = (1..chars.len()).rev().find(|&j| {
+        chars[j] == '\''
+            && !opens(Some(chars[j - 1]))
+            && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())
+    });
     let mut out = String::with_capacity(v.len());
     for (i, &c) in chars.iter().enumerate() {
         let (prev, next) = (out.chars().last(), chars.get(i + 1).copied());
@@ -1410,11 +1429,7 @@ fn typographic(v: &str) -> String {
                     .collect();
                 let elided =
                     next.is_some_and(|n| n.is_ascii_digit()) || ELISIONS.contains(&word.as_str());
-                let closed = (i + 1..chars.len()).any(|j| {
-                    chars[j] == '\''
-                        && !opens(Some(chars[j - 1]))
-                        && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())
-                });
+                let closed = last_close.is_some_and(|j| j > i);
                 if closed && !elided { '‘' } else { '’' }
             }
             '"' if opens(prev) => '“',

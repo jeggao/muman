@@ -805,3 +805,26 @@ fn an_emoji_is_what_shows_as_one() {
         assert!(!is_emoji(text), "{text}");
     }
 }
+
+#[test]
+fn a_value_of_many_parts_is_cleaned_in_one_pass() {
+    let many: Vec<String> = (0..40_000).map(|i| format!("a{i}")).collect();
+    let artists = kept(Field::Artist, &format!("{};a0", many.join(";")));
+    assert_eq!(artists, many);
+    let unpaired = format!("Paper Comets {}a{}", "(".repeat(20_000), "]".repeat(20_000));
+    assert_eq!(kept(Field::Title, &unpaired), [unpaired.as_str()]);
+    let quoted = format!("Paper Comets{}", " 'a".repeat(20_000));
+    let typed = run(Field::Title, &[&quoted], true, &[], &Settings::default());
+    assert_eq!(typed.values, [quoted.replace('\'', "’")]);
+}
+
+#[test]
+fn a_title_of_many_brackets_keeps_what_none_restates() {
+    let many: String = (0..4000).map(|i| format!("(b{i})")).collect();
+    let title = format!("Paper Comets {many}");
+    assert_eq!(kept(Field::Title, &title), [title.as_str()]);
+    assert_eq!(
+        kept(Field::Title, "Paper Comets (Live) [Live Version]"),
+        ["Paper Comets (Live)"]
+    );
+}
