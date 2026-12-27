@@ -875,9 +875,7 @@ fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Res
     let dir = places.partial.join(meta.hash());
     let at = |f: &File| dir.join(index_path(f));
     // Each is checked before any moves: a piece may span the next.
-    let whole: Vec<bool> = (wanted.files.iter())
-        .map(|f| crate::torrent::checks(meta, f, at))
-        .collect();
+    let whole = crate::torrent::whole(meta, &wanted.files, at);
     let mut fetched = Fetched::default();
     let mut unplaced = Vec::new();
     for (file, whole) in wanted.files.iter().zip(whole) {
@@ -959,15 +957,12 @@ fn place_checked(places: &Places<'_>, wanted: &Wanted<'_>) -> Fetched {
     let meta = wanted.meta;
     let dir = places.partial.join(meta.hash());
     let at = |f: &File| dir.join(index_path(f));
-    let whole: Vec<&File> = wanted
-        .files
-        .iter()
-        .copied()
-        .filter(|f| crate::torrent::checks(meta, f, at))
-        .collect();
+    let whole = crate::torrent::whole(meta, &wanted.files, at);
     let mut fetched = Fetched::default();
-    for file in whole {
-        if let SourceKey::Torrent(key) = meta.key(file) {
+    for (file, whole) in wanted.files.iter().zip(whole) {
+        if let SourceKey::Torrent(key) = meta.key(file)
+            && whole
+        {
             let _ = put(places, key, &at(file), &mut fetched);
         }
     }
@@ -1207,19 +1202,17 @@ fn wanted_files<'m>(
     keys: &[SourceKey],
 ) -> Vec<&'m File> {
     let hash = meta.hash();
-    let listed: Vec<&Path> = listed
+    let paths: BTreeMap<PathBuf, &Path> = (meta.files.iter().rev())
+        .map(|f| (crate::relpath::normalized(&f.path), f.path.as_path()))
+        .collect();
+    let folders: BTreeSet<Option<&Path>> = listed
         .iter()
         .filter_map(|k| match k {
-            SourceKey::Torrent(t) if t.hash() == hash => Some(
-                meta.files
-                    .iter()
-                    .find(|f| crate::relpath::normalized(&f.path) == t.path())?
-                    .path
-                    .as_path(),
-            ),
+            SourceKey::Torrent(t) if t.hash() == hash => Some(paths.get(t.path())?.parent()),
             _ => None,
         })
         .collect();
+    let keys: BTreeSet<&SourceKey> = keys.iter().collect();
     crate::torrent::selected(meta)
         .into_iter()
         .filter(|f| {
@@ -1231,7 +1224,7 @@ fn wanted_files<'m>(
                 return false;
             };
             crate::store::kind_of(&f.path) != Some(crate::store::Kind::Media)
-                && listed.iter().any(|s| f.path.parent() == s.parent())
+                && folders.contains(&f.path.parent())
                 && !crate::store::torrent_path(places.store, t).is_file()
         })
         .collect()

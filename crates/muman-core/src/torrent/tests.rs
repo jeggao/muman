@@ -686,3 +686,42 @@ fn a_folder_another_client_left_is_read_in_the_spelling_it_holds() {
     let at = meta.files[0].named_in(&found).unwrap();
     assert!(at.exists(), "a client that composed the names is read too");
 }
+
+#[test]
+fn a_piece_many_files_share_is_read_once() {
+    const MANY: usize = 200;
+    let names: Vec<String> = (0..MANY).map(|n| format!("{n:03}.flac")).collect();
+    let info = B::D(vec![
+        ("name", s("The Glass Orchards")),
+        ("piece length", B::I(1 << 20)),
+        (
+            "pieces",
+            B::S(Sha1::digest("song".repeat(MANY).as_bytes()).to_vec()),
+        ),
+        (
+            "files",
+            B::L(
+                (names.iter())
+                    .map(|n| B::D(vec![("length", B::I(4)), ("path", path(&[n]))]))
+                    .collect(),
+            ),
+        ),
+    ]);
+    let meta = Metainfo::read(&torrent(info, &[]).0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for f in &meta.files {
+        std::fs::write(dir.path().join(f.index.to_string()), "song").unwrap();
+    }
+    let opened = std::cell::Cell::new(0);
+    let at = |f: &File| {
+        opened.set(opened.get() + 1);
+        dir.path().join(f.index.to_string())
+    };
+    let files: Vec<&File> = meta.files.iter().collect();
+    assert_eq!(whole(&meta, &files, at), [true; MANY]);
+    assert_eq!(
+        opened.get(),
+        MANY,
+        "each file opened once for their one piece"
+    );
+}

@@ -44,7 +44,8 @@
 //! these, no sum of offsets and lengths overflows, and a torrent that
 //! breaks one is refused whole, as libtorrent refuses it. A piece is
 //! checked by reading it a chunk at a time, never whole, so a long piece
-//! costs time, not memory.
+//! costs time, not memory, and once for all the files that share it
+//! ([`whole`]).
 //!
 //! Of a torrent's files, muman fetches its songs and what they bring
 //! ([`selected`]): each `.lrc` and picture named as a song file is, and
@@ -368,22 +369,44 @@ fn wanted(meta: &Metainfo) -> Vec<&File> {
 /// short, and the hash of each the one the metainfo holds. Padding
 /// between files reads as the zeros it holds.
 #[must_use]
-#[deny(clippy::arithmetic_side_effects)]
 pub fn checks(meta: &Metainfo, file: &File, at: impl Fn(&File) -> PathBuf) -> bool {
+    whole(meta, &[file], at) == [true]
+}
+
+/// Which of `files`, of `meta`, check as [`checks`] says, in their order.
+/// A piece several of them share is read once: a torrent may hold
+/// thousands of small files in one piece of half a gigabyte.
+#[must_use]
+#[deny(clippy::arithmetic_side_effects)]
+pub fn whole(meta: &Metainfo, files: &[&File], at: impl Fn(&File) -> PathBuf) -> Vec<bool> {
     let piece = meta.piece_length;
-    let Some((first, last)) = spanned(file, piece) else {
-        return piece > 0;
+    let mut checked = std::collections::HashMap::new();
+    files
+        .iter()
+        .map(|file| {
+            let Some((first, last)) = spanned(file, piece) else {
+                return piece > 0;
+            };
+            (first..=last).all(|n| {
+                *checked
+                    .entry(n)
+                    .or_insert_with(|| piece_checks(meta, n, &at))
+            })
+        })
+        .collect()
+}
+
+/// Whether the `n`-th v1 piece of `meta` holds the hash it names.
+#[deny(clippy::arithmetic_side_effects)]
+fn piece_checks(meta: &Metainfo, n: u64, at: &impl Fn(&File) -> PathBuf) -> bool {
+    let Some(want) = usize::try_from(n).ok().and_then(|n| meta.pieces.get(n)) else {
+        return false;
     };
-    (first..=last).all(|n| {
-        let Some(want) = usize::try_from(n).ok().and_then(|n| meta.pieces.get(n)) else {
-            return false;
-        };
-        let Some(start) = n.checked_mul(piece) else {
-            return false;
-        };
-        let end = start.saturating_add(piece).min(meta.total);
-        piece_hash(meta, start, end, &at).is_some_and(|h| h.as_slice() == want)
-    })
+    let Some(start) = n.checked_mul(meta.piece_length) else {
+        return false;
+    };
+    let end = start.saturating_add(meta.piece_length).min(meta.total);
+    piece_hash(meta, start, end, at).is_some_and(|h| h.as_slice() == want)
 }
 
 /// The first and last piece `file` spans; none for an empty file, or a
@@ -411,7 +434,9 @@ fn piece_hash(
     let mut chunk = vec![0; usize::try_from(size).map_or(CHECK_CHUNK, |s| s.min(CHECK_CHUNK))];
     let mut hash = Sha1::new();
     let mut done = start;
-    for f in meta.files.iter().filter(|f| f.length > 0) {
+    let before = (meta.files).partition_point(|f| f.offset.saturating_add(f.length) <= start);
+    let within = (meta.files.iter().skip(before)).take_while(|f| f.offset < end);
+    for f in within.filter(|f| f.length > 0) {
         let (from, to) = (
             start.max(f.offset),
             end.min(f.offset.checked_add(f.length)?),
@@ -458,17 +483,19 @@ pub fn sharing<'m>(meta: &'m Metainfo, files: &[&File]) -> Vec<&'m File> {
     let pieces = |f: &File| {
         let last_byte = f.offset.saturating_add(f.length.saturating_sub(1));
         let piece_of = |byte: u64| byte.checked_div(piece).unwrap_or_default();
-        piece_of(f.offset)..=piece_of(last_byte)
+        (piece_of(f.offset), piece_of(last_byte))
     };
+    let among: std::collections::HashSet<usize> = files.iter().map(|f| f.index).collect();
+    // Files follow each other, so theirs are in order by both ends.
+    let mut theirs: Vec<(u64, u64)> = files.iter().map(|f| pieces(f)).collect();
+    theirs.sort_unstable();
     meta.files
         .iter()
-        .filter(|f| f.length > 0 && !files.iter().any(|s| s.index == f.index))
+        .filter(|f| f.length > 0 && !among.contains(&f.index))
         .filter(|f| {
-            let mine = pieces(f);
-            files.iter().any(|s| {
-                let theirs = pieces(s);
-                mine.start() <= theirs.end() && theirs.start() <= mine.end()
-            })
+            let (first, last) = pieces(f);
+            let next = theirs.partition_point(|(_, end)| *end < first);
+            theirs.get(next).is_some_and(|(start, _)| *start <= last)
         })
         .collect()
 }
@@ -479,12 +506,11 @@ pub fn sharing<'m>(meta: &'m Metainfo, files: &[&File]) -> Vec<&'m File> {
 /// torrent of one file by its name.
 #[deny(clippy::arithmetic_side_effects)]
 fn v1_list(info: &[(&[u8], Value<'_>)], name: &str, roots: &[Rooted]) -> Result<(Vec<File>, u64)> {
-    let root_of = |named: &[String]| {
-        roots
-            .iter()
-            .find(|(p, _, _)| p == named)
-            .and_then(|(_, _, r)| r.clone())
-    };
+    // The first the tree gives a path, as `rev` leaves it last.
+    let by_path: std::collections::HashMap<&[String], &Option<String>> = (roots.iter().rev())
+        .map(|(path, _, root)| (path.as_slice(), root))
+        .collect();
+    let root_of = |named: &[String]| by_path.get(named).copied().cloned().flatten();
     let Some(Value::List(list)) = get(info, "files") else {
         let Some(Value::Int(length)) = get(info, "length") else {
             bail!("not a torrent: its `info` has neither `files` nor `length`");
