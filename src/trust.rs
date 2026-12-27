@@ -21,8 +21,10 @@
 //! brings a record of its own. Each setting is therefore recorded by a
 //! mark only this user's key makes ([`crate::mark`]): a record another
 //! user or machine made, one written to look trusted and one an earlier
-//! muman kept without a key are none, and the list is asked about. Where
-//! no key can be kept, it is asked about each time.
+//! muman kept without a key are none, and the list is asked about. A
+//! home used from two machines keeps the marks of each, up to `KEYS`,
+//! so a yes on one leaves the other's standing. Where no key can be kept,
+//! the list is asked about each time.
 //!
 //! A run is held to what the list set as the user was asked
 //! ([`Trusted`]). In a home shared with someone else, as through a synced
@@ -70,7 +72,7 @@
 //! copies the library and the song list as they are. None of them asks,
 //! so a list not trusted yet can be read, and exported as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Mutex, PoisonError};
@@ -94,6 +96,11 @@ use crate::ui::Prompter;
 
 /// What stands for a part hidden that could be more than a secret.
 const COMMAND: &str = "<redacted, but it may be a command: read it in the song list>";
+
+/// The most keys whose marks a home keeps: a home used from a few
+/// machines keeps each one's, and one handed over with more brings no
+/// record that grows.
+const KEYS: usize = 8;
 
 /// One setting that runs a program or reaches a server, as the song list
 /// holds it.
@@ -428,12 +435,14 @@ pub fn gate<W: Write>(
     let home = &dirs.home;
     let trusted = State::trusted_in(home)?;
     // One that does not read is said as what is trusted is kept.
-    let key = dirs
+    let own = dirs
         .key_folder()
-        .and_then(|own| Key::kept(own).ok().flatten());
-    let now = key.as_ref().map(|key| marks(key, held)).unwrap_or_default();
-    if held.iter().all(|h| recorded(&trusted, &now, h)) {
-        if trusted != now {
+        .and_then(|own| Key::kept(own).ok().flatten())
+        .map(Marks::new);
+    let recorded = |h: &Held| own.as_ref().is_some_and(|own| own.on(&trusted, h));
+    if held.iter().all(recorded) {
+        let now = own.as_ref().map(|own| own.record(&trusted, held));
+        if let Some(now) = now.filter(|now| *now != trusted) {
             State::keep_trusted(home, &now)?;
         }
         return Ok(true);
@@ -443,9 +452,12 @@ pub fn gate<W: Write>(
         "The song list sets commands muman runs, or servers it reaches, that are not trusted here:",
     )?;
     for h in held {
-        let mark = if recorded(&trusted, &now, h) {
+        let mark = if recorded(h) {
             ""
-        } else if key.is_some() && trusted.contains_key(&h.name) {
+        } else if own
+            .as_ref()
+            .is_some_and(|own| trusted.contains_key(&own.name(h)))
+        {
             " (changed)"
         } else {
             " (new)"
@@ -478,7 +490,7 @@ pub fn gate<W: Write>(
         .context("this system names no folder of your own outside the home")
         .and_then(Key::made);
     match made {
-        Ok(key) => State::keep_trusted(home, &marks(&key, held))?,
+        Ok(key) => State::keep_trusted(home, &Marks::new(key).record(&trusted, held))?,
         Err(e) => crate::ui::warning(
             out,
             &format!("What you trust cannot be kept, so it is asked about each time: {e:#}"),
@@ -487,17 +499,60 @@ pub fn gate<W: Write>(
     Ok(true)
 }
 
-/// The record of `held` trusted, as `key` marks it.
-fn marks(key: &Key, held: &[Held]) -> BTreeMap<String, String> {
-    held.iter()
-        .map(|h| (h.name.clone(), key.mark("trust", &h.digest)))
-        .collect()
+/// The marks this user's key makes of settings trusted, each recorded
+/// under the key's own name and the setting's, so those another machine's
+/// key made in the same home stand beside them.
+struct Marks {
+    key: Key,
+    id: String,
 }
 
-/// Whether `trusted` holds `h` as `now`, this user's marks, does.
-fn recorded(trusted: &BTreeMap<String, String>, now: &BTreeMap<String, String>, h: &Held) -> bool {
-    now.get(&h.name)
-        .is_some_and(|mark| trusted.get(&h.name) == Some(mark))
+/// The hex digits of a key's name.
+const ID: usize = 8;
+
+impl Marks {
+    fn new(key: Key) -> Self {
+        let id = key.mark("trust", "").chars().take(ID).collect();
+        Self { key, id }
+    }
+
+    /// What `h` is recorded under.
+    fn name(&self, h: &Held) -> String {
+        format!("{} {}", self.id, h.name)
+    }
+
+    fn mark(&self, h: &Held) -> String {
+        self.key.mark("trust", &h.digest)
+    }
+
+    /// Whether `trusted` records `h` as it is.
+    fn on(&self, trusted: &BTreeMap<String, String>, h: &Held) -> bool {
+        trusted.get(&self.name(h)) == Some(&self.mark(h))
+    }
+
+    /// `trusted` with this key's marks those of `held` alone, and the
+    /// marks of at most [`KEYS`] keys in all.
+    fn record(
+        &self,
+        trusted: &BTreeMap<String, String>,
+        held: &[Held],
+    ) -> BTreeMap<String, String> {
+        let mut others = BTreeSet::new();
+        let mut of_another = |name: &str| {
+            let id = name.split_once(' ').map(|(id, _)| id).filter(|id| {
+                id.len() == ID && *id != self.id && id.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            id.is_some_and(|id| {
+                others.contains(id) || (others.len() + 1 < KEYS && others.insert(id.to_string()))
+            })
+        };
+        trusted
+            .iter()
+            .filter(|(name, _)| of_another(name))
+            .map(|(name, mark)| (name.clone(), mark.clone()))
+            .chain(held.iter().map(|h| (self.name(h), self.mark(h))))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +700,43 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         assert_eq!(escaped("x\u{202e}y\u{9b}"), "x\\u{202e}y\\u{009b}");
         assert_eq!(escaped("a\u{61c}b\u{ad}c"), "a\\u{061c}b\\u{00ad}c");
         assert_eq!(escaped("Lumo Fenn é"), "Lumo Fenn é");
+    }
+
+    #[test]
+    fn a_home_two_machines_share_is_trusted_on_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = |own: &str| Dirs {
+            home: dir.path().join("home"),
+            library: dir.path().join("lib"),
+            locks: None,
+            own: Some(dir.path().join(own)),
+        };
+        let hook = |word: &str| {
+            let text = format!("version = 1\n[[hook]]\non = \"changed\"\nrun = [\"{word}\"]\n");
+            held_of(&text).unwrap()
+        };
+        let goes = |own: &str, held: &[Held], trust| {
+            gate(&on(own), held, trust, None, &mut Vec::new()).is_ok_and(|went| went)
+        };
+        assert!(goes("a", &hook("mpc"), true));
+        assert!(
+            !goes("b", &hook("mpc"), false),
+            "the other's yes is not one's own"
+        );
+        assert!(goes("b", &hook("mpc"), true));
+        assert!(
+            goes("a", &hook("mpc"), false),
+            "it stands beside the other's"
+        );
+        assert!(goes("a", &[], false));
+        assert!(!goes("a", &hook("mpc"), false), "taken down by its own");
+        assert!(goes("b", &hook("mpc"), false), "and by no other");
+        for n in 0..2 * KEYS {
+            assert!(goes(&format!("more {n}"), &hook("mpc"), true));
+            assert!(goes(&format!("more {n}"), &hook("mpc"), false));
+        }
+        let kept = State::trusted_in(&dir.path().join("home")).unwrap();
+        assert!(kept.len() <= KEYS, "{kept:?}");
     }
 
     #[test]
