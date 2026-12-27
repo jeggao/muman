@@ -267,12 +267,16 @@ impl System {
     // Every program muman runs is started here.
     #[expect(clippy::disallowed_methods)]
     fn command(&self, cmd: &[OsString]) -> Result<Command> {
-        let program: Vec<OsString> = match tools::TOOLS.iter().position(|t| cmd[0] == t.name) {
+        let tool = tools::TOOLS.iter().position(|t| cmd[0] == t.name);
+        let program: Vec<OsString> = match tool {
             Some(i) => self.tool(i)?.command.clone(),
             None => vec![cmd[0].clone()],
         };
         let mut command = Command::new(&program[0]);
         command.args(&program[1..]);
+        if tool.is_some() {
+            command.env(ELSEWHERE, "1");
+        }
         if cmd[0] == "yt-dlp" {
             // yt-dlp finds ffmpeg on PATH only; tell it which one muman uses.
             if let Ok(Found {
@@ -287,6 +291,13 @@ impl System {
         Ok(command)
     }
 }
+
+/// The variable that has Windows, and cmd.exe above all, look for a
+/// program a tool starts on `PATH` alone, not in the current folder
+/// first: a `.cmd` wrapper's `python` could else be one a downloaded
+/// folder holds. Other systems never look there. A hook is started
+/// without it, as its author may mean a program beside where muman runs.
+const ELSEWHERE: &str = "NoDefaultCurrentDirectoryInExePath";
 
 /// Python writes a pipe in the legacy code page on Windows, which
 /// mangles any path outside it; UTF-8 everywhere. Run as a module, as
@@ -349,6 +360,7 @@ fn version_of(tool: &'static Tool, command: &[OsString]) -> Result<String, ToolE
     version
         .args(&command[1..])
         .arg(tool.version_flag)
+        .env(ELSEWHERE, "1")
         .stdin(Stdio::null());
     if tool.name == "yt-dlp" {
         python(&mut version, &command[1..]);
@@ -1169,6 +1181,19 @@ mod tests {
             .flat_map(|n| [format!("out {n}"), format!("err {n}")])
             .collect();
         assert_eq!(said, written);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_a_tool_starts_is_not_looked_for_where_muman_is_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("wrapper");
+        let script = "echo \"${NoDefaultCurrentDirectoryInExePath:-unset}\"";
+        std::fs::write(&wrapper, script).unwrap();
+        for tool in &tools::TOOLS {
+            let command = ["sh".into(), wrapper.clone().into_os_string()];
+            assert_eq!(version_of(tool, &command).unwrap(), "1\n", "{}", tool.name);
+        }
     }
 
     #[cfg(unix)]
