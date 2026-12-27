@@ -1360,3 +1360,77 @@ fn lyrics_in_a_folder_given_go_to_their_songs_unless_a_song_there_brings_them() 
         "given to its song, not dropped: {text}"
     );
 }
+
+/// Picks the first song offered, having put a link to `to` in the place
+/// of the file `at`, as another user who may write its folder could while
+/// the question waits.
+struct Swaps {
+    at: PathBuf,
+    to: PathBuf,
+    linked: bool,
+}
+
+impl crate::ui::Prompter for Swaps {
+    fn ask(&mut self, _: &str) -> std::io::Result<bool> {
+        Ok(true)
+    }
+
+    fn choose(&mut self, _: &str, _: &[String], picked: &[usize]) -> std::io::Result<Vec<usize>> {
+        Ok(picked.to_vec())
+    }
+
+    fn select(&mut self, _: &str, _: &[String]) -> std::io::Result<Option<usize>> {
+        std::fs::remove_file(&self.at)?;
+        self.linked = crate::testing::link(&self.to, &self.at);
+        Ok(Some(0))
+    }
+
+    fn text(&mut self, _: &str, _: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn text_with(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: crate::ui::Check,
+    ) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn a_link_put_in_a_file_s_place_while_add_asks_is_not_read() {
+    let s = Setup::new();
+    let fake = library();
+    s.songs_named(&fake, &["Lantern Weather", "Lantern Weather (Live)"]);
+    let lrc = s.written(
+        "words/words.lrc",
+        "[ti:Lantern Weather]\n[ar:Marlo Venn]\n[00:02.00]rain\n",
+    );
+    let mut p = Swaps {
+        at: PathBuf::from(lrc),
+        to: PathBuf::from(s.written("private/notes.txt", "mine alone\n")),
+        linked: false,
+    };
+    let words = s.dir.path().join("words");
+    let done = run_with(
+        &s.job(&["add", &words.to_string_lossy()]),
+        &fake,
+        &Server::default(),
+        Some(&mut p),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    if !p.linked {
+        return;
+    }
+    let added = s.dir.path().join("home/sources/manual/added");
+    for name in s.added() {
+        let copy = std::fs::read_to_string(added.join(&name)).unwrap();
+        assert!(!copy.contains("mine alone"), "{name} is the file linked to");
+    }
+    let e = format!("{:#}", done.unwrap_err());
+    assert!(e.contains("leads out of"), "{e}");
+}

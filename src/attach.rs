@@ -105,7 +105,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::dirs::Dirs;
 use crate::facts::{self, LyricsAt};
-use crate::given::{self, MOST_READ};
+use crate::given::{Folder, MOST_PICTURE, MOST_READ};
 use crate::lyrics;
 use crate::manifest::{self, Edit, Manifest};
 use crate::picture::{self, Alike, Look};
@@ -149,8 +149,19 @@ const NO_MATCH: i64 = 10_000;
 /// Where accepted files are copied, inside the manual folder.
 pub use crate::dirs::ADDED;
 
-/// Files given to songs, each with what it holds.
-pub type Loose = Vec<(PathBuf, What)>;
+/// Files given to songs.
+pub type Loose = Vec<Given>;
+
+/// A file given to songs.
+#[derive(Debug, Clone)]
+pub struct Given {
+    pub path: PathBuf,
+    /// What it holds.
+    pub what: What,
+    /// The file or folder it was given as or in, which each read of it
+    /// stays inside: one asked about is read again once that is answered.
+    pub within: Folder,
+}
 
 /// What a loose file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +177,14 @@ impl What {
             Self::Lyrics => "the lyrics of",
             Self::Picture => "the cover of",
             Self::Tags => "the tags of",
+        }
+    }
+
+    /// The most bytes read of a file that holds it.
+    fn most(self) -> u64 {
+        match self {
+            Self::Picture => MOST_PICTURE,
+            Self::Lyrics | Self::Tags => MOST_READ,
         }
     }
 
@@ -192,9 +211,9 @@ pub const LOOSE: [&str; 10] = [
     "vtt",
 ];
 
-/// What `path` holds, if `add` matches it to songs rather than listing
-/// it: none for a song file or a folder.
-pub fn sort(path: &Path) -> Result<Option<What>> {
+/// What `path`, given as or in `within`, holds, if `add` matches it to
+/// songs rather than listing it: none for a song file or a folder.
+pub fn sort(within: &Folder, path: &Path) -> Result<Option<What>> {
     if path.is_dir() {
         return Ok(None);
     }
@@ -209,7 +228,7 @@ pub fn sort(path: &Path) -> Result<Option<What>> {
         return Ok(Some(What::Lyrics));
     }
     if LOOSE.contains(&ext.as_str()) {
-        let bytes = given::read(path, MOST_READ)?;
+        let bytes = within.read(path, MOST_READ)?;
         if tagfile::format_of(path, &lyrics::decode(&bytes)).is_some() {
             return Ok(Some(What::Tags));
         }
@@ -231,7 +250,7 @@ fn extension(path: &Path) -> String {
 }
 
 fn read_text(path: &Path) -> Result<String> {
-    Ok(lyrics::decode(&given::read(path, MOST_READ)?))
+    Ok(lyrics::decode(&crate::given::read(path, MOST_READ)?))
 }
 
 /// How loose files are matched.
@@ -869,6 +888,7 @@ struct Item {
     path: PathBuf,
     label: String,
     what: What,
+    within: Folder,
     /// The file as it is copied, where it is converted first.
     bytes: Option<Vec<u8>>,
     clues: Clues,
@@ -932,13 +952,14 @@ fn ids_of(tags: &Tags) -> BTreeSet<String> {
         .collect()
 }
 
-/// The subtitles at `path` converted to LRC at `lrc`, its bytes. ffmpeg
+/// The subtitles `given` converted to LRC at `lrc`, its bytes. ffmpeg
 /// reads subtitles as UTF-8 and drops each cue that is not, so they reach
 /// it as the text [`lyrics::decode`] makes of them, written beside `lrc`;
 /// WebVTT without its style and region blocks, after which ffmpeg reads
 /// no cue ([`lyrics::webvtt_cues`]).
-fn subtitles_as_lrc<R: Runner>(runner: &R, path: &Path, lrc: &Path) -> Result<Vec<u8>> {
-    let raw = given::read(path, MOST_READ)?;
+fn subtitles_as_lrc<R: Runner>(runner: &R, given: &Given, lrc: &Path) -> Result<Vec<u8>> {
+    let path = given.path.as_path();
+    let raw = given.within.read(path, given.what.most())?;
     let scratch = lrc.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let ext = extension(path);
@@ -958,9 +979,10 @@ fn subtitles_as_lrc<R: Runner>(runner: &R, path: &Path, lrc: &Path) -> Result<Ve
     std::fs::read(lrc).with_context(|| format!("reading {}", lrc.display()))
 }
 
-/// Read `path` into what it asks, converting subtitles to LRC in
+/// Read `given` into what it asks, converting subtitles to LRC in
 /// `scratch`.
-fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> Result<Item> {
+fn read_item<R: Runner>(runner: &R, given: &Given, scratch: &Path) -> Result<Item> {
+    let (path, what) = (given.path.as_path(), given.what);
     let label = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -980,13 +1002,13 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
         What::Lyrics => {
             let text = if matches!(extension(path).as_str(), "srt" | "vtt") {
                 let lrc = scratch.join(format!("{}.lrc", clues.stem.len()));
-                let converted = subtitles_as_lrc(runner, path, &lrc)?;
+                let converted = subtitles_as_lrc(runner, given, &lrc)?;
                 clues.digest = Some(crate::hash::digest(&converted));
                 let text = lyrics::decode(&converted);
                 bytes = Some(converted);
                 text
             } else {
-                let raw = given::read(path, MOST_READ)?;
+                let raw = given.within.read(path, given.what.most())?;
                 clues.digest = Some(crate::hash::digest(&raw));
                 lyrics::read(&raw)
                     .with_context(|| format!("{} reads as no text", path.display()))?
@@ -1017,7 +1039,7 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
             }
         }
         What::Picture => {
-            let raw = given::read(path, given::MOST_PICTURE)?;
+            let raw = given.within.read(path, given.what.most())?;
             clues.digest = Some(crate::hash::digest(&raw));
             drop(raw);
             clues.look = look_of(runner, path, scratch);
@@ -1027,7 +1049,7 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
             clues.readings.extend(name_readings(path, what));
         }
         What::Tags => {
-            let raw = given::read(path, MOST_READ)?;
+            let raw = given.within.read(path, given.what.most())?;
             clues.digest = Some(crate::hash::digest(&raw));
             let read = tagfile::read(path, &lyrics::decode(&raw))?;
             if let [track] = read.tracks.as_slice() {
@@ -1051,6 +1073,7 @@ fn read_item<R: Runner>(runner: &R, path: &Path, what: What, scratch: &Path) -> 
         path: path.to_path_buf(),
         label,
         what,
+        within: given.within.clone(),
         bytes,
         clues,
         sheet,
@@ -1393,7 +1416,7 @@ impl std::fmt::Display for LeftOut {
 
 impl std::error::Error for LeftOut {}
 
-/// Match each of `paths`, files `sort` found loose, to its songs, ask
+/// Match each of `loose`, files `sort` found so, to its songs, ask
 /// where needed, `prompter` answering, copy what is accepted and record
 /// the edits, saved as `run` records. `beside` are
 /// the song files the same command added, by where they came from, for a
@@ -1403,13 +1426,13 @@ impl std::error::Error for LeftOut {}
 pub fn attach<R: Runner, W: Write>(
     runner: &R,
     dirs: &Dirs,
-    paths: &[(PathBuf, What)],
+    loose: &[Given],
     beside: &[(PathBuf, SourceKey)],
     how: &How,
     (prompter, run): (Option<&mut dyn Prompter>, &mut dyn manifest::Recorder),
     out: &mut W,
 ) -> Result<Attached> {
-    if paths.is_empty() {
+    if loose.is_empty() {
         return Ok(Attached::default());
     }
     let mut manifest = Manifest::load(&dirs.home)?;
@@ -1439,7 +1462,7 @@ pub fn attach<R: Runner, W: Write>(
             out,
         )?;
     }
-    if paths.iter().any(|(_, w)| *w == What::Picture)
+    if loose.iter().any(|g| g.what == What::Picture)
         && reconcile::look(runner, &store, &listed, &mut state, temp.path(), out)?
     {
         state.keep_since(&dirs.home, &mut base)?;
@@ -1469,14 +1492,14 @@ pub fn attach<R: Runner, W: Write>(
     };
     let mut attached = Attached::default();
     let mut items = Vec::new();
-    for (n, (path, what)) in paths.iter().enumerate() {
+    for (n, given) in loose.iter().enumerate() {
         let scratch = temp.path().join(format!("loose-{n}"));
         std::fs::create_dir_all(&scratch)?;
-        match read_item(runner, path, *what, &scratch) {
+        match read_item(runner, given, &scratch) {
             Ok(item) => items.push(item),
             Err(e) => {
                 ui::warning(out, &format!("{e:#}; not added"))?;
-                attached.unread.push(path.display().to_string());
+                attached.unread.push(given.path.display().to_string());
             }
         }
     }
@@ -2173,8 +2196,7 @@ fn copy_in(
 ) -> Result<(SourceKey, Option<PathBuf>)> {
     let bytes = match &item.bytes {
         Some(b) => b.clone(),
-        None if item.what == What::Picture => given::read(&item.path, given::MOST_PICTURE)?,
-        None => given::read(&item.path, MOST_READ)?,
+        None => item.within.read(&item.path, item.what.most())?,
     };
     let digest = crate::hash::digest(&bytes);
     let added = manual.join(ADDED);

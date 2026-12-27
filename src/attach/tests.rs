@@ -1,5 +1,14 @@
 use super::*;
 
+/// The file `path`, given by its own name.
+fn given(path: &Path, what: What) -> Given {
+    Given {
+        path: path.to_path_buf(),
+        what,
+        within: Folder::new(path),
+    }
+}
+
 fn cand(title: &str, artist: &str, album: &str, seconds: i64) -> Candidate {
     let view = View {
         keys: vec![SourceKey::Manual(format!("{title}.flac").as_str().into())],
@@ -214,6 +223,7 @@ fn picture_item(look: Look) -> Item {
         path: PathBuf::from("art/cover.jpg"),
         label: "cover.jpg".into(),
         what: What::Picture,
+        within: Folder::new(Path::new("words.txt")),
         bytes: None,
         clues: Clues {
             look: Some(look),
@@ -298,6 +308,7 @@ fn a_file_copied_in_twice_is_one_file_and_a_name_taken_gets_another() {
         path: path.to_path_buf(),
         label: "words.txt".into(),
         what: What::Lyrics,
+        within: Folder::new(path),
         bytes: None,
         clues: Clues::default(),
         sheet: None,
@@ -337,6 +348,10 @@ fn a_file_copied_in_twice_is_one_file_and_a_name_taken_gets_another() {
     assert_eq!(song_list_name("MOOD"), "mood");
 }
 
+fn sort_one(path: &Path) -> Result<Option<What>> {
+    sort(&Folder::new(path), path)
+}
+
 #[test]
 fn files_are_sorted_by_what_they_hold() {
     let dir = tempfile::tempdir().unwrap();
@@ -346,25 +361,28 @@ fn files_are_sorted_by_what_they_hold() {
         p
     };
     assert_eq!(
-        sort(&write("a.lrc", "[00:01.00]x\n")).unwrap(),
+        sort_one(&write("a.lrc", "[00:01.00]x\n")).unwrap(),
         Some(What::Lyrics)
     );
     assert_eq!(
-        sort(&write("a.txt", "plain words\n")).unwrap(),
+        sort_one(&write("a.txt", "plain words\n")).unwrap(),
         Some(What::Lyrics)
     );
     assert_eq!(
-        sort(&write("b.txt", "TITLE=Copper Moth\nARTIST=Marlo Venn\n")).unwrap(),
+        sort_one(&write("b.txt", "TITLE=Copper Moth\nARTIST=Marlo Venn\n")).unwrap(),
         Some(What::Tags)
     );
     assert_eq!(
-        sort(&write("c.cue", "TRACK 01 AUDIO\n")).unwrap(),
+        sort_one(&write("c.cue", "TRACK 01 AUDIO\n")).unwrap(),
         Some(What::Tags)
     );
-    assert_eq!(sort(&write("d.png", "png")).unwrap(), Some(What::Picture));
-    assert_eq!(sort(&write("e.flac", "flac")).unwrap(), None);
-    assert!(sort(&write("f.docx", "doc")).is_err());
-    assert_eq!(sort(dir.path()).unwrap(), None);
+    assert_eq!(
+        sort_one(&write("d.png", "png")).unwrap(),
+        Some(What::Picture)
+    );
+    assert_eq!(sort_one(&write("e.flac", "flac")).unwrap(), None);
+    assert!(sort_one(&write("f.docx", "doc")).is_err());
+    assert_eq!(sort_one(dir.path()).unwrap(), None);
 }
 
 #[test]
@@ -376,11 +394,11 @@ fn a_file_longer_than_any_lyrics_or_tags_is_refused_unread() {
         file.set_len(MOST_READ + 1).unwrap();
         path
     };
-    let e = format!("{:#}", sort(&sparse("Album.cue")).unwrap_err());
+    let e = format!("{:#}", sort_one(&sparse("Album.cue")).unwrap_err());
     assert!(e.contains("holds more than"), "{e}");
     let lrc = sparse("Paper Comets.lrc");
     let fake = crate::testing::Fake::default();
-    let e = read_item(&fake, &lrc, What::Lyrics, dir.path()).err();
+    let e = read_item(&fake, &given(&lrc, What::Lyrics), dir.path()).err();
     let e = format!("{:#}", e.unwrap());
     assert!(e.contains("holds more than"), "{e}");
 }
@@ -393,7 +411,7 @@ fn subtitles_reach_ffmpeg_as_the_text_they_decode_to() {
     std::fs::write(&srt, gbk.as_ref()).unwrap();
     let fake = crate::testing::Fake::default();
     let scratch = dir.path().join("scratch");
-    read_item(&fake, &srt, What::Lyrics, &scratch).unwrap();
+    read_item(&fake, &given(&srt, What::Lyrics), &scratch).unwrap();
     let call = fake.calls().pop().unwrap();
     let input = call
         .iter()
@@ -424,6 +442,7 @@ fn the_likeliest_songs_lyrics_are_read_from_their_streams() {
         path: PathBuf::from("words.lrc"),
         label: "words.lrc".into(),
         what: What::Lyrics,
+        within: Folder::new(Path::new("words.txt")),
         bytes: None,
         clues: Clues {
             words: Some((

@@ -330,11 +330,12 @@ pub(crate) fn split_loose<'a>(
     files: &[&'a String],
     unread: &mut Vec<String>,
 ) -> (attach::Loose, Vec<&'a String>) {
-    let mut loose = Vec::new();
+    let mut loose = attach::Loose::new();
     let mut rest = Vec::new();
     for file in files {
-        match attach::sort(Path::new(file)) {
-            Ok(Some(what)) => loose.push((PathBuf::from(file), what)),
+        let (path, within) = (PathBuf::from(file), Folder::new(Path::new(file)));
+        match attach::sort(&within, &path) {
+            Ok(Some(what)) => loose.push(attach::Given { path, what, within }),
             Ok(None) => rest.push(*file),
             Err(e) => unread.push(format!("{e:#}")),
         }
@@ -350,7 +351,7 @@ pub(crate) fn split_loose<'a>(
         .flat_map(|a| sidecars(a))
         .map(|p| canonical(&p))
         .collect();
-    loose.retain(|(path, _)| !beside.contains(&canonical(path)));
+    loose.retain(|g| !beside.contains(&canonical(&g.path)));
     (loose, rest)
 }
 
@@ -473,7 +474,7 @@ fn import_all<R: Runner, W: Write>(
                 copy_tree(&folder, files, &to, &mut own, copied)?;
             }
             let given = loose.len();
-            let left = found_loose(files, &songs, loose);
+            let left = found_loose((&folder, files), &songs, loose);
             others |= loose.len() > given;
             say_left_out(path, &left, out)?;
             crate::given::say_outside(path, &walked.outside, out)?;
@@ -705,7 +706,7 @@ fn kept_with_songs(file: &Path, brought: &BTreeSet<PathBuf>) -> bool {
     ) || brought.contains(file)
 }
 
-/// The files of a folder given to `add`, `files`, that it gives to songs
+/// The files of `folder`, given to `add`, `files`, that it gives to songs
 /// as it gives one named ([`attach::sort`]), each with what it holds,
 /// into `loose`: those no copy reads, and lyrics and pictures none of
 /// its song files, `songs`, brings ([`kept_with_songs`]). Returned are those
@@ -714,7 +715,11 @@ fn kept_with_songs(file: &Path, brought: &BTreeSet<PathBuf>) -> bool {
 /// holds them for another purpose: a `.txt` of plain text not named as a
 /// song file beside it, as a rip's notes, and yt-dlp's `.info.json`,
 /// which describes a video, not a song.
-fn found_loose(files: &[PathBuf], songs: &[&PathBuf], loose: &mut attach::Loose) -> Vec<PathBuf> {
+fn found_loose(
+    (folder, files): (&Folder, &[PathBuf]),
+    songs: &[&PathBuf],
+    loose: &mut attach::Loose,
+) -> Vec<PathBuf> {
     let named = |file: &Path, ext: &str| {
         file.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(ext))
@@ -728,13 +733,17 @@ fn found_loose(files: &[PathBuf], songs: &[&PathBuf], loose: &mut attach::Loose)
         let info_json = file
             .file_name()
             .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(".info.json"));
-        match attach::sort(file) {
+        match attach::sort(folder, file) {
             Ok(Some(attach::What::Lyrics))
                 if named(file, "txt") && !songs.iter().any(|s| store::named_as(file, s)) =>
             {
                 left.push(file.clone());
             }
-            Ok(Some(what)) if !info_json => loose.push((file.clone(), what)),
+            Ok(Some(what)) if !info_json => loose.push(attach::Given {
+                path: file.clone(),
+                what,
+                within: folder.clone(),
+            }),
             _ => left.push(file.clone()),
         }
     }
