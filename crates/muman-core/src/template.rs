@@ -33,6 +33,13 @@
 //! a song is named, as `title[100]` of a short title, writes nothing, as
 //! a missing track does.
 //!
+//! A template is a program: two loops, one in the other, or a text joined
+//! to itself some forty times over would run for ever or take all the
+//! memory there is, in a song list from someone else too, as naming songs
+//! runs no command and asks no trust. So each render may do only so much
+//! ([`FUEL`]), and one that would do more fails as one that does not
+//! render.
+//!
 //! Besides MiniJinja's own filters (`default`, `lower`, `upper`,
 //! `replace`, `first`, `join`, …) there are `pad(n)`, a number with
 //! leading zeros; `truncate(n)`, the first `n` characters; `asciify`,
@@ -102,6 +109,11 @@ pub const DEFAULT_TEMPLATE: &str = "{{ album_artist }}/{{ album }}/{{ disc_track
 /// no filesystem's name holds more bytes, so more could only be cut.
 pub const MOST_WIDTH: u64 = 255;
 
+/// How much one render may do, in MiniJinja's fuel: one an instruction,
+/// and one for each 64 bytes made or two items visited: over a hundred
+/// times what the costliest template the docs or tests show takes.
+const FUEL: u64 = 100_000;
+
 /// A compiled template.
 #[derive(Debug)]
 pub struct Template {
@@ -119,6 +131,7 @@ impl Template {
             ));
         }
         let mut env = Environment::new();
+        env.set_fuel(Some(FUEL));
         env.set_undefined_behavior(UndefinedBehavior::Chainable);
         // A missing track or disc writes nothing, not `none`.
         env.set_formatter(|out, state, value| {
@@ -170,7 +183,13 @@ impl Template {
     }
 
     pub fn render(&self, fields: &Fields) -> Result<String> {
-        crate::errors::caught(|| Ok(self.env.get_template(NAME)?.render(Serde(fields))?))
+        crate::errors::caught(|| Ok(self.env.get_template(NAME)?.render(Serde(fields))))
+            .and_then(|made| {
+                made.map_err(|e| match e.kind() {
+                    ErrorKind::OutOfFuel => anyhow!(said(&e)),
+                    _ => e.into(),
+                })
+            })
             .context("rendering the library template")
     }
 }
@@ -178,6 +197,9 @@ impl Template {
 /// `e` on one line: what went wrong, and where.
 fn said(e: &minijinja::Error) -> String {
     let what = match e.detail() {
+        _ if e.kind() == ErrorKind::OutOfFuel => {
+            "it does too much work for one song's path".to_string()
+        }
         Some(detail) => format!("{}: {detail}", e.kind()),
         None => e.kind().to_string(),
     };
@@ -357,6 +379,9 @@ mod tests {
             t.render(&fields()).unwrap(),
             "Paper Comets, The/2024 - Harbor Lights/003 Paper Comets, Ada Qu - Lantern Weather"
         );
+        let mut least = t;
+        least.env.set_fuel(Some(FUEL / 100));
+        assert!(least.render(&fields()).is_ok(), "a margin of a hundredfold");
     }
 
     #[test]
@@ -412,6 +437,36 @@ mod tests {
             );
             assert!(format!("{e:#}").contains(says), "{source}: {e:#}");
         }
+    }
+
+    /// Whether `f` ends within a few seconds, run on a thread of its own.
+    fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send(f()));
+        received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .ok()
+    }
+
+    #[test]
+    fn a_template_that_would_never_end_or_fill_memory_is_refused() {
+        let doubled = "{% set a = a ~ a %}".repeat(24);
+        for source in [
+            "{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}x",
+            "{% macro m(n) %}{% if n %}{{ m(n - 1) }}{{ m(n - 1) }}{% endif %}{% endmacro %}\
+             {{ m(60) }}x",
+            &format!("{{% set a = 'xxxxxxxx' %}}{doubled}{{{{ a | length }}}}"),
+        ] {
+            let given = source.to_string();
+            let e = ends(move || Template::new(&given).map(|_| ()))
+                .unwrap_or_else(|| panic!("still at it: {source:.60}"))
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("too much"), "{source:.60}: {e:#}");
+        }
+        let late = "{% if track == 3 %}{% for a in range(99999) %}{% for b in range(99999) %}\
+                    {% endfor %}{% endfor %}{% endif %}x";
+        let named = ends(move || Template::new(late).unwrap().render(&fields()));
+        assert!(named.expect("still at it").is_err());
     }
 
     #[test]
