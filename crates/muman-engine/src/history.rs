@@ -419,7 +419,20 @@ pub(crate) fn kept_any(home: &Path) -> bool {
 /// its record a file of its own or none yet: a link in place of either is
 /// none of muman's, as the module's docs say.
 fn made_here(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && !linked(dir, Path::new(RECORD))
+    named_by_a_run(dir)
+        && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && !linked(dir, Path::new(RECORD))
+}
+
+/// Whether `dir` is named as [`Run::begin_from`] names a run's folder. The
+/// history may be a link, kept on another disk by its user or put there
+/// by whoever made the home, and any other folder where it leads is no
+/// stray of muman's to remove.
+fn named_by_a_run(dir: &Path) -> bool {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let parts: Vec<&str> = name.split('-').collect();
+    matches!(parts[..], [secs, nanos, _, _] if secs.len() == 12 && nanos.len() == 9)
+        && (parts.iter()).all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Whether `rel` in a run's folder `dir`, or a folder it is in there, is a
@@ -2495,6 +2508,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_linked_history_folder_loses_nothing_no_run_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _) = library(dir.path());
+        let mine = dir.path().join("mine");
+        for folder in ["letters", "2026-12-24"] {
+            std::fs::create_dir_all(mine.join(folder)).unwrap();
+            std::fs::write(mine.join(folder).join("one.odt"), "mine").unwrap();
+        }
+        std::os::unix::fs::symlink(&mine, history(&d.home)).unwrap();
+        for text in ["first", "second"] {
+            let run = Run::begin(&d.home).unwrap();
+            std::fs::write(d.home.join(MANIFEST), text).unwrap();
+            run.finish(&d.home).unwrap();
+        }
+        for folder in ["letters", "2026-12-24"] {
+            assert!(mine.join(folder).join("one.odt").exists(), "{folder}");
+        }
+        assert_eq!(runs(&d.home).unwrap().len(), 2, "kept on another disk");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_run_s_folder_that_is_a_link_is_no_run() {
         let dir = tempfile::tempdir().unwrap();
         let (d, _) = library(dir.path());
@@ -2506,7 +2541,8 @@ mod tests {
         });
         std::fs::write(mine.join(RECORD), record.to_string()).unwrap();
         std::fs::create_dir_all(history(&d.home)).unwrap();
-        std::os::unix::fs::symlink(&mine, history(&d.home).join("000000000000-link")).unwrap();
+        std::os::unix::fs::symlink(&mine, history(&d.home).join("000000000000-000000000-1-0"))
+            .unwrap();
         let mut run = Run::begin(&d.home).unwrap();
         run.keep(&d.library, Path::new("A/x.opus")).unwrap();
         std::fs::remove_file(d.library.join("A/x.opus")).unwrap();
