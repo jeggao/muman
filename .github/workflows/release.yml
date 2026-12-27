@@ -254,11 +254,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
+          # What was checksummed and attested, and no other artifact a rerun finds.
+          files=(archives/SHA256SUMS archives/muman-*)
           if gh release view "$TAG" > /dev/null; then
-            gh release upload "$TAG" archives/* --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --draft=false --title "muman $TAG" --notes-file notes.md
           else
-            gh release create "$TAG" archives/* --verify-tag --title "muman $TAG" --notes-file notes.md
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "muman $TAG" --notes-file notes.md
           fi
 
   # The formula is installed and tested from the archive just built, as
