@@ -57,7 +57,10 @@
 //! dropped, and the file remuxed once with the JSON put back in its
 //! place. A remux keeps every stream's packets, pictures and chapters, so
 //! nothing a source is measured or known by changes. A file whose JSON
-//! holds nothing else, or none at all, is left as it is. A file that
+//! holds nothing else, or none at all, is left as it is. A site may
+//! serve a Matroska file with an info JSON of its own, of which yt-dlp
+//! drops one at most and attaches its own last: that one is kept, and
+//! every other goes. A file that
 //! cannot be scrubbed is not placed: its fetch fails, as one yt-dlp did
 //! not finish does.
 //!
@@ -504,12 +507,14 @@ pub fn scrub<R: Runner>(runner: &R, path: &Path, scratch: &Path) -> Result<bool>
         .iter()
         .filter(|s| s.codec_type == "attachment")
         .collect();
-    let Some(ordinal) = attachments.iter().position(|s| {
+    let is_info = |s: &&Stream| {
         s.tag("filename")
             .is_some_and(|f| f.eq_ignore_ascii_case("info.json"))
-    }) else {
+    };
+    let Some(ordinal) = attachments.iter().rposition(is_info) else {
         return Ok(false);
     };
+    let served = attachments[..ordinal].iter().filter(|s| is_info(s));
     let pictures: Vec<&Stream> = probed
         .streams
         .iter()
@@ -545,7 +550,9 @@ pub fn scrub<R: Runner>(runner: &R, path: &Path, scratch: &Path) -> Result<bool>
     let mut cmd = ffmpeg::base();
     cmd.extend(ffmpeg::Input::from(path).args());
     cmd.extend(["-map", "0"].map(OsString::from));
-    for dropped in std::iter::once(attachments[ordinal]).chain(pictures.iter().copied()) {
+    let others = attachments.len() - 1 - served.clone().count();
+    let infos = std::iter::once(&attachments[ordinal]).chain(served);
+    for dropped in infos.chain(&pictures) {
         cmd.push("-map".into());
         cmd.push(format!("-0:{}", dropped.index).into());
     }
@@ -562,7 +569,7 @@ pub fn scrub<R: Runner>(runner: &R, path: &Path, scratch: &Path) -> Result<bool>
         }),
     );
     for (n, (file, mimetype, filename)) in attach.enumerate() {
-        let specifier = format!("-metadata:s:t:{}", attachments.len() - 1 + n);
+        let specifier = format!("-metadata:s:t:{}", others + n);
         cmd.push("-attach".into());
         cmd.push(file.as_os_str().to_os_string());
         cmd.push(specifier.clone().into());
@@ -861,6 +868,39 @@ mod tests {
             .info("vid00000001", r#"{"id": "vid00000001"}"#);
         assert!(!scrub(&clean, &file, dir.path()).unwrap());
         assert!(clean.attached.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_served_with_info_json_of_its_own_keeps_no_cookie_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("vid00000001.mkv");
+        std::fs::write(&file, b"mkv").unwrap();
+        let served = FETCHED.replace(
+            "\n    ]}",
+            r#",{"index": 4, "codec_type": "attachment", "tags": {"filename": "info.json", "mimetype": "application/json"}}]}"#,
+        );
+        let fake = crate::testing::Fake::default()
+            .probe("vid00000001", &served)
+            .info(
+                "vid00000001",
+                r#"{"id": "vid00000001", "cookies": "sess=TOKEN-0001"}"#,
+            );
+        assert!(scrub(&fake, &file, dir.path()).unwrap());
+        let calls: Vec<String> = fake.calls().iter().map(|c| c.join(" ")).collect();
+        let dump = calls.iter().find(|c| c.contains("-dump_attachment"));
+        assert!(
+            dump.unwrap().contains("-dump_attachment:t:2 "),
+            "yt-dlp attaches its own last: {dump:?}"
+        );
+        let remux = calls.iter().find(|c| c.contains("-attach ")).unwrap();
+        assert!(
+            remux.contains("-map 0 -map -0:4 -map -0:1 -map -0:2 "),
+            "{remux}"
+        );
+        assert!(
+            remux.contains("-metadata:s:t:1 filename=info.json"),
+            "{remux}"
+        );
     }
 
     #[test]
