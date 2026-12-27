@@ -391,6 +391,22 @@ jobs:
           komac update "$PACKAGE" --version "${TAG#v}" --submit \
             --urls "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/muman-$TAG-x86_64-pc-windows-msvc.zip"
 
+  # Every crate built from the package crates.io would get, in a job with
+  # no token to lose: it runs every dependency's build script.
+  package:
+    needs: version
+    if: needs.version.outputs.release == 'true' && vars.PUBLISH_CRATE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.ref }}
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - run: cargo publish --workspace --locked --dry-run
+
   # Publishing to crates.io needs Trusted Publishing set up for this
   # repository and workflow on each crate's crates.io settings page, then
   # the repository variable PUBLISH_CRATE set to `true`. Until then the
@@ -399,9 +415,10 @@ jobs:
   # Every crate of the workspace that publishes is published, in the
   # order their dependencies need, at the one version they share. One
   # whose version crates.io holds already is left out, so a run started
-  # again for a tag publishes only what the last one did not.
+  # again for a tag publishes only what the last one did not. None is
+  # built here, where any process could read the token: `package` did.
   crate:
-    needs: [version, build]
+    needs: [version, build, package]
     if: needs.version.outputs.release == 'true' && vars.PUBLISH_CRATE == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -439,4 +456,4 @@ jobs:
             echo "every crate is on crates.io already"
             exit 0
           fi
-          cargo publish --workspace --locked "${skip[@]}"
+          cargo publish --workspace --locked --no-verify "${skip[@]}"
