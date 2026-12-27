@@ -936,11 +936,19 @@ fn place<W: Write>(out: &mut W, places: &Places<'_>, wanted: &Wanted<'_>) -> Res
 
 /// Place the file at `from` at `key`'s place, adding it to `fetched`'s
 /// arrivals, unless the store holds the same bytes there already: that
-/// file is left as it was, so it is not measured again.
+/// file is left as it was, so it is not measured again. A file reached
+/// through a linked folder of a torrent's is left as it was too: in a
+/// home from elsewhere such a link may lead to files of the user's own.
 fn put(places: &Places<'_>, key: TorrentKey, from: &Path, fetched: &mut Fetched) -> Result<()> {
-    if same_bytes(from, &crate::store::torrent_path(places.store, &key)) {
+    let to = crate::store::torrent_path(places.store, &key);
+    if same_bytes(from, &to) {
         fetched.same.push(SourceKey::Torrent(key.clone()));
     } else {
+        ensure!(
+            !to.exists() || !crate::atomic::through_link(places.store, &to),
+            "{} is not replaced: a linked folder leads to it",
+            to.display()
+        );
         crate::store::place_torrent(places.store, &key, from)?;
     }
     fetched.arrived.push(SourceKey::Torrent(key));
@@ -1547,6 +1555,49 @@ mod tests {
             assert!(untouched(&mine, &names), "through a link at {at:?}");
             assert_eq!(fetched.arrived.len(), 2, "{at:?}: {:?}", fetched.failure);
         }
+    }
+
+    #[test]
+    fn a_song_fetched_again_replaces_no_file_a_linked_folder_of_the_store_leads_to() {
+        let bytes = crate::testing::metainfo("The Glass Orchards", &["CD1/a.flac", "b.flac"]);
+        let meta = Metainfo::read(&bytes).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.flac"];
+        let mine = own(dir.path(), &names);
+        let (store, partial) = (dir.path().join("disk"), dir.path().join("partial"));
+        let kept = store.join(meta.hash());
+        std::fs::create_dir_all(&kept).unwrap();
+        // The store may be on another disk; a folder within it may not lead away.
+        let linked = dir.path().join("store");
+        if !crate::testing::link(&mine, &kept.join("CD1")) || !crate::testing::link(&store, &linked)
+        {
+            return;
+        }
+        std::fs::write(kept.join("b.flac"), "damaged").unwrap();
+        let options = options();
+        let places = Places {
+            store: &linked,
+            partial: &partial,
+            options: &options,
+        };
+        let files = partial.join(meta.hash()).join("files");
+        let runner = crate::testing::Fake {
+            on_stream: Some(Box::new(move |_: &[String]| {
+                std::fs::create_dir_all(&files).unwrap();
+                for n in 1..=2 {
+                    std::fs::write(files.join(format!("{n}.flac")), "x").unwrap();
+                }
+                true
+            })),
+            ..crate::testing::Fake::default()
+        };
+        let wanted: Vec<&File> = meta.files.iter().collect();
+        let fetched = fetch(&runner, &mut Vec::new(), &places, &meta, &wanted).unwrap();
+        assert!(untouched(&mine, &names));
+        assert_eq!(fetched.arrived, [meta.key(&meta.files[1])]);
+        assert_eq!(std::fs::read(kept.join("b.flac")).unwrap(), b"x");
+        let why = fetched.failure.unwrap().to_string();
+        assert!(why.contains("linked folder"), "{why}");
     }
 
     #[test]
