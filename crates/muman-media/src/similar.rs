@@ -395,12 +395,15 @@ pub fn fold(s: &str) -> String {
 /// as a name given in the song list is matched as written.
 #[must_use]
 pub fn caseless(a: &str, b: &str) -> bool {
-    let fold = |s: &str| {
-        CaseMapper::new()
-            .fold_string(&s.trim().nfc().collect::<String>())
-            .into_owned()
-    };
-    fold(a) == fold(b)
+    caseless_key(a) == caseless_key(b)
+}
+
+/// `s` as [`caseless`] compares it, to hold one name against many in a set.
+#[must_use]
+pub fn caseless_key(s: &str) -> String {
+    CaseMapper::new()
+        .fold_string(&s.trim().nfc().collect::<String>())
+        .into_owned()
 }
 
 /// `s` as it is compared, a leading or trailing `the` kept as the word of

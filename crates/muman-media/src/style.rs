@@ -20,9 +20,12 @@
 //! Each key keeps values as they are by default. A tag set by hand is
 //! never restyled.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 
 use crate::parts::{self, Kind};
+use crate::similar::caseless_key;
 
 /// Where a featured artist is written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -111,8 +114,9 @@ impl Style {
         }
         match self.featured {
             Featured::Title if !in_credit.is_empty() => {
+                let titled: BTreeSet<String> = in_title.iter().map(|n| caseless_key(n)).collect();
                 let missing: Vec<&str> = (in_credit.iter())
-                    .filter(|n| !in_title.iter().any(|t| crate::similar::caseless(t, n)))
+                    .filter(|n| !titled.contains(&caseless_key(n)))
                     .copied()
                     .collect();
                 if !missing.is_empty() {
@@ -138,8 +142,10 @@ impl Style {
                 styled.removed = in_credit.iter().map(|n| (*n).to_string()).collect();
             }
             Featured::Artist if !in_title.is_empty() => {
+                let credited: BTreeSet<String> =
+                    credit.names.iter().map(|n| caseless_key(n)).collect();
                 let missing: Vec<&str> = (in_title.iter())
-                    .filter(|n| !credit.names.iter().any(|c| crate::similar::caseless(c, n)))
+                    .filter(|n| !credited.contains(&caseless_key(n)))
                     .map(String::as_str)
                     .collect();
                 if !missing.is_empty() {
@@ -336,5 +342,21 @@ mod tests {
                 "nothing to change"
             );
         }
+    }
+
+    #[test]
+    fn a_credit_of_thousands_of_names_moves_in_one_pass() {
+        let names = |c: char, n: usize| {
+            (0..n)
+                .map(|i| format!("{c}{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let artist = format!("Marlo Venn feat. {}", names('A', 40_000));
+        let title = format!("Night Ferry (feat. {})", names('b', 1_300));
+        let moved =
+            |featured| style(featured, Versions::Keep, Context::Keep).apply(&title, &artist);
+        assert_eq!(moved(Featured::Title).removed.len(), 40_000);
+        assert_eq!(moved(Featured::Artist).added.len(), 1_300);
     }
 }

@@ -3446,7 +3446,10 @@ fn restyle(input: &Input<'_>, fields: &mut BTreeMap<Field, Slot>, artists: &mut 
                 a.clone_from(&styled.artist);
             }
         }
-        artists.retain(|a| !styled.removed.iter().any(|r| similar::caseless(r, a)));
+        let removed: BTreeSet<String> = (styled.removed.iter())
+            .map(|r| similar::caseless_key(r))
+            .collect();
+        artists.retain(|a| !removed.contains(&similar::caseless_key(a)));
         artists.extend(styled.added.iter().cloned());
     }
     for (field, was, now) in [
