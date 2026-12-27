@@ -31,6 +31,8 @@
 //! millions, and yt-dlp prints a playlist's title however long its site
 //! made it. So of a program's stderr only the end is kept
 //! ([`STDERR_KEPT`]), and of a line only its start ([`LONGEST_LINE`]).
+//! ffprobe unpacks a compressed tag, 160 KB of an MP3 to 150 MB of its
+//! answer, so one past [`MOST_PROBED`] is refused and ffprobe stopped.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -134,12 +136,18 @@ impl Spawned {
     }
 
     /// Wait for it: its exit, its stdout, and the end of its stderr
-    /// ([`Self::said_last`]).
-    fn output(self) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    /// ([`Self::said_last`]); stopped and refused, as `cmd`, once it writes
+    /// more than `most` bytes to stdout.
+    fn output(self, cmd: &[OsString], most: u64) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
         let said = self.said_last();
         let mut stdout = Vec::new();
-        if let Some(mut out) = self.0.take_stdout() {
-            let _ = out.read_to_end(&mut stdout);
+        if let Some(out) = self.0.take_stdout() {
+            let _ = out.take(most.saturating_add(1)).read_to_end(&mut stdout);
+        }
+        if stdout.len() as u64 > most {
+            end(&self.0);
+            let _ = self.0.wait();
+            anyhow::bail!("{} wrote more than {}", name(cmd), crate::units::Size(most));
         }
         Ok((self.0.wait()?, stdout, said()))
     }
@@ -367,7 +375,7 @@ fn version_of(tool: &'static Tool, command: &[OsString]) -> Result<String, ToolE
     }
     version.stdout(Stdio::piped()).stderr(Stdio::piped());
     let (status, stdout, stderr) = Spawned::new(&mut version, command)
-        .and_then(Spawned::output)
+        .and_then(|v| v.output(command, MOST_PROBED))
         .map_err(|e| unusable(format!("{e:#}")))?;
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
@@ -389,7 +397,12 @@ impl Runner for System {
     fn output(&self, cmd: &[OsString]) -> Result<Vec<u8>> {
         let mut command = self.command(cmd)?;
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (status, stdout, stderr) = Spawned::new(&mut command, cmd)?.output()?;
+        let most = if cmd[0] == "ffprobe" {
+            MOST_PROBED
+        } else {
+            u64::MAX
+        };
+        let (status, stdout, stderr) = Spawned::new(&mut command, cmd)?.output(cmd, most)?;
         if status.success() {
             return Ok(stdout);
         }
@@ -863,6 +876,10 @@ const AFTER_EXIT: Duration = Duration::from_secs(1);
 /// rather than fill memory.
 const AHEAD: usize = 1024;
 
+/// The most ffprobe may say of a file, far past any real one's tags,
+/// lyrics and chapters.
+const MOST_PROBED: u64 = 64 << 20;
+
 /// How much of a program's stderr is kept, from its end: far more than
 /// the last line, which says what stopped it.
 const STDERR_KEPT: usize = 64 * 1024;
@@ -1185,6 +1202,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_file_ffprobe_tells_without_end_is_refused() {
+        let system = System::default();
+        let script = "head -c \"$1\" /dev/zero; sleep 9 & wait";
+        let found = Found {
+            command: ["sh", "-c", script, "ffprobe"].map(OsString::from).into(),
+            version: None,
+        };
+        let ffprobe = tools::TOOLS.iter().position(|t| t.name == "ffprobe");
+        system.found[ffprobe.unwrap()].set(Ok(found)).unwrap();
+        let start = Instant::now();
+        let refused = system.output(&["ffprobe", "80000000"].map(OsString::from));
+        let error = refused.map(|out| out.len()).unwrap_err().to_string();
+        assert!(
+            error.contains("ffprobe wrote more than 64.0 MiB"),
+            "{error}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(8), "it is stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_program_a_tool_starts_is_not_looked_for_where_muman_is_run() {
         let dir = tempfile::tempdir().unwrap();
         let wrapper = dir.path().join("wrapper");
@@ -1224,7 +1262,10 @@ mod tests {
         let loud = cmd(format!("{without_end} >&2; echo; echo why >&2; exit 1"));
         let mut command = System::default().command(&loud).unwrap();
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (_, _, stderr) = Spawned::new(&mut command, &loud).unwrap().output().unwrap();
+        let (_, _, stderr) = Spawned::new(&mut command, &loud)
+            .unwrap()
+            .output(&loud, u64::MAX)
+            .unwrap();
         assert!(stderr.len() < 1 << 20, "{} bytes kept", stderr.len());
         assert!(stderr.ends_with(b"why\n"));
 
