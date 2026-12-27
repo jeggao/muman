@@ -386,7 +386,7 @@ error, or an answer unread or past 16 MiB, fails its lookup alone.
   source taken out of its song; and a folder that leaves empty, as a
   torrent's. A removed song's sources stay for `restore`; files of your
   own never go, nor a copy `add` made once you change it. What a linked
-  folder, `sources/` or one under it, leads to is counted and left to you.
+  folder, `sources/` or one under it, leads to is listed and left to you.
 - **`duplicates`** lists songs listed apart that are one recording
   ([duplicates](songs.md#duplicates)).
 
