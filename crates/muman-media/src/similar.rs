@@ -101,12 +101,14 @@
 //! tribute act's `Marlo Venn Tribute Band` never credits `Marlo Venn`.
 //!
 //! Every edit distance costs the product of two lengths, and a title is
-//! whatever a file, a lyrics header or a server says it is: two titles of
-//! 4 KiB took a minute to compare, at every sync of the song. So a name is
-//! compared by its first `COMPARED` characters, past any song's title,
-//! counted once NFKC has written one character as up to eighteen, and the
-//! ways one source's titles read are taken while they hold `READ`
-//! characters in all, each counted as `LEAST` or more.
+//! whatever a file, a lyrics header or a server says it is: in a test
+//! build, two titles of 4,000 bytes took 3 s to compare, as did the ways
+//! two albums of 200 ` - ` read, and twice the length four times as long,
+//! at every sync of the song. So a name is compared by its first `COMPARED`
+//! characters, past any song's title, counted once NFKC has written one
+//! character as up to eighteen, and the ways one source's titles read are
+//! taken while they hold `READ` characters in all, each counted as `LEAST`
+//! or more.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
