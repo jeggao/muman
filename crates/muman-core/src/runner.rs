@@ -25,6 +25,12 @@
 //! background job it started, as a hook's `mpc update &` or a daemon,
 //! holds its pipes open, so once it exits they are read for
 //! [`AFTER_EXIT`] more at most, for what it wrote last, and let go.
+//!
+//! What a program says can follow what it reads: ffmpeg says a line for
+//! each packet it cannot decode, of which a small file can name
+//! millions, and yt-dlp prints a playlist's title however long its site
+//! made it. So of a program's stderr only the end is kept
+//! ([`STDERR_KEPT`]), and of a line only its start ([`LONGEST_LINE`]).
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -126,33 +132,26 @@ impl Spawned {
         Ok(Self(child))
     }
 
-    /// Wait for it, its stdout and stderr read to their ends apart, so a
-    /// program writing much to one never stalls on the other.
+    /// Wait for it: its exit, its stdout, and the end of its stderr
+    /// ([`Self::said_last`]).
     fn output(self) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-        let drain = |pipe: Option<Box<dyn Read + Send>>| {
-            pipe.map(|mut p| {
-                std::thread::spawn(move || {
-                    let mut bytes = Vec::new();
-                    let _ = p.read_to_end(&mut bytes);
-                    bytes
-                })
-            })
-        };
-        let out = drain(
-            self.0
-                .take_stdout()
-                .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        );
-        let err = drain(
-            self.0
-                .take_stderr()
-                .map(|p| Box::new(p) as Box<dyn Read + Send>),
-        );
-        let joined = |t: Option<std::thread::JoinHandle<Vec<u8>>>| {
-            t.and_then(|t| t.join().ok()).unwrap_or_default()
-        };
-        let (stdout, stderr) = (joined(out), joined(err));
-        Ok((self.0.wait()?, stdout, stderr))
+        let said = self.said_last();
+        let mut stdout = Vec::new();
+        if let Some(mut out) = self.0.take_stdout() {
+            let _ = out.read_to_end(&mut stdout);
+        }
+        Ok((self.0.wait()?, stdout, said()))
+    }
+
+    /// Its stderr read on a thread of its own, so a program writing much
+    /// to it never stalls: what waits for its end, the last
+    /// [`STDERR_KEPT`] bytes.
+    fn said_last(&self) -> impl FnOnce() -> Vec<u8> + use<> {
+        let reading = self
+            .0
+            .take_stderr()
+            .map(|pipe| std::thread::spawn(move || last_of(pipe)));
+        || reading.and_then(|t| t.join().ok()).unwrap_or_default()
     }
 }
 
@@ -388,14 +387,7 @@ impl Runner for System {
         let mut command = self.command(cmd)?;
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = Spawned::new(&mut command, cmd)?;
-        // Drained apart, so a program writing much to stderr never stalls.
-        let stderr = child.0.take_stderr().map(|mut e| {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = e.read_to_end(&mut bytes);
-                bytes
-            })
-        });
+        let said = child.said_last();
         if let Some(mut out) = child.0.take_stdout() {
             let mut buf = vec![0; 64 * 1024];
             loop {
@@ -407,7 +399,7 @@ impl Runner for System {
                 }
             }
         }
-        let stderr = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+        let stderr = said();
         let status = child.0.wait()?;
         if status.success() {
             Ok(())
@@ -804,25 +796,63 @@ const AFTER_EXIT: Duration = Duration::from_secs(1);
 /// rather than fill memory.
 const AHEAD: usize = 1024;
 
-/// Send each line of `pipe` until it closes; a carriage return ends a
-/// line too, as progress written in place does. Not joined: a program
-/// left running by the one streamed may hold the pipe for ever.
+/// How much of a program's stderr is kept, from its end: far more than
+/// the last line, which says what stopped it.
+const STDERR_KEPT: usize = 64 * 1024;
+
+/// The most of a streamed program's line that is handed on: far past any
+/// a tool writes for muman to read.
+const LONGEST_LINE: usize = 64 * 1024;
+
+/// The last [`STDERR_KEPT`] bytes of `pipe`, read to its end.
+fn last_of(mut pipe: impl Read) -> Vec<u8> {
+    let (mut kept, mut buf) = (Vec::new(), vec![0; STDERR_KEPT]);
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => return kept,
+            Ok(n) => {
+                kept.extend_from_slice(&buf[..n]);
+                kept.drain(..kept.len().saturating_sub(STDERR_KEPT));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return kept,
+        }
+    }
+}
+
+/// Send each line of `pipe` until it closes, cut at [`LONGEST_LINE`]; a
+/// carriage return ends a line too, as progress written in place does.
+/// Not joined: a program left running by the one streamed may hold the
+/// pipe for ever.
 fn reader<R: Read + Send + 'static>(pipe: R, out: bool, tx: mpsc::SyncSender<Said>) {
     std::thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
-        let mut buf = Vec::new();
-        while pipe.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
-            for part in buf
-                .split(|b| *b == b'\r' || *b == b'\n')
-                .filter(|p| !p.is_empty())
-            {
-                let line = String::from_utf8_lossy(part).into_owned();
-                if tx.send(Said::Line(out, line)).is_err() {
-                    return;
+        let mut line = Vec::new();
+        let send = |line: &mut Vec<u8>| {
+            let text = String::from_utf8_lossy(line).into_owned();
+            line.clear();
+            text.is_empty() || tx.send(Said::Line(out, text)).is_ok()
+        };
+        loop {
+            let read = match pipe.fill_buf() {
+                Ok([]) => break,
+                Ok(bytes) => {
+                    for part in bytes.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+                        let ends = matches!(part.last(), Some(b'\r' | b'\n'));
+                        let text = &part[..part.len() - usize::from(ends)];
+                        line.extend_from_slice(&text[..text.len().min(LONGEST_LINE - line.len())]);
+                        if ends && !send(&mut line) {
+                            return;
+                        }
+                    }
+                    bytes.len()
                 }
-            }
-            buf.clear();
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => 0,
+                Err(_) => break,
+            };
+            pipe.consume(read);
         }
+        send(&mut line);
     });
 }
 
@@ -1062,6 +1092,32 @@ mod tests {
         for script in [&["fork.py"][..], &["-Ximporttime", "--check", "fork.py"]] {
             assert_eq!(run(script), "unset\n", "it finds what lies beside it");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_says_without_end_is_not_kept_whole() {
+        let without_end = "head -c 8000000 /dev/zero | tr '\\0' e";
+        let cmd = |script: String| ["sh", "-c", &script].map(OsString::from);
+        let loud = cmd(format!("{without_end} >&2; echo; echo why >&2; exit 1"));
+        let mut command = System::default().command(&loud).unwrap();
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (_, _, stderr) = Spawned::new(&mut command, &loud).unwrap().output().unwrap();
+        assert!(stderr.len() < 1 << 20, "{} bytes kept", stderr.len());
+        assert!(stderr.ends_with(b"why\n"));
+
+        let mut said = Vec::new();
+        System::default()
+            .stream(
+                &cmd(format!("{without_end}; echo; echo done")),
+                &mut |line| {
+                    let (Line::Out(l) | Line::Err(l)) = line;
+                    said.push(l.to_string());
+                },
+            )
+            .unwrap();
+        assert!(said[0].len() < 1 << 20, "{} bytes in a line", said[0].len());
+        assert_eq!(said.last().map(String::as_str), Some("done"));
     }
 
     #[test]
