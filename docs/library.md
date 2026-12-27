@@ -276,8 +276,7 @@ its names hold the song's, compared by letters and digits in any
 width. A record with words wins over one marked instrumental, then one
 named exactly as the song over one whose name holds it, as `Rain
 (Live)` holds `Rain`, then a timed record, then the closest in length.
-A song without a title, an artist or a measured length looks nothing
-up on LRCLIB.
+A song with no title, artist or measured length looks up nothing here.
 
 ### MusicBrainz and AcoustID
 
@@ -340,23 +339,20 @@ any cover is ranked by.
 muman asks MusicBrainz at most once a second, as MusicBrainz asks of
 every client, AcoustID at most three times a second, as AcoustID asks,
 and LRCLIB and the Cover Art Archive at most four times a second,
-whatever `concurrency` says. Each request names muman and its
-repository in its user agent.
+whatever `concurrency` says. Each request names muman and its repository.
 
 When a service answers that requests come too fast (a 429 or a 503),
 muman waits and asks again, up to three times. It waits 2 s for
 MusicBrainz and AcoustID and 10 s for LRCLIB and the Cover Art Archive,
-doubling, or as long as the service's `Retry-After` asks. A service
-that asks for more than two minutes counts as refusing.
+doubling, or as long as the service's `Retry-After` asks: one that asks
+for more than two minutes is refusing.
 
-A service still refusing, one whose refusals and unanswered requests have
-held the run back an hour in all, or one muman cannot reach, leaves its
-remaining lookups for the next run, recorded as nothing, so none waits
-out a failure's backoff. Unreachable means its name does not resolve,
-its connection is refused or not open within 10 s, or a proxy refuses
-to connect to it; one lookup finds that out for all the rest. A service
-that answers with an error, with what muman cannot read, or with more
-than 16 MiB, fails that lookup alone.
+A service still refusing, one that held the run back an hour in all, or
+one muman cannot reach, leaves its remaining lookups for the next run,
+recorded as nothing, so none waits out a backoff. Unreachable means its
+name does not resolve, its connection is refused or not open within 10
+s, or a proxy refuses it; one lookup finds that out for the rest. An
+error, or an answer unread or past 16 MiB, fails its lookup alone.
 
 ## Status, info and check
 
@@ -389,9 +385,8 @@ than 16 MiB, fails that lookup alone.
   uses, which `status` and `info` name: an upload a release replaced, a
   source taken out of its song; and a folder that leaves empty, as a
   torrent's. A removed song's sources stay for `restore`; files of your
-  own never go, nor a copy `add` made once you change it. Where a folder
-  under `sources/`, or `sources/` itself, is a link, what it leads to is
-  counted and left for you to delete there.
+  own never go, nor a copy `add` made once you change it. What a linked
+  folder, `sources/` or one under it, leads to is counted and left to you.
 - **`duplicates`** lists songs listed apart that are one recording
   ([duplicates](songs.md#duplicates)).
 
@@ -411,12 +406,10 @@ refuses a folder holding anything, and keeps a link or a mount point.
 The zip's `songs.toml` keeps the song list's commands, which whoever
 runs muman on it is [asked to trust](configuration.md#commands-servers-and-secrets).
 `--redact` replaces each secret in it with `<redacted>`, as [the
-reference](cli.md#muman-export) lists. A comment inside a setting that
-holds secrets, or the value of one commented out, goes whole. A secret
-among a hook's or a program's own words, or told in any other comment,
-stays, so read those before you share. Without `--redact`, an export
-whose song list holds a secret says so, and on Linux and macOS only you
-may read the zip, or the folder's `songs.toml`.
+reference](cli.md#muman-export) lists; comments in a setting that holds
+secrets go whole. One among a hook's or a program's own words, or in any
+other comment, stays: read those before you share. An export says when
+its list holds one; on Linux and macOS only you may read that list or zip.
 
 ### Other settings
 
