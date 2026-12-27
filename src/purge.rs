@@ -30,6 +30,7 @@ use crate::atomic::Lock;
 use crate::cli::Confirm;
 use crate::dirs::{ADDED, Dirs};
 use crate::manifest::Manifest;
+use crate::relpath::show_whole;
 use crate::source::SourceKey;
 use crate::state::State;
 use crate::store::Store;
@@ -46,16 +47,18 @@ pub fn purge<W: Write>(
     out: &mut W,
 ) -> Result<bool> {
     let Unused { doomed, behind } = unused_now(dirs)?;
-    if let Some(first) = behind.first() {
+    if !behind.is_empty() {
+        let files = crate::change::counted(behind.len(), "unused file");
         crate::ui::info(
             out,
             &format!(
-                "Left alone, {} reached through a linked folder, as {}: delete there what \
-                 you do not need",
-                crate::change::counted(behind.len(), "unused file"),
-                crate::ui::inline(&first.display().to_string())
+                "Left alone, {files} reached through a linked folder; delete there what you \
+                 do not need:"
             ),
         )?;
+        for file in &behind {
+            crate::ui::line(out, &format!("  {}", show_whole(&really_at(file))))?;
+        }
     }
     if doomed.is_empty() {
         crate::ui::success(out, "Nothing unused to delete")?;
@@ -69,7 +72,7 @@ pub fn purge<W: Write>(
         &format!("Deleting {files}, {}:", crate::ui::bytes(total)),
     )?;
     for file in &doomed {
-        crate::ui::line(out, &format!("  {}", file.display()))?;
+        crate::ui::line(out, &format!("  {}", show_whole(file)))?;
     }
     let ask = crate::change::Ask::YesNo(format!("Delete {files}?"));
     if !crate::change::confirmed(confirm, &ask, prompter, out)? {
@@ -83,13 +86,13 @@ pub fn purge<W: Write>(
     let (doomed, kept): (Vec<PathBuf>, Vec<PathBuf>) =
         doomed.into_iter().partition(|f| still.contains(f));
     for file in &kept {
-        crate::ui::info(out, &format!("Kept, used since: {}", file.display()))?;
+        crate::ui::info(out, &format!("Kept, used since: {}", show_whole(file)))?;
     }
     let total: u64 = doomed.iter().map(size).sum();
     for file in &doomed {
         match crate::atomic::remove(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("deleting {}", file.display()));
+                return Err(e).with_context(|| format!("deleting {}", show_whole(file)));
             }
             _ => {}
         }
@@ -128,6 +131,15 @@ fn remove_emptied(dirs: &Dirs, files: &[PathBuf]) {
     folders.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for folder in folders {
         let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// Where `file` lies, the links of the folders it is in followed.
+fn really_at(file: &Path) -> PathBuf {
+    let folder = file.parent().and_then(|d| dunce::canonicalize(d).ok());
+    match (folder, file.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => file.to_path_buf(),
     }
 }
 
@@ -349,6 +361,8 @@ mod tests {
         assert!(theirs.join("letter.odt").exists(), "{text}");
         assert!(!stray.exists(), "{text}");
         assert!(text.contains("Left alone, 1 unused file "), "{text}");
+        let letter = dunce::canonicalize(theirs.join("letter.odt")).unwrap();
+        assert!(text.contains(&letter.display().to_string()), "{text}");
         assert!(text.contains("Deleting 1 unused file"), "{text}");
     }
 
