@@ -255,7 +255,8 @@ fn key_at(root: &Path, file: &Path) -> Option<SourceKey> {
 /// `root`, replacing the key's file there and dropping one of another
 /// extension, so a key has one file. Refused where a filesystem that
 /// ignores case holds another key's file there, of an ID differing from
-/// this one's only in case.
+/// this one's only in case; and in a linked folder below `root`, whose
+/// files may be the user's, where any file is there. None is dropped there.
 pub fn place(root: &Path, key: &SourceKey, from: &Path) -> Result<PathBuf> {
     let to = place_by(root, key, from, How::Move)?;
     Ok(to.unwrap_or_else(|| from.to_path_buf()))
@@ -311,10 +312,19 @@ fn place_by(root: &Path, key: &SourceKey, from: &Path, how: How) -> Result<Optio
             to.display()
         );
     }
+    let linked = through_link(root, &to);
+    let there = same_file::is_same_file(from, &to).unwrap_or(false);
+    if linked && !there && to.symlink_metadata().is_ok() {
+        anyhow::bail!(
+            "{} is in a linked folder, where muman replaces no file, as it may be yours; \
+             move it away to have {key} fetched there",
+            to.display()
+        );
+    }
     match how {
         How::Move => crate::atomic::rename(from, &to)
             .with_context(|| format!("moving {} to {}", from.display(), to.display()))?,
-        How::Link if same_file::is_same_file(from, &to).unwrap_or(false) => {}
+        How::Link if there => {}
         How::Link => {
             if to.exists() {
                 crate::atomic::remove(&to).with_context(|| format!("deleting {}", to.display()))?;
@@ -324,7 +334,7 @@ fn place_by(root: &Path, key: &SourceKey, from: &Path, how: How) -> Result<Optio
             }
         }
     }
-    for name in &names {
+    for name in names.iter().filter(|_| !linked) {
         let other = folder.join(name);
         if !same_name(name, to_name)
             && other.file_stem().is_some_and(|s| same_name(s, &stem))
@@ -2146,6 +2156,26 @@ mod tests {
         let upload = [SourceKey::youtube("ooooooooooo")];
         assert_eq!(store.discard(&upload, &none).unwrap(), [] as [PathBuf; 0]);
         assert!(files.iter().all(|f| f.exists()));
+    }
+
+    #[test]
+    fn a_fetch_replaces_and_removes_no_file_in_a_linked_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(&dir.path().join("home"));
+        let theirs = dir.path().join("Videos");
+        let mine = touch(&theirs, "holiday.mp4");
+        std::fs::create_dir_all(d.ytdlp()).unwrap();
+        if !link_folder(&theirs, &d.ytdlp().join("tunes.example")) {
+            return;
+        }
+        let key = SourceKey::parse("tunes.example:holiday").unwrap();
+        let fetched = |name: &str| touch(dir.path(), &format!("run/{name}"));
+        let beside = place(&d.ytdlp(), &key, &fetched("a.webm")).unwrap();
+        assert!(beside.exists());
+        assert!(mine.exists(), "the file of another extension stays");
+        let over = place(&d.ytdlp(), &key, &fetched("b.mp4"));
+        assert_eq!(std::fs::read(&mine).unwrap(), b"holiday.mp4");
+        assert!(format!("{:#}", over.unwrap_err()).contains("linked folder"));
     }
 
     #[test]
