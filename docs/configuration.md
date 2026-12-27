@@ -26,11 +26,11 @@ muman's settings live in two places, split by what a setting is about:
 
 Without them, each folder is the platform's own:
 
-| Platform | Home | Library |
-|---|---|---|
-| Linux | `$XDG_DATA_HOME/muman`, usually `~/.local/share/muman` | `$XDG_MUSIC_DIR/muman`, from the environment or else `user-dirs.dirs`, usually `~/Music/muman` |
-| macOS | `~/Library/Application Support/muman` | `~/Music/muman` |
-| Windows | `%LOCALAPPDATA%\muman\data` | `%USERPROFILE%\Music\muman` |
+| Platform | Home | Library | Your key, `user.key` |
+|---|---|---|---|
+| Linux | `$XDG_DATA_HOME/muman`, usually `~/.local/share/muman` | `$XDG_MUSIC_DIR/muman`, from the environment or else `user-dirs.dirs`, usually `~/Music/muman` | `$XDG_STATE_HOME/muman`, usually `~/.local/state/muman` |
+| macOS | `~/Library/Application Support/muman` | `~/Music/muman` | `~/Library/Preferences/muman` |
+| Windows | `%LOCALAPPDATA%\muman\data` | `%USERPROFILE%\Music\muman` | `%LOCALAPPDATA%\muman\config` |
 
 Neither folder may hold the other, except that the library may sit
 beside `sources/` in the home. A command that writes refuses a library
@@ -234,12 +234,12 @@ addresses too, which a sync fetches from. Read a song list as you would
 a script before you run muman on it.
 
 muman runs none of these until you trust them. It keeps what you trusted
-in its state, by each setting's value, not its spelling or comments.
-When a command could run any of them, and the song list holds one you
-have not trusted as it is now, muman lists every one, its secrets hidden
-as `export --redact` hides them, marks the new and the changed, and asks
-once. A no runs nothing. Without a terminal muman stops with exit code
-5, unless `--trust` or `MUMAN_TRUST` is given; `-y` trusts nothing.
+in the home, by each setting's value, marked by a key of yours in a
+[folder of its own](#folders-and-programs): a home from someone else, or
+from another machine, is asked about. When a command could run a setting
+not trusted as it is, muman lists every one, its secrets hidden as
+`export --redact` hides them, and asks once. A no runs nothing. Without a
+terminal it exits with code 5, unless `--trust` or `MUMAN_TRUST` is given.
 
 A setting at its default needs no trust, so a new home's song list
 never asks. Nor does a setting taken out, which is asked about again

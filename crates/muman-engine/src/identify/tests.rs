@@ -16,6 +16,7 @@ fn home(manual: &[&str]) -> Home {
         home: dir.path().join("home"),
         library: dir.path().join("lib"),
         locks: Some(dir.path().to_path_buf()),
+        own: Some(dir.path().join("own")),
     };
     let fetched = dirs.ytdlp().join("c/Song [aaaaaaaaaaa].mkv");
     std::fs::create_dir_all(fetched.parent().unwrap()).unwrap();

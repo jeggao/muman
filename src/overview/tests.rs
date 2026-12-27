@@ -8,6 +8,7 @@ fn home() -> (tempfile::TempDir, Dirs) {
         home: dir.path().join("home"),
         library: dir.path().join("lib"),
         locks: Some(dir.path().to_path_buf()),
+        own: Some(dir.path().join("own")),
     };
     std::fs::create_dir_all(&dirs.home).unwrap();
     for id in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {

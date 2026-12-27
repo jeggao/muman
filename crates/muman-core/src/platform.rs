@@ -18,6 +18,12 @@
 //! Windows: its sources run to gigabytes, which a roaming profile would
 //! copy at every sign-in. The library's lock is kept under the cache
 //! folder, in its `locks` folder, as [`crate::atomic`] says why.
+//!
+//! The user's key ([`crate::mark`]) is kept where no cleaner sweeps, as
+//! one may the cache, and never in a home: `$XDG_STATE_HOME/muman` on
+//! Linux, `%LOCALAPPDATA%\muman\config` on Windows, and
+//! `~/Library/Preferences/muman` on macOS, whose configuration folder is
+//! the default home.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -33,6 +39,8 @@ pub struct Defaults {
     pub library: PathBuf,
     /// Where files muman can make again are kept: the yt-dlp plugins.
     pub cache: Option<PathBuf>,
+    /// Where the user's key is kept ([`crate::mark`]).
+    pub own: Option<PathBuf>,
 }
 
 /// The platform's folders; `None` when it names no home directory.
@@ -50,7 +58,18 @@ pub fn defaults() -> Option<Defaults> {
         home: project.data_local_dir().to_path_buf(),
         library: music.join(NAME),
         cache: Some(project.cache_dir().to_path_buf()),
+        own: Some(own_folder(&project).to_path_buf()),
     })
+}
+
+/// The folder of `project` the user's key is kept in, as the module's
+/// docs say.
+fn own_folder(project: &directories::ProjectDirs) -> &Path {
+    match project.state_dir() {
+        Some(state) => state,
+        None if cfg!(target_os = "macos") => project.preference_dir(),
+        None => project.config_local_dir(),
+    }
 }
 
 /// The music folder: `from_env`, the XDG variable, when it is absolute;

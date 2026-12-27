@@ -28,6 +28,10 @@ pub struct Dirs {
     /// platform names no home directory. Tests keep it beside their own
     /// library, and read no folder of the machine's.
     pub locks: Option<PathBuf>,
+    /// The folder of the user's own their key is kept in ([`crate::mark`]),
+    /// outside every home; `None` where the platform names no home
+    /// directory.
+    pub own: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -37,6 +41,15 @@ impl Dirs {
         self.locks
             .as_deref()
             .context("this system names no folder of the user's own to keep the library's lock in")
+    }
+
+    /// [`Self::own`], unless the home holds it: a key in a home handed over
+    /// is known to whoever made it.
+    #[must_use]
+    pub fn key_folder(&self) -> Option<&Path> {
+        self.own
+            .as_deref()
+            .filter(|own| !crate::platform::within(own, &self.home))
     }
 
     /// Refuse folders that hold each other where muman would read its

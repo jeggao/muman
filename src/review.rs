@@ -346,6 +346,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("library"),
             locks: None,
+            own: None,
         };
         let e = review(
             &dirs,

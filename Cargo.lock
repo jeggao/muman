@@ -1242,6 +1242,7 @@ dependencies = [
  "deunicode",
  "directories",
  "dunce",
+ "getrandom 0.4.3",
  "httpdate",
  "icu_locale",
  "icu_properties",

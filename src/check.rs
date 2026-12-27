@@ -428,6 +428,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
+            own: Some(dir.path().join("own")),
         };
         std::fs::create_dir_all(&dirs.home).unwrap();
         let song = |id: &str, size: u64| {
@@ -496,6 +497,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
+            own: Some(dir.path().join("own")),
         };
         std::fs::create_dir_all(&dirs.home).unwrap();
         let song = |id: &str| {
@@ -542,6 +544,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
+            own: Some(dir.path().join("own")),
         };
         std::fs::create_dir_all(&dirs.home).unwrap();
         let song = |key: &str| {
@@ -594,6 +597,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
+            own: Some(dir.path().join("own")),
         };
         std::fs::create_dir_all(&dirs.home).unwrap();
         let listing = |title: &str| {
@@ -659,6 +663,7 @@ mod tests {
             home: dir.path().join("home"),
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
+            own: Some(dir.path().join("own")),
         };
         std::fs::create_dir_all(dirs.library.join("A")).unwrap();
         std::fs::create_dir_all(&dirs.home).unwrap();

@@ -14,8 +14,15 @@
 //! They live in the song list so that one list renders one library alike
 //! on every machine ([`crate::settings`]), so a list someone hands over,
 //! or one inside an export's zip, would run its commands as the user. As
-//! direnv does with a folder's `.envrc`, muman keeps in `state.json` what
+//! direnv does with a folder's `.envrc`, muman keeps in `state.db` what
 //! the user trusted, and asks again when the list holds more.
+//!
+//! The state lies in the home beside the list, so a home handed over
+//! brings a record of its own. Each setting is therefore recorded by a
+//! mark only this user's key makes ([`crate::mark`]): a record another
+//! user or machine made, one written to look trusted and one an earlier
+//! muman kept without a key are none, and the list is asked about. Where
+//! no key can be kept, it is asked about each time.
 //!
 //! Each such setting is recorded by its name and a digest of its value as
 //! read, so the file's formatting and comments, the order of its keys, a
@@ -66,6 +73,8 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use toml_edit::DocumentMut;
 
+use crate::dirs::Dirs;
+use crate::mark::Key;
 use crate::migrate::{HISTORY, Step};
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
@@ -344,22 +353,24 @@ fn escaped(text: &str) -> String {
 }
 
 /// Go on only once the user trusts what `held`, the song list's, sets:
-/// at once when the record in `home` holds each as it is, else as
-/// `trust` or the terminal answers. Returns whether to go on; without a
-/// terminal or `trust`, refuses.
+/// at once when the record in the home holds each as it is, marked by
+/// this user's key, else as `trust` or the terminal answers. Returns
+/// whether to go on; without a terminal or `trust`, refuses.
 pub fn gate<W: Write>(
-    home: &Path,
+    dirs: &Dirs,
     held: &[Held],
     trust: bool,
     prompter: Option<&mut dyn Prompter>,
     out: &mut W,
 ) -> Result<bool> {
+    let home = &dirs.home;
     let trusted = State::trusted_in(home)?;
-    let now: BTreeMap<String, String> = held
-        .iter()
-        .map(|h| (h.name.clone(), h.digest.clone()))
-        .collect();
-    if held.iter().all(|h| trusted.get(&h.name) == Some(&h.digest)) {
+    // One that does not read is said as what is trusted is kept.
+    let key = dirs
+        .key_folder()
+        .and_then(|own| Key::kept(own).ok().flatten());
+    let now = key.as_ref().map(|key| marks(key, held)).unwrap_or_default();
+    if held.iter().all(|h| recorded(&trusted, &now, h)) {
         if trusted != now {
             State::keep_trusted(home, &now)?;
         }
@@ -370,10 +381,12 @@ pub fn gate<W: Write>(
         "The song list sets commands muman runs, or servers it reaches, that are not trusted here:",
     )?;
     for h in held {
-        let mark = match trusted.get(&h.name) {
-            None => " (new)",
-            Some(d) if *d != h.digest => " (changed)",
-            Some(_) => "",
+        let mark = if recorded(&trusted, &now, h) {
+            ""
+        } else if key.is_some() && trusted.contains_key(&h.name) {
+            " (changed)"
+        } else {
+            " (new)"
         };
         crate::ui::line(
             out,
@@ -387,7 +400,8 @@ pub fn gate<W: Write>(
     if !trust {
         let Some(prompter) = prompter else {
             return Err(crate::errors::Refused(
-                "Nothing run: without a terminal to ask on, --trust trusts the song list as it is"
+                "Nothing run: without a terminal to ask on, --trust trusts the song list as it \
+                 is; a home from elsewhere, or kept by an earlier muman, is asked about once"
                     .into(),
             )
             .into());
@@ -397,8 +411,31 @@ pub fn gate<W: Write>(
             return Ok(false);
         }
     }
-    State::keep_trusted(home, &now)?;
+    let made = dirs
+        .key_folder()
+        .context("this system names no folder of your own outside the home")
+        .and_then(Key::made);
+    match made {
+        Ok(key) => State::keep_trusted(home, &marks(&key, held))?,
+        Err(e) => crate::ui::warning(
+            out,
+            &format!("What you trust cannot be kept, so it is asked about each time: {e:#}"),
+        )?,
+    }
     Ok(true)
+}
+
+/// The record of `held` trusted, as `key` marks it.
+fn marks(key: &Key, held: &[Held]) -> BTreeMap<String, String> {
+    held.iter()
+        .map(|h| (h.name.clone(), key.mark("trust", &h.digest)))
+        .collect()
+}
+
+/// Whether `trusted` holds `h` as `now`, this user's marks, does.
+fn recorded(trusted: &BTreeMap<String, String>, now: &BTreeMap<String, String>, h: &Held) -> bool {
+    now.get(&h.name)
+        .is_some_and(|mark| trusted.get(&h.name) == Some(mark))
 }
 
 #[cfg(test)]
@@ -548,14 +585,21 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
     #[test]
     fn a_list_is_asked_about_once_refused_without_a_terminal_and_followed_down() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = dir.path().join("home");
+        let home = home.as_path();
+        let dirs = Dirs {
+            home: home.to_path_buf(),
+            library: dir.path().join("lib"),
+            locks: None,
+            own: Some(dir.path().join("own")),
+        };
         let hooked = "version = 1\n[[hook]]\non = \"changed\"\nrun = [\"mpc\", \"update\"]\n";
         let held = held_of(hooked).unwrap();
         let gate_with = |held: &[Held], answers: Option<&[bool]>, trust: bool| {
             let mut prompter = answers.map(|a| MockPrompter::answering(a.iter().copied()));
             let mut out = Vec::new();
             let p = prompter.as_mut().map(|p| p as &mut dyn Prompter);
-            let went = gate(home, held, trust, p, &mut out);
+            let went = gate(&dirs, held, trust, p, &mut out);
             let asked = prompter.map_or(0, |p| p.asked.len());
             (
                 went,

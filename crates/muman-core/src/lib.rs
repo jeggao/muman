@@ -20,6 +20,7 @@ pub mod http;
 #[cfg(any(test, feature = "testing"))]
 pub mod kill;
 pub mod lang;
+pub mod mark;
 pub mod parallel;
 pub mod platform;
 pub mod portable;

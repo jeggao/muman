@@ -52,6 +52,7 @@ pub use muman_core::http;
 #[cfg(any(test, feature = "testing"))]
 pub use muman_core::kill;
 pub use muman_core::lang;
+pub use muman_core::mark;
 pub use muman_engine::history;
 pub use muman_engine::identify;
 pub use muman_engine::levels;
@@ -185,6 +186,7 @@ impl Job {
                 home: cli.home.unwrap_or(defaults.home),
                 library: cli.library.unwrap_or(defaults.library),
                 locks: defaults.cache.as_ref().map(|c| c.join("locks")),
+                own: defaults.own,
             },
             command: cli.command,
             verbose: cli.verbose,
@@ -389,13 +391,7 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
     }
     if traits.gated {
         let held = trust::held_in(&dirs.home)?;
-        if !trust::gate(
-            &dirs.home,
-            &held,
-            job.trust,
-            change::reborrow(&mut prompter),
-            out,
-        )? {
+        if !trust::gate(dirs, &held, job.trust, change::reborrow(&mut prompter), out)? {
             return Ok(true);
         }
     }
@@ -587,7 +583,7 @@ pub fn run_with<R: Runner, W: Write, D: Write>(
             }
             let back = planned.songs_before().unwrap_or(crate::manifest::NEW);
             let held = trust::held_of(back).context("reading the song list undo puts back")?;
-            if !trust::gate(&dirs.home, &held, job.trust, prompter, out)? {
+            if !trust::gate(dirs, &held, job.trust, prompter, out)? {
                 return Ok(true);
             }
             let mut undone = {

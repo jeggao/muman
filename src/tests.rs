@@ -20,6 +20,7 @@ fn defaults(root: &Path) -> Defaults {
         home: root.join("data"),
         library: root.join("music"),
         cache: None,
+        own: None,
     }
 }
 
@@ -56,6 +57,7 @@ impl Setup {
             home: self.dir.path().join("home"),
             library: self.dir.path().join("lib"),
             locks: Some(self.dir.path().to_path_buf()),
+            own: Some(self.dir.path().join("own")),
         };
         job
     }
@@ -4361,6 +4363,7 @@ fn edit_shows_where_each_tag_comes_from_and_hides_what_was_held() {
         home: s.dir.path().join("home"),
         library: s.dir.path().join("lib"),
         locks: Some(s.dir.path().to_path_buf()),
+        own: Some(s.dir.path().join("own")),
     };
     let seen = std::cell::RefCell::new(String::new());
     let mut editor = |path: &std::path::Path| -> anyhow::Result<()> {
@@ -8242,6 +8245,24 @@ fn undo_putting_back_a_hook_taken_out_asks_again() {
     s.trusting(&flacs(), &["--trust", "undo", "-y"], None)
         .unwrap();
     assert!(std::fs::read_to_string(&songs).unwrap().contains(hook));
+}
+
+#[test]
+fn a_home_someone_else_trusted_is_asked_about() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    std::fs::write(s.dir.path().join("home/songs.toml"), HOOKED).unwrap();
+    s.trusting(&flacs(), &["--trust", "sync"], None).unwrap();
+    s.trusting(&flacs(), &["info"], None).unwrap();
+    let own = s.dir.path().join("own");
+    let _ = std::fs::remove_dir_all(&own);
+    let e = s.trusting(&flacs(), &["info"], None).unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    std::fs::write(&own, "no folder, so no key").unwrap();
+    let (kept, refused) = (["--trust", "info"], ["info"]);
+    let text = s.trusting(&flacs(), &kept, None).unwrap();
+    assert!(text.contains("asked about each time"), "{text}");
+    s.trusting(&flacs(), &refused, None).unwrap_err();
 }
 
 #[test]

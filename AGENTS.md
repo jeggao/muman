@@ -120,7 +120,7 @@ crates/muman-core/src/   the lowest layer, which every other module builds on
   progress.rs, parallel.rs   a long step's progress on stderr; threads over a list
   testing.rs        the fake runner and the fixtures tests share; kill.rs, the kill hooks
   template.rs       the path template; portable.rs, what no system refuses in a name
-  store.rs, source.rs, provider.rs, atomic.rs, hash.rs, defaults.rs, errors.rs, ui.rs, http.rs
+  store.rs, source.rs, provider.rs, atomic.rs, hash.rs, mark.rs, defaults.rs, errors.rs, ui.rs, http.rs
 tests/              the smoke test, yt-dlp and aria2c given muman's command
                     lines, and the architecture's rules over src/
 testdata/           tiny audio and picture fixtures; editions/, the song list
