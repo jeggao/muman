@@ -25,7 +25,9 @@
 //! new home's list holds nothing to trust, nor does one `sync
 //! --update-defaults` moved, nor the new home's list `undo` puts back.
 //! `[library] path` is none either: it places only the audio and lyrics
-//! muman writes, and muman deletes only files it wrote. The servers a
+//! muman writes, and muman deletes only files it wrote; but a hook that
+//! takes it as `{library}` is recorded with it, where a shell reading
+//! that word could act on the path. The servers a
 //! song's sources and a torrent's trackers name are what a sync fetches
 //! from, songs rather than settings; the docs say so.
 //!
@@ -146,7 +148,8 @@ pub fn held(doc: &DocumentMut) -> Result<Vec<Held>> {
         .filter(|(_, h)| h.refused.is_none())
     {
         let on = canonical(&json!("changed"));
-        let run = |run: &[String]| format!("on = {on}, run = {}", canonical(&json!(run)));
+        let library = library_in(&hook.run, settings.library.path.as_deref());
+        let run = |run: &[String]| format!("on = {on}, run = {}{library}", canonical(&json!(run)));
         held.push(Held::new(
             format!("[[hook]] {}", n + 1),
             &run(&hook.run),
@@ -288,6 +291,19 @@ fn frank(word: &str, shown: &str) -> String {
         shown.replace(PLACEHOLDER, COMMAND)
     } else {
         shown.to_string()
+    }
+}
+
+/// What a hook's words say of the library folder the song list sets,
+/// `path`: nothing, unless a word takes it as `{library}` and a shell or
+/// another program reading that word as code could act on it.
+fn library_in(run: &[String], path: Option<&str>) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/\\:._-~".contains(c);
+    match path {
+        Some(path) if run.iter().any(|w| w.contains("{library}")) && !path.chars().all(plain) => {
+            format!(", {{library}} = {}", canonical(&json!(path)))
+        }
+        _ => String::new(),
     }
 }
 
@@ -500,6 +516,24 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         assert_eq!(
             plain,
             r#"["--proxy", "https://<redacted>@a.example:80/<redacted>"]"#
+        );
+    }
+
+    #[test]
+    fn a_hook_given_the_library_is_held_with_the_path_a_shell_would_read() {
+        let list = |path: &str, word: &str| {
+            format!(
+                "version = 1\n[library]\npath = {path}\n[[hook]]\non = \"changed\"\n\
+                 run = [\"sh\", \"-c\", \"scan {word}\"]\n"
+            )
+        };
+        let given = held_of(&list("\"/srv/tunes\"", "{library}")).unwrap();
+        let other = held_of(&list("\"/srv/$(touch y)\"", "{library}")).unwrap();
+        assert_ne!(given, other);
+        assert!(other[0].shown.contains("$(touch y)"), "{}", other[0].shown);
+        assert_eq!(
+            held_of(&list("\"/srv/$(touch y)\"", "$MUMAN_LIBRARY")).unwrap(),
+            held_of(&list("\"/srv/tunes\"", "$MUMAN_LIBRARY")).unwrap(),
         );
     }
 
