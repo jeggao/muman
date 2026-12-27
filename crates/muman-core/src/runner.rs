@@ -760,7 +760,8 @@ pub fn secret_option<'w, 'k>(
 /// address is signed by, `variant_query` and `fragment_query`.
 #[must_use]
 pub fn extractor_secret(key: &str) -> bool {
-    let key = key.trim().to_ascii_lowercase();
+    // yt-dlp takes `-` for `_` in one.
+    let key = key.trim().to_ascii_lowercase().replace('-', "_");
     [
         "token",
         "password",
@@ -1261,6 +1262,19 @@ mod tests {
             })
             .unwrap();
         assert_eq!(said, [true]);
+    }
+
+    #[test]
+    fn an_extractor_argument_is_a_secret_spelled_with_either_dash() {
+        for key in [
+            "visitor-data",
+            "Data-Sync-ID",
+            "variant-query",
+            "fragment_query",
+        ] {
+            assert!(extractor_secret(key), "{key}");
+        }
+        assert!(!extractor_secret("player-client"));
     }
 
     #[cfg(unix)]
