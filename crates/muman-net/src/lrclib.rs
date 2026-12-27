@@ -33,12 +33,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::http::{HttpTransport, Service, Throttle};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// The record a lookup takes must be within this of the song's length;
 /// LRCLIB's own lookup allows as much.
 const MAX_GAP_S: f64 = 2.0;
+/// The most bytes a record's names and lyrics run to: a long song's take
+/// tens of kilobytes, and a record is kept in the store, read each run and
+/// written into its songs' files.
+const MAX_RECORD: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The least time between two requests across a run.
 const GAP: Duration = Duration::from_millis(250);
@@ -108,9 +112,27 @@ impl Record {
         crate::similar::names_match(self.track_name.as_deref().unwrap_or_default(), &q.title)
     }
 
-    /// Whether it is the query's song by its names and length.
+    /// Whether all it says stays within [`MAX_RECORD`].
+    fn sized(&self) -> bool {
+        [
+            &self.track_name,
+            &self.artist_name,
+            &self.album_name,
+            &self.plain_lyrics,
+            &self.synced_lyrics,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::len)
+        .sum::<usize>()
+            <= MAX_RECORD
+    }
+
+    /// Whether it is the query's song by its names and length, and no
+    /// longer than a song's record is.
     fn fits(&self, q: &Query) -> bool {
-        self.gap(q.seconds) <= MAX_GAP_S
+        self.sized()
+            && self.gap(q.seconds) <= MAX_GAP_S
             && self.titled(q).is_some()
             && crate::similar::names_match(
                 self.artist_name.as_deref().unwrap_or_default(),
@@ -199,9 +221,15 @@ impl Client<'_> {
 
     /// The record of one ID, to fetch a kept one again.
     pub fn by_id(&self, id: u64) -> Result<Option<Record>> {
-        self.get(&format!("/api/get/{id}"))?
-            .map(|b| read(&b))
-            .transpose()
+        let Some(body) = self.get(&format!("/api/get/{id}"))? else {
+            return Ok(None);
+        };
+        let record: Record = read(&body)?;
+        ensure!(
+            record.sized(),
+            "LRCLIB's record {id} is longer than a song's lyrics"
+        );
+        Ok(Some(record))
     }
 
     /// The song's record: asked for by all four when the album is known,
@@ -483,6 +511,29 @@ mod tests {
             "{e:.200}"
         );
         assert!(e.len() < 300, "{} bytes", e.len());
+    }
+
+    #[test]
+    fn lyrics_longer_than_any_song_s_are_no_record_of_it() {
+        let record = |id: u64, lines: usize| {
+            format!(
+                r#"{{"id": {id}, "trackName": "Lantern Weather", "artistName": "Paper Comets",
+                    "duration": 354.0, "plainLyrics": "{}"}}"#,
+                r"awake\n".repeat(lines)
+            )
+        };
+        let long = record(12, 200_000);
+        assert_eq!(found(&format!("[{long}]")), Found::Nothing);
+        let both = format!("[{long}, {}]", record(13, 100));
+        assert!(matches!(found(&both), Found::Lyrics(r) if r.id == 13));
+        let server = Server::default().answer("/api/get/12", &long);
+        let throttle = Throttle::none();
+        let client = Client {
+            base: "http://lrclib.test",
+            transport: &server,
+            throttle: &throttle,
+        };
+        assert!(client.by_id(12).is_err());
     }
 
     #[test]
