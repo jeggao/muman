@@ -519,8 +519,16 @@ pub fn segment_input(start: f64) -> Vec<OsString> {
     .collect()
 }
 
+/// The most bytes of a segment written, where ffmpeg ends it: one of two
+/// channels of DSD at 1024 times a CD's rate takes 361 MB, the most a
+/// song's does. A few hundred kilobytes of silence compressed without loss,
+/// of dozens of channels at such a rate, would take gigabytes, on disk and
+/// then in memory.
+const SEGMENT_BYTES: u64 = 384 << 20;
+
 /// The ffmpeg output options that write the audio stream `input:index`
-/// as 32-bit float, every channel, at its own rate.
+/// as 32-bit float, every channel, at its own rate, up to
+/// [`SEGMENT_BYTES`].
 #[must_use]
 pub fn segment_output(input: usize, index: u32) -> Vec<OsString> {
     [
@@ -528,6 +536,8 @@ pub fn segment_output(input: usize, index: u32) -> Vec<OsString> {
         format!("{input}:{index}"),
         "-c:a".to_string(),
         "pcm_f32le".to_string(),
+        "-fs".to_string(),
+        SEGMENT_BYTES.to_string(),
         "-f".to_string(),
         "f32le".to_string(),
     ]
@@ -1464,6 +1474,16 @@ mod tests {
             .flat_map(|(l, r)| [*l as f32, *r as f32])
             .collect();
         Segment::new(2, samples)
+    }
+
+    #[test]
+    fn a_segment_is_written_no_larger_than_any_song_s() {
+        let args = segment_output(0, 0);
+        let most = args.iter().position(|a| a == "-fs").map(|at| &args[at + 1]);
+        let most: u64 = most.unwrap().to_str().unwrap().parse().unwrap();
+        // Two channels of DSD at 1024 times a CD's rate, as ffmpeg decodes it.
+        let largest = 5_644_800 * 2 * 4 * SEGMENT_SECONDS as u64;
+        assert!((largest..2 * largest).contains(&most), "{most}");
     }
 
     #[test]
