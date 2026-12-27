@@ -30,7 +30,8 @@
 //! each packet it cannot decode, of which a small file can name
 //! millions, and yt-dlp prints a playlist's title however long its site
 //! made it. So of a program's stderr only the end is kept
-//! ([`STDERR_KEPT`]), and of a line only its start ([`LONGEST_LINE`]).
+//! ([`STDERR_KEPT`]), and of a line only its start ([`LONGEST_LINE`]),
+//! far past the one line yt-dlp's `--dump-json` says a video in.
 //! ffprobe unpacks a compressed tag, 160 KB of an MP3 to 150 MB of its
 //! answer, so one past [`MOST_PROBED`] is refused and ffprobe stopped.
 
@@ -875,9 +876,11 @@ const MOST_PROBED: u64 = 64 << 20;
 /// the last line, which says what stopped it.
 const STDERR_KEPT: usize = 64 * 1024;
 
-/// The most of a streamed program's line that is handed on: far past any
-/// a tool writes for muman to read.
-const LONGEST_LINE: usize = 64 * 1024;
+/// The most of a streamed program's line on stdout that is handed on: as
+/// much as ffprobe may answer, since yt-dlp's `--dump-json` says a video
+/// in one line, 100 KB of it and more. A line on stderr is said to a
+/// reader alone, and cut at [`STDERR_KEPT`].
+const LONGEST_LINE: usize = 64 << 20;
 
 /// The last [`STDERR_KEPT`] bytes of `pipe`, read to its end.
 fn last_of(mut pipe: impl Read) -> Vec<u8> {
@@ -895,10 +898,10 @@ fn last_of(mut pipe: impl Read) -> Vec<u8> {
     }
 }
 
-/// Send each line of `pipe` until it closes, cut at [`LONGEST_LINE`]; a
-/// carriage return ends a line too, as progress written in place does.
-/// Not joined: a program left running by the one streamed may hold the
-/// pipe for ever.
+/// Send each line of `pipe` until it closes, cut at [`LONGEST_LINE`] or,
+/// on stderr, [`STDERR_KEPT`]; a carriage return ends a line too, as
+/// progress written in place does. Not joined: a program left running by
+/// the one streamed may hold the pipe for ever.
 fn reader<R: Read + Send + 'static>(pipe: R, out: bool, tx: mpsc::SyncSender<Said>) {
     std::thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
@@ -915,13 +918,14 @@ fn reader<R: Read + Send + 'static>(pipe: R, out: bool, tx: mpsc::SyncSender<Sai
                     for part in bytes.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
                         let ends = matches!(part.last(), Some(b'\r' | b'\n'));
                         let text = &part[..part.len() - usize::from(ends)];
-                        line.extend_from_slice(&text[..text.len().min(LONGEST_LINE - line.len())]);
+                        line.extend_from_slice(&text[..text.len().min(longest - line.len())]);
                         if ends && !send(&mut line) {
                             return;
                         }
                     }
                     bytes.len()
                 }
+        let longest = if out { LONGEST_LINE } else { STDERR_KEPT };
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => 0,
                 Err(_) => break,
             };
@@ -1247,6 +1251,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_long_line_a_tool_answers_in_is_handed_on_whole() {
+        let script = "printf '{\"id\": \"'; head -c 200000 /dev/zero | tr '\\0' e; echo '\"}'";
+        let mut said = Vec::new();
+        System::default()
+            .stream(&["sh", "-c", script].map(OsString::from), &mut |line| {
+                let (Line::Out(l) | Line::Err(l)) = line;
+                said.push(serde_json::from_str::<serde_json::Value>(l).is_ok());
+            })
+            .unwrap();
+        assert_eq!(said, [true]);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn what_a_program_says_without_end_is_not_kept_whole() {
         let without_end = "head -c 8000000 /dev/zero | tr '\\0' e";
         let cmd = |script: String| ["sh", "-c", &script].map(OsString::from);
@@ -1263,7 +1281,7 @@ mod tests {
         let mut said = Vec::new();
         System::default()
             .stream(
-                &cmd(format!("{without_end}; echo; echo done")),
+                &cmd(format!("{without_end} >&2; echo >&2; echo done >&2")),
                 &mut |line| {
                     let (Line::Out(l) | Line::Err(l)) = line;
                     said.push(l.to_string());
