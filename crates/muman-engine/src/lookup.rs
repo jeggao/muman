@@ -1535,7 +1535,8 @@ impl Fetched<'_> {
             return self.missing;
         };
         let first = !renewed.contains(self.key);
-        let changed = !first || std::fs::read(self.kept).map_or(true, |kept| kept != self.bytes);
+        let kept = |path| crate::given::read(path, crate::given::MOST_READ);
+        let changed = !first || kept(self.kept).map_or(true, |kept| kept != self.bytes);
         if changed {
             renewed.insert(self.key.clone());
         } else {
