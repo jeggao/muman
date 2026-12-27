@@ -40,8 +40,8 @@
 //! --update-defaults` moved, nor the new home's list `undo` puts back.
 //! `[library] path` is none either, as it only places the audio, covers
 //! and lyrics muman writes, and muman deletes only files it wrote; but a
-//! hook that takes it as `{library}` is recorded with it, where a shell
-//! reading that word could act on the path. The servers a song's sources and a
+//! hook that takes it as `{library}` is recorded with it, since the path
+//! is then part of what the hook runs. The servers a song's sources and a
 //! torrent's trackers name are what a sync fetches from, songs rather
 //! than settings; the docs say so.
 //!
@@ -314,14 +314,19 @@ fn hook(n: usize, run: &[String]) -> Held {
 }
 
 /// The library folder the song list sets, `path`, as hook `n` running
-/// `run` is given it: nothing, unless a word takes it as `{library}` and
-/// a shell or another program reading that word as code could act on it.
+/// `run` is given it, where a word takes it as `{library}`: a shell acts
+/// on what the path holds, and `{library}/scan.sh` is another's script in
+/// another folder.
 fn library_in(n: usize, run: &[String], path: Option<&str>) -> Option<Held> {
-    let plain = |c: char| c.is_alphanumeric() || "/\\:._-~".contains(c);
-    let path = path.filter(|p| !p.chars().all(plain))?;
-    let text = canonical(&json!(path));
+    let text = canonical(&json!(path?));
     let taken = run.iter().any(|w| w.contains("{library}"));
-    taken.then(|| Held::new(format!("[[hook]] {} {{library}}", n + 1), &text, text.clone()))
+    taken.then(|| {
+        Held::new(
+            format!("[[hook]] {} {{library}}", n + 1),
+            &text,
+            text.clone(),
+        )
+    })
 }
 
 /// `text`, a TOML value, as JSON.
@@ -625,6 +630,9 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
         let other = held_of(&list("\"/srv/$(touch y)\"", "{library}")).unwrap();
         assert_ne!(given, other);
         assert!(other[1].shown.contains("$(touch y)"), "{}", other[1].shown);
+        let moved = held_of(&list("\"new/lib\"", "{library}/scan.sh")).unwrap();
+        let scan = held_of(&list("\"/srv/tunes\"", "{library}/scan.sh")).unwrap();
+        assert_ne!(scan, moved, "a script of the folder's own is another's");
         assert_eq!(
             held_of(&list("\"/srv/$(touch y)\"", "$MUMAN_LIBRARY")).unwrap(),
             held_of(&list("\"/srv/tunes\"", "$MUMAN_LIBRARY")).unwrap(),
