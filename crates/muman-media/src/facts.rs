@@ -1626,7 +1626,7 @@ fn media<R: Runner>(
                 facts.print = runner.fingerprint(&output.path).ok().and_then(Print::new);
             }
             Measured::Packets => {
-                let text = std::fs::read_to_string(&output.path).unwrap_or_default();
+                let text = packets_listed(&output.path).unwrap_or_default();
                 bytes = packet_bytes(&text);
                 timeline = Timeline::parse(&text);
             }
@@ -1648,6 +1648,9 @@ fn media<R: Runner>(
             Measured::Hash(part) => note_hash(&mut digests, part, &output.path),
             Measured::OpusHead => opus_gain = read_opus_gain(&output.path),
         }
+    }
+    if let Some(bytes) = bytes {
+        within_its_file(bytes, &located.path)?;
     }
     for cover in later {
         match cover.alone(runner, &source) {
@@ -1974,7 +1977,7 @@ fn analyzed<R: Runner>(
             .filter(|a| a.index == audio.index)
             .and_then(|a| a.duration);
         let timeline = wrote(&packets)
-            .then(|| std::fs::read_to_string(&packets).ok())
+            .then(|| packets_listed(&packets))
             .flatten()
             .and_then(|text| Timeline::parse(&text));
         Found {
@@ -2015,7 +2018,7 @@ pub fn integrity<R: Runner>(
     let timeline = listed
         .first()
         .is_some_and(Result::is_ok)
-        .then(|| std::fs::read_to_string(&packets).ok())
+        .then(|| packets_listed(&packets))
         .flatten()
         .and_then(|text| Timeline::parse(&text));
     let found = Found {
@@ -2048,11 +2051,38 @@ pub fn analyze_mix<R: Runner>(
     Ok(pass.finish(&Found::default()))
 }
 
+/// Fails where the packets of the file at `path` add up to `bytes` it
+/// cannot hold: an MP4 may list the same bytes over and over, and a song
+/// copied from one of a megabyte would fill the disk. Audio may be packed
+/// in its container, as Matroska may compress it, so what it holds is
+/// taken for four times its size, and 64 MB more.
+fn within_its_file(bytes: u64, path: &Path) -> Result<()> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .len();
+    if bytes > size.saturating_mul(4).saturating_add(64 << 20) {
+        anyhow::bail!(
+            "it lists {} of audio in a file of {}: the same bytes over and over",
+            crate::units::Size(bytes),
+            crate::units::Size(size)
+        );
+    }
+    Ok(())
+}
+
+/// The most bytes of a packet list written, where ffmpeg ends it: 54 hours
+/// of Opus in packets of 20 ms, at 55 bytes a line. An MP4 states its
+/// packets by a count and may point many at the same bytes, so that a file
+/// of a megabyte lists a hundred million, read into memory with their list.
+const PACKET_LIST_BYTES: u64 = 512 << 20;
+
 /// The ffmpeg output options that list every packet of the audio stream
-/// `input:index`, copied, one line each with its size.
+/// `input:index`, copied, one line each with its size, up to
+/// [`PACKET_LIST_BYTES`].
 fn packets_output(input: usize, index: u32) -> Vec<std::ffi::OsString> {
     let map = format!("{input}:{index}");
-    ["-map", &map, "-c:a", "copy", "-f", "framecrc"]
+    let most = PACKET_LIST_BYTES.to_string();
+    ["-map", &map, "-c:a", "copy", "-fs", &most, "-f", "framecrc"]
         .into_iter()
         .map(Into::into)
         .collect()
@@ -2070,8 +2100,16 @@ pub fn packet_bytes(text: &str) -> Option<u64> {
     sizes.filter(|s| !s.is_empty()).map(|s| s.iter().sum())
 }
 
+/// The packet list ffmpeg wrote to `path`; none where it ended the list at
+/// [`PACKET_LIST_BYTES`], which says neither where the audio ends nor what
+/// it takes.
+fn packets_listed(path: &Path) -> Option<String> {
+    let whole = std::fs::metadata(path).ok()?.len() < PACKET_LIST_BYTES;
+    whole.then(|| std::fs::read_to_string(path).ok()).flatten()
+}
+
 fn read_packets(path: &Path) -> Option<u64> {
-    packet_bytes(&std::fs::read_to_string(path).ok()?)
+    packet_bytes(&packets_listed(path)?)
 }
 
 /// The bytes of a located source's audio stream `index`, by one ffmpeg

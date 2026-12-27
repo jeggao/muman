@@ -83,6 +83,13 @@ pub const MOST_PICTURES: usize = 64;
 /// translates to holds fewer.
 const MOST_SUBTITLES: usize = 256;
 
+/// The most packets an MP4 states for each of its bytes. A packet takes a
+/// byte at least, but `QuickTime` counts the samples of audio of a fixed
+/// rate, 8 a byte for MP3 at 8 kb/s. A sample table names packets by their
+/// count, and many may lie at one place: 24 KB named 4 million, which
+/// ffmpeg read for 40 s each time, and a megabyte names enough for hours.
+const PACKETS_A_BYTE: u64 = 16;
+
 /// The rates of the audio read, in Hz: a telephone's is 8000, and DSD at
 /// 1024 times a CD's decodes to 5,644,800. A file may state any, and what
 /// reads audio by its rate follows it: at 1 Hz, one FLAC frame of 14 bytes
@@ -284,6 +291,8 @@ struct Stream {
     #[serde(default)]
     duration: Option<String>,
     #[serde(default)]
+    nb_frames: Option<String>,
+    #[serde(default)]
     bits_per_sample: u32,
     #[serde(default)]
     bits_per_raw_sample: Option<String>,
@@ -404,9 +413,16 @@ pub fn ffprobe_command(path: &Path) -> Vec<OsString> {
 /// What `path` holds, by one ffprobe run, its audio stream's length
 /// the one its header states, as muman reads it where ffmpeg would not
 /// give it once the file is cut ([`Stated::Read`]), and dropped where the
-/// file states none ([`Probed::guessed`]).
+/// file states none ([`Probed::guessed`]). A file stating more packets than
+/// its bytes can hold is refused ([`PACKETS_A_BYTE`]).
 pub fn read<R: Runner>(runner: &R, path: &Path) -> Result<Probed> {
-    let mut probed = parse(&runner.output(&ffprobe_command(path))?)?;
+    let (mut probed, packets) = counted(&runner.output(&ffprobe_command(path))?)?;
+    if let Some(packets) = packets {
+        let bytes = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+        if packets / PACKETS_A_BYTE > bytes {
+            bail!("it lists {packets} packets of audio in {bytes} bytes");
+        }
+    }
     match stated(&probed.format, || std::fs::File::open(path)) {
         Stated::Probed => {}
         Stated::Read(seconds) => {
@@ -746,6 +762,12 @@ fn mp3_frame(b: &[u8]) -> bool {
 /// made from is the best: lossless before lossy, then the one with the
 /// most channels, then the highest rate, then the first.
 pub fn parse(json: &[u8]) -> Result<Probed> {
+    counted(json).map(|(probed, _)| probed)
+}
+
+/// [`parse`], with the packets the audio stream states, where its container
+/// counts them.
+fn counted(json: &[u8]) -> Result<(Probed, Option<u64>)> {
     let probe: Probe = serde_json::from_slice(json).context("parsing ffprobe JSON")?;
     let mut probed = Probed {
         format: probe.format.name,
@@ -763,6 +785,7 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
         ..Probed::default()
     };
     let mut unreadable = None;
+    let mut packets = None;
     let mut audio_tags = BTreeMap::new();
     let mut fronts = Vec::new();
     for stream in probe.streams {
@@ -780,6 +803,7 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
                     .is_none_or(|best| rank(&audio) > rank(best))
                 {
                     probed.audio = Some(audio);
+                    packets = stream.nb_frames.as_deref().and_then(|n| n.parse().ok());
                     audio_tags = stream.tags;
                 }
             }
@@ -838,7 +862,7 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
         }
         _ => {}
     }
-    Ok(probed)
+    Ok((probed, packets))
 }
 
 /// The start of an MP3: an `ID3v2` tag of 300 bytes where `id3`, then the
@@ -1390,6 +1414,25 @@ mod tests {
             let json = format!(r#"{{"streams": [{}]}}"#, audio(0, rate));
             assert!(parse(json.as_bytes()).unwrap().audio.is_some(), "{rate}");
         }
+    }
+
+    #[test]
+    fn a_file_listing_more_packets_than_its_bytes_hold_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Song.m4a");
+        std::fs::write(&path, [0; 1000]).unwrap();
+        let listing = |packets: u64| {
+            let json = format!(
+                r#"{{"streams": [{{"index": 0, "codec_type": "audio", "codec_name": "aac",
+                    "sample_rate": "44100", "channels": 2, "nb_frames": "{packets}"}}],
+                    "format": {{"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}}}}"#
+            );
+            let fake = crate::testing::Fake::default().probe("Song.m4a", &json);
+            read(&fake, &path)
+        };
+        assert!(listing(8000).is_ok(), "MP3 at 8 kb/s, counted in samples");
+        let said = format!("{:#}", listing(4_000_000).err().unwrap());
+        assert!(said.contains("4000000 packets"), "{said}");
     }
 
     #[test]

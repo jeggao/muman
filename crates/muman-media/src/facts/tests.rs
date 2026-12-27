@@ -201,6 +201,43 @@ fn a_file_that_decodes_past_the_length_it_states_is_held_to_what_it_decodes() {
 }
 
 #[test]
+fn a_file_listing_more_audio_than_it_holds_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "A/Song.m4a");
+    let gathered = |bytes: u64| {
+        let fake = Fake {
+            packets: vec![("Song.m4a".into(), bytes)],
+            ..Fake::default()
+        };
+        gather(&fake, &source, &dir.path().join("scratch"), &[])
+    };
+    assert_eq!(
+        gathered(40_000_000).unwrap().audio.unwrap().bytes,
+        Some(40_000_000)
+    );
+    let said = format!("{:#}", gathered(100_000_000_000).err().unwrap());
+    assert!(said.contains("over and over"), "{said}");
+}
+
+#[test]
+fn a_list_of_packets_ffmpeg_ended_early_is_none() {
+    let args = packets_output(0, 1);
+    let most = args.iter().position(|a| a == "-fs").map(|at| &args[at + 1]);
+    let most: u64 = most.unwrap().to_str().unwrap().parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("packets.crc");
+    std::fs::write(&list, "#tb 0: 1/1000\n0, 0, 0, 20, 300, 0x0\n").unwrap();
+    assert_eq!(
+        packets_listed(&list).as_deref().and_then(packet_bytes),
+        Some(300)
+    );
+    (std::fs::File::options().write(true).open(&list).unwrap())
+        .set_len(most)
+        .unwrap();
+    assert_eq!(packets_listed(&list).map(|t| t.len()), None);
+}
+
+#[test]
 fn packet_sizes_add_up_and_an_old_source_is_listed_alone() {
     let text = "#tb 0: 1/48000\n0, -312, -312, 960, 307, 0xd64e9e1c, S=1, Skip Samples, 10, 0x1\n\
                 0, 648, 648, 960, 168, 0x8757553d\n";
