@@ -820,8 +820,8 @@ fn a_value_of_many_parts_is_cleaned_in_one_pass() {
 
 #[test]
 fn a_title_of_many_brackets_keeps_what_none_restates() {
-    let many: String = (0..4000).map(|i| format!("(b{i})")).collect();
-    let title = format!("Paper Comets {many}");
+    let many: Vec<String> = (0..4000).map(|i| format!("(b{i})")).collect();
+    let title = format!("Paper Comets {}", many.concat());
     assert_eq!(kept(Field::Title, &title), [title.as_str()]);
     assert_eq!(
         kept(Field::Title, "Paper Comets (Live) [Live Version]"),

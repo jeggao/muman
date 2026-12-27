@@ -181,11 +181,11 @@ impl Sheet {
             return;
         }
         if skipped(key) {
-            self.skip(format!("{key}, which describes another file"));
+            self.skip(&format!("{key}, which describes another file"));
             return;
         }
         if cut {
-            self.skip(format!("{key}'s value past its first {MOST_BYTES} bytes"));
+            self.skip(&format!("{key}'s value past its first {MOST_BYTES} bytes"));
         }
         let mut full = None;
         let mut put = |key: &str, value: String| {
@@ -214,24 +214,24 @@ impl Sheet {
                 for (key, part) in [(key, n), (total_key, total)] {
                     match (number(part), tags::by_hand(key, part)) {
                         (Some(n), _) => put(key, n.to_string()),
-                        (None, Err(why)) => self.skip(why),
+                        (None, Err(why)) => self.skip(&why),
                         (None, Ok(_)) => {}
                     }
                 }
             }
             _ => match tags::by_hand(key, value) {
                 Ok(v) => put(key, v),
-                Err(why) => self.skip(why),
+                Err(why) => self.skip(&why),
             },
         }
         if let Some(why) = full {
-            self.skip(why);
+            self.skip(&why);
         }
     }
 
     /// `why` a name was left out, on one line, as a name may hold a break.
-    fn skip(&mut self, why: String) {
-        let why = tags::escaped(&why);
+    fn skip(&mut self, why: &str) {
+        let why = tags::escaped(why);
         if self.skipped.len() < MOST_SKIPPED && !self.skipped.contains(&why) {
             self.skipped.push(why);
         } else if self.skipped.len() == MOST_SKIPPED {
@@ -373,7 +373,7 @@ fn ffmetadata(text: &str) -> Sheet {
         let (name, value) = split_escaped(&entry);
         match value {
             Some(_) if name.contains('=') => {
-                sheet.skip(format!("{name:?}, which is no tag name"));
+                sheet.skip(&format!("{name:?}, which is no tag name"));
             }
             Some(value) => sheet.add(&mut tags, &name, &value),
             None => {}
@@ -431,7 +431,7 @@ fn json(text: &str) -> Result<Sheet> {
             }
             let mut sheet = Sheet::default();
             for n in broken {
-                sheet.skip(format!("line {n}, which is no JSON"));
+                sheet.skip(&format!("line {n}, which is no JSON"));
             }
             return tracks_of(sheet, &read);
         }
@@ -591,7 +591,7 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
         }
         let value = map.get(name);
         if value.is_some_and(unreadable) {
-            sheet.skip(format!("{name:?}, a value of which is no text"));
+            sheet.skip(&format!("{name:?}, a value of which is no text"));
         }
         for value in value.map(text).unwrap_or_default() {
             sheet.add(&mut tags, key, &value);
@@ -619,7 +619,7 @@ fn object(sheet: &mut Sheet, o: &Value) -> Result<Track> {
         let read = BEETS.iter().any(|(n, _)| n == name) || BEETS_OWN.contains(&name.as_str());
         let held = text(value).iter().any(|v| !v.trim().is_empty()) || unreadable(value);
         if !read && !dated(name) && held {
-            sheet.skip(format!("{name:?}, which has no Vorbis name muman knows"));
+            sheet.skip(&format!("{name:?}, which has no Vorbis name muman knows"));
         }
     }
     let length_ms = map
