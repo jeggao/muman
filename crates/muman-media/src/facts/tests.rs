@@ -86,6 +86,52 @@ fn a_picture_past_the_most_pixels_is_no_picture_and_is_not_read() {
     assert!(matches!(measure_image(&past), (None, None)));
 }
 
+/// A runner whose programs crash muman, as a bug a crafted file finds would.
+struct Crashing;
+
+impl Runner for Crashing {
+    fn run(&self, _: &[std::ffi::OsString]) -> Result<()> {
+        panic!("a length past the end")
+    }
+
+    fn output(&self, _: &[std::ffi::OsString]) -> Result<Vec<u8>> {
+        panic!("a length past the end")
+    }
+
+    fn stream(
+        &self,
+        _: &[std::ffi::OsString],
+        _: &mut dyn FnMut(crate::runner::Line<'_>),
+    ) -> Result<bool> {
+        panic!("a length past the end")
+    }
+}
+
+#[test]
+fn a_crash_measuring_a_source_is_that_source_s_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = located(dir.path(), "A/Song.flac");
+    let scratch = dir.path().join("scratch");
+    let audio = gather(&Fake::default(), &source, &scratch, &[])
+        .unwrap()
+        .audio
+        .unwrap();
+    let kinds = [analysis::Kind::Loudness];
+    for (what, failed) in [
+        ("gather", gather(&Crashing, &source, &scratch, &[]).err()),
+        ("retag", retag(&Crashing, &source, &scratch).err()),
+        ("hash", hash(&Crashing, &source, &scratch).err()),
+        ("look", super::look(&Crashing, &source, &scratch).err()),
+        (
+            "analyze",
+            analyze(&Crashing, &source, &audio, &kinds, &scratch).err(),
+        ),
+    ] {
+        let said = format!("{:#}", failed.unwrap());
+        assert!(said.contains("a length past the end"), "{what}: {said}");
+    }
+}
+
 #[test]
 fn a_file_that_decodes_past_the_length_it_states_is_held_to_what_it_decodes() {
     let facts = |decoded: f64| {

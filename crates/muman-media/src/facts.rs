@@ -67,6 +67,11 @@
 //! picture in a file, beside it, or a source of its own, as a cover a
 //! lookup kept or a picture in the manual folder.
 //!
+//! A file is anyone's, and one that crashes what reads it, `lofty` or
+//! muman's own code, is that source's failure alone
+//! ([`crate::errors::caught`]): sources are measured many at a time, and a
+//! panic in one would end the run, and the next, before any was recorded.
+//!
 //! Each picture is also known by how it looks, [`crate::picture`]'s
 //! hashes of the gray pixels its quality is measured from, so a picture
 //! given to `add` finds the songs whose covers it is. Facts taken before,
@@ -83,6 +88,7 @@ use crate::hash::{digest, digest_file};
 
 use crate::analysis::{self, Analysis, Pass};
 use crate::chapters::Chapter;
+use crate::errors::caught;
 use crate::ffmpeg::{self, Input, Output, Piped};
 use crate::fingerprint::{self, Print};
 use crate::info::{self, VideoInfo};
@@ -818,6 +824,15 @@ pub fn gather<R: Runner>(
     scratch: &Path,
     wanted: &[analysis::Kind],
 ) -> Result<Facts> {
+    caught(|| gathered(runner, located, scratch, wanted))
+}
+
+fn gathered<R: Runner>(
+    runner: &R,
+    located: &Located,
+    scratch: &Path,
+    wanted: &[analysis::Kind],
+) -> Result<Facts> {
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let mut facts = Facts::unreadable(located.rev());
     facts.content = content_of(located);
@@ -874,6 +889,10 @@ pub struct Reread {
 /// lyrics its tags hold: a media file's are probed, its pictures not
 /// dumped nor anything measured.
 pub fn retag<R: Runner>(runner: &R, located: &Located, scratch: &Path) -> Result<Reread> {
+    caught(|| retagged(runner, located, scratch))
+}
+
+fn retagged<R: Runner>(runner: &R, located: &Located, scratch: &Path) -> Result<Reread> {
     match located.kind {
         Kind::Media => {}
         Kind::Tags => {
@@ -1247,6 +1266,14 @@ pub fn look<R: Runner>(
     located: &Located,
     scratch: &Path,
 ) -> Result<Vec<(CoverAt, Option<Look>)>> {
+    caught(|| looked(runner, located, scratch))
+}
+
+fn looked<R: Runner>(
+    runner: &R,
+    located: &Located,
+    scratch: &Path,
+) -> Result<Vec<(CoverAt, Option<Look>)>> {
     std::fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     match located.kind {
         Kind::Image => Ok(vec![(
@@ -1388,6 +1415,14 @@ fn file_digests(located: &Located, probed: &Probed, scratch: &Path, digests: &mu
 /// one ffmpeg run that copies its streams and decodes nothing: for facts
 /// measured before muman hashed sources.
 pub fn hash<R: Runner>(
+    runner: &R,
+    located: &Located,
+    scratch: &Path,
+) -> Result<(Digests, Option<Served>)> {
+    caught(|| hashed(runner, located, scratch))
+}
+
+fn hashed<R: Runner>(
     runner: &R,
     located: &Located,
     scratch: &Path,
@@ -1849,6 +1884,16 @@ fn with_opus_gain(mut analysis: Analysis, gain: i16) -> Analysis {
 /// integrity measure reads the stream's own length again and lists its
 /// packets in that run, which facts kept from before it do not hold.
 pub fn analyze<R: Runner>(
+    runner: &R,
+    located: &Located,
+    audio: &AudioFacts,
+    wanted: &[analysis::Kind],
+    scratch: &Path,
+) -> Result<Analysis> {
+    caught(|| analyzed(runner, located, audio, wanted, scratch))
+}
+
+fn analyzed<R: Runner>(
     runner: &R,
     located: &Located,
     audio: &AudioFacts,
