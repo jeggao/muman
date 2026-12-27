@@ -25,7 +25,9 @@
 //! for, so a comparison costs the prints' lengths, not their product.
 //! A half-word too common to place anything does not vote, unless all
 //! the prints share are: a loop of a few seconds repeated exactly would
-//! otherwise vote for nothing and differ from itself.
+//! otherwise vote for nothing and differ from itself. Those votes are the
+//! product of the lengths, minutes of them for two loops of an hour and
+//! hours for a day's, so past [`MOST_VOTES`] evenly spaced words alone vote.
 //!
 //! | Agreeing words, of the shorter print's sounding ones | Span of the longer | Verdict |
 //! |---|---|---|
@@ -101,6 +103,8 @@ const CANDIDATES: usize = 8;
 /// the prints share is that common, as in a print of a short exact loop,
 /// the rarest of them vote instead.
 const COMMON: usize = 32;
+/// The most votes cast by half-words more common than [`COMMON`].
+const MOST_VOTES: usize = 1 << 28;
 
 /// A source's print, kept in the state file as base64 of its words.
 /// Never empty: audio of 2 s or less makes no word, and a print of none
@@ -376,7 +380,7 @@ impl<'a> Indexed<'a> {
         } else {
             sounding_b
         };
-        let mut votes = self.votes(b, keep_b, COMMON);
+        let mut votes = self.votes(b, keep_b, COMMON, 1);
         if votes.is_empty() {
             let rarest = (b.iter().zip(keep_b))
                 .filter(|(_, keep)| **keep)
@@ -384,7 +388,8 @@ impl<'a> Indexed<'a> {
                 .filter_map(|h| self.at.get(&h).map(Vec::len))
                 .min();
             if let Some(most) = rarest {
-                votes = self.votes(b, keep_b, most);
+                let step = self.step(b, keep_b, most, MOST_VOTES);
+                votes = self.votes(b, keep_b, most, step);
             }
         }
         let mut ranked: Vec<(isize, usize)> = votes.into_iter().collect();
@@ -402,11 +407,25 @@ impl<'a> Indexed<'a> {
         })
     }
 
+    /// The step between the words of `b` that vote for [`Self::votes`] to
+    /// cast about `budget` votes at most: 1 where all of theirs are fewer.
+    fn step(&self, b: &[u32], keep_b: &[bool], most: usize, budget: usize) -> usize {
+        let cast: usize = (b.iter().zip(keep_b))
+            .filter(|(_, keep)| **keep)
+            .flat_map(|(w, _)| halves(*w))
+            .filter_map(|h| self.at.get(&h).map(Vec::len))
+            .filter(|n| *n <= most)
+            .fold(0, usize::saturating_add);
+        cast / budget + 1
+    }
+
     /// Votes for `a[i]` against `b[i - offset]`, keyed by offset, one
-    /// for each equal half-word found at most `most` times in this print.
-    fn votes(&self, b: &[u32], keep_b: &[bool], most: usize) -> HashMap<isize, usize> {
+    /// for each equal half-word found at most `most` times in this print,
+    /// of every `step`th word that sounds.
+    fn votes(&self, b: &[u32], keep_b: &[bool], most: usize, step: usize) -> HashMap<isize, usize> {
         let mut votes: HashMap<isize, usize> = HashMap::new();
-        for (j, w) in b.iter().enumerate().filter(|(j, _)| keep_b[*j]) {
+        let sounding = b.iter().enumerate().filter(|(j, _)| keep_b[*j]);
+        for (j, w) in sounding.step_by(step) {
             for h in halves(*w) {
                 let Some(is) = self.at.get(&h).filter(|is| is.len() <= most) else {
                     continue;
@@ -603,6 +622,22 @@ mod tests {
     #[test]
     fn an_empty_print_compares_to_nothing() {
         assert!(compare(&Print(Vec::new()), &Print(words(5, 1))).is_none());
+    }
+
+    #[test]
+    fn a_long_loop_votes_no_more_than_its_budget_and_still_finds_itself() {
+        let bar = words(7, 11);
+        let long: Vec<u32> = bar.iter().cycle().take(5000).copied().collect();
+        let (a, keep) = (Print(long.clone()), sounding(&long));
+        let indexed = Indexed::new(&a);
+        let most = 5000 / 7 + 1;
+        assert_eq!(indexed.step(&long, &keep, most, usize::MAX), 1);
+        let step = indexed.step(&long, &keep, most, 100_000);
+        let votes = indexed.votes(&long, &keep, most, step);
+        let cast: usize = votes.values().sum();
+        assert!((50_000..=110_000).contains(&cast), "{cast}");
+        let first = votes.iter().max_by_key(|(at, n)| (**n, -at.abs()));
+        assert_eq!(first.map(|(at, _)| *at), Some(0), "whole against whole");
     }
 
     /// Chirping noise as 16-bit PCM at Chromaprint's rate.
