@@ -542,7 +542,7 @@ pub fn scrub<R: Runner>(runner: &R, path: &Path, scratch: &Path) -> Result<bool>
     dump.splice(at..at, packets.collect::<Vec<OsString>>());
     runner.run(&dump)?;
     let read = std::fs::read(&json).with_context(|| format!("reading {}", json.display()))?;
-    let Some(kept) = info::only_read(&read) else {
+    let Some(kept) = info::only_read(&read)? else {
         return Ok(false);
     };
     std::fs::write(&json, kept).with_context(|| format!("writing {}", json.display()))?;

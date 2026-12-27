@@ -17,13 +17,19 @@
 //! fields [`VideoInfo`], [`Format`] and [`SubtitleFormat`] read, as their
 //! own `Deserialize` names them, so a field read later is kept with no
 //! list to change, and [`TAG_FIELDS`]. Each is kept as it is, so the
-//! tags' digest does not change. What a source still holds of the user's
-//! is what they gave: the page, and the address given to `add`, which
-//! muman reads to name and fetch the source again.
+//! tags' digest does not change. An info JSON that does not read is an
+//! error, not one with nothing to drop: Python writes a number JSON has
+//! no word for, as a site's infinite bitrate, by its name, and one such
+//! name would keep the cookies in. What a source still holds of the
+//! user's is what they gave: the page, and the address given to `add`,
+//! which muman reads to name and fetch the source again.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use regex::bytes::{Captures, Regex};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 
@@ -174,18 +180,22 @@ pub fn tags_digest(json: &[u8]) -> Option<String> {
 }
 
 /// `json` with only the fields muman reads, or `None` when it holds
-/// nothing else or does not read: of the whole, the fields [`VideoInfo`]
-/// reads and [`TAG_FIELDS`]; of each format, those [`Format`] reads; of
-/// each subtitle or caption, those [`SubtitleFormat`] reads. A list item
-/// or table of another type, which reads as nothing, becomes `null`,
-/// which reads as nothing alike.
-#[must_use]
-pub fn only_read(json: &[u8]) -> Option<Vec<u8>> {
+/// nothing else: of the whole, the fields [`VideoInfo`] reads and
+/// [`TAG_FIELDS`]; of each format, those [`Format`] reads; of each
+/// subtitle or caption, those [`SubtitleFormat`] reads. A list item or
+/// table of another type, which reads as nothing, becomes `null`, which
+/// reads as nothing alike.
+///
+/// # Errors
+///
+/// When it does not read as an object, so what it holds is not known.
+pub fn only_read(json: &[u8]) -> Result<Option<Vec<u8>>> {
     use serde_json::Value;
-    let mut value: Value = serde_json::from_slice(json).ok()?;
+    let json = without_named_numbers(json);
+    let mut value: Value = serde_json::from_slice(&json).context("parsing yt-dlp's info JSON")?;
     let before = value.clone();
     let Value::Object(top) = &mut value else {
-        return None;
+        bail!("yt-dlp's info JSON is no object");
     };
     let read = fields::<VideoInfo>();
     top.retain(|field, _| read.contains(&field.as_str()) || TAG_FIELDS.contains(&field.as_str()));
@@ -203,9 +213,28 @@ pub fn only_read(json: &[u8]) -> Option<Vec<u8>> {
             None => {}
         }
     }
-    (value != before)
-        .then(|| serde_json::to_vec(&value).ok())
-        .flatten()
+    if value == before && matches!(json, Cow::Borrowed(_)) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_vec(&value)?))
+}
+
+/// `json` with each `NaN`, `Infinity` and `-Infinity` in it, as Python
+/// writes such a number a site gave, `null`.
+fn without_named_numbers(json: &[u8]) -> Cow<'_, [u8]> {
+    static TEXTS_AND_NAMES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:\\.|[^"\\])*"|-?\b(?:NaN|Infinity)\b"#).expect("valid"));
+    let named = |m: &regex::bytes::Match<'_>| !m.as_bytes().starts_with(b"\"");
+    if !TEXTS_AND_NAMES.find_iter(json).any(|m| named(&m)) {
+        return Cow::Borrowed(json);
+    }
+    TEXTS_AND_NAMES.replace_all(json, |c: &Captures<'_>| {
+        if c[0].starts_with(b"\"") {
+            c[0].to_vec()
+        } else {
+            b"null".to_vec()
+        }
+    })
 }
 
 /// Of each object in the list `items`, the fields of `read` alone; any
@@ -439,7 +468,7 @@ mod tests {
                 "url": "https://video.test/sub?ip=203.0.113.7&pot=TOKEN-0005"}]},
             "automatic_captions": {"ja": [{"url": "https://video.test/cap?ip=203.0.113.7"}]},
             "thumbnails": [{"url": "https://video.test/t.jpg", "http_headers": {"Cookie": "TOKEN-0006"}}]}"#;
-        let kept = only_read(fetched.as_bytes()).unwrap();
+        let kept = only_read(fetched.as_bytes()).unwrap().unwrap();
         let text = String::from_utf8(kept.clone()).unwrap();
         for sent in [
             "TOKEN-",
@@ -461,15 +490,27 @@ mod tests {
         assert_eq!(i.subtitle_names("en"), ["English"]);
         assert!(i.knows_subtitles());
         assert_eq!(i.audio_format().and_then(|f| f.filesize), Some(100));
-        assert_eq!(only_read(&kept), None, "nothing left to drop");
-        assert_eq!(only_read(b"not json"), None);
+        assert_eq!(only_read(&kept).unwrap(), None, "nothing left to drop");
+        assert!(only_read(b"not json").is_err() && only_read(b"[]").is_err());
         let odd = r#"{"id": "a", "subtitles": ["https://video.test/sub?pot=TOKEN-0007"]}"#;
-        let kept = only_read(odd.as_bytes()).unwrap();
+        let kept = only_read(odd.as_bytes()).unwrap().unwrap();
         assert!(!String::from_utf8_lossy(&kept).contains("TOKEN"));
         assert_eq!(
             format!("{:?}", parse(&kept).unwrap()),
             format!("{:?}", parse(odd.as_bytes()).unwrap())
         );
+    }
+
+    #[test]
+    fn a_number_python_alone_writes_leaves_nothing_a_request_sent() {
+        let fetched = r#"{"id": "vid00000001", "title": "Lantern \"NaN\" Weather", "tbr": Infinity,
+            "duration": NaN, "average_rating": -Infinity, "cookies": "session=TOKEN-0001",
+            "formats": [{"format_id": "251", "tbr": NaN, "http_headers": {"Cookie": "TOKEN-0002"}}]}"#;
+        let kept = String::from_utf8(only_read(fetched.as_bytes()).unwrap().unwrap()).unwrap();
+        assert!(!kept.contains("TOKEN"), "{kept}");
+        let i = info(&kept);
+        assert_eq!(i.title.as_deref(), Some("Lantern \"NaN\" Weather"));
+        assert_eq!((i.duration, i.formats.len()), (None, 1));
     }
 
     #[test]
