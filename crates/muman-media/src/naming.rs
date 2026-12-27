@@ -391,7 +391,9 @@ fn number(text: &str) -> Option<u32> {
 /// `Song [id]`, `Song [id 2]`. The name is cut so the whole stays within
 /// `max_name` bytes, and `max_units` UTF-16 units where a `max_path`
 /// sets them, with room for `tail` bytes after the stem and a temporary
-/// suffix.
+/// suffix. The ID is in NFC, as the rest of the path is: made safe by
+/// [`Naming::value`], it may have lost a control character between a
+/// letter and its accent.
 #[must_use]
 pub fn suffixed(
     stem: &Path,
@@ -400,6 +402,7 @@ pub fn suffixed(
     (max_name, tail): (usize, usize),
     max_units: Option<usize>,
 ) -> PathBuf {
+    let id: String = id.nfc().collect();
     let number = if n > 1 {
         format!(" {n}")
     } else {
@@ -414,7 +417,7 @@ pub fn suffixed(
         .min(units_room.unwrap_or(usize::MAX))
         .saturating_sub(" []".len() + number.len() + KEPT_BYTES)
         .min(ID_BYTES);
-    let suffix = format!(" [{}{number}]", cut(id, id_room).trim());
+    let suffix = format!(" [{}{number}]", cut(&id, id_room).trim());
     let name = stem
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -608,6 +611,14 @@ mod tests {
             suffixed(&path(&["A", "B", "Song"]), "id", 2, (200, AUDIO_TAIL), None),
             path(&["A", "B", "Song [id 2]"])
         );
+        let told = suffixed(
+            &path(&["A", "Song"]),
+            "a\u{301}",
+            1,
+            (200, AUDIO_TAIL),
+            None,
+        );
+        assert_eq!(told, crate::relpath::normalized(&told), "the name recorded");
     }
 
     #[test]
