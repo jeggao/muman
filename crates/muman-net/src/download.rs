@@ -71,7 +71,8 @@
 //! `<id>.mkv` cut short beside its whole original. So before a fetch
 //! each such `.mkv` is deleted ([`drop_cut_remuxes`]), and yt-dlp
 //! remuxes the original again. None is where a linked folder of the home
-//! leads, which in a home handed over could be the user's own videos.
+//! leads, which in a home handed over could be the user's own videos:
+//! while one lies there, the run does not resume from that folder.
 //!
 //! yt-dlp opens an unfinished file as any program does, through a link,
 //! and takes a file already at its name for its own, deleting it once
@@ -81,8 +82,8 @@
 //! there is removed, the link alone ([`clear_links`]). `partial/` may be
 //! a link itself, to a larger disk: that folder may hold links of the
 //! user's own, so none is removed there, and while it holds any where
-//! yt-dlp would write, unfinished downloads are kept in the run's own
-//! folder instead, and not resumed.
+//! yt-dlp would write, or a remux cut short, unfinished downloads are
+//! kept in the run's own folder instead, and not resumed.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -273,11 +274,13 @@ pub fn clear_links(partial: &Path) -> Result<bool> {
 }
 
 /// Delete each `<id>.mkv` in a download folder of `partial` that has a
-/// song file of the same stem beside it: a remux stopped short.
+/// song file of the same stem beside it: a remux stopped short. The first
+/// one left, as a linked folder of the home leads to it.
 // Removes a remux left cut short in partial downloads.
 #[expect(clippy::disallowed_methods)]
-pub fn drop_cut_remuxes(partial: &Path) {
+pub fn drop_cut_remuxes(partial: &Path) -> Option<PathBuf> {
     let home = partial.parent().unwrap_or(partial);
+    let mut left = None;
     let folders = std::fs::read_dir(partial)
         .into_iter()
         .flatten()
@@ -292,18 +295,20 @@ pub fn drop_cut_remuxes(partial: &Path) {
         for mkv in files
             .iter()
             .filter(|p| p.extension().is_some_and(|e| e == "mkv"))
-            .filter(|p| !crate::atomic::through_link(home, p))
         {
             let original = files.iter().any(|p| {
                 p != mkv
                     && p.file_stem() == mkv.file_stem()
                     && crate::store::kind_of(p) == Some(crate::store::Kind::Media)
             });
-            if original {
+            if original && crate::atomic::through_link(home, mkv) {
+                left.get_or_insert_with(|| mkv.clone());
+            } else if original {
                 let _ = std::fs::remove_file(mkv);
             }
         }
     }
+    left
 }
 
 /// yt-dlp's argv. Everything is embedded into one `.mkv`, so a source
@@ -765,8 +770,10 @@ mod tests {
         {
             return;
         }
-        drop_cut_remuxes(&partial);
-        drop_cut_remuxes(&whole);
+        for linked in [&partial, &whole] {
+            let left = drop_cut_remuxes(linked);
+            assert!(left.is_some_and(|p| p.ends_with("song.mkv")));
+        }
         assert!(album.join("song.mkv").exists());
     }
 

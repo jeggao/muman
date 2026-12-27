@@ -748,7 +748,7 @@ fn nothing_yt_dlp_writes_goes_through_a_link_among_the_unfinished_downloads() {
 }
 
 #[test]
-fn unfinished_downloads_stay_in_a_linked_folder_unless_it_holds_links() {
+fn unfinished_downloads_stay_in_a_linked_folder_that_is_safe_to_resume_in() {
     let dir = tempfile::tempdir().unwrap();
     let part = Path::new("Youtube").join("vid00000009.webm.part");
     let (disk, partial) = (dir.path().join("disk"), dir.path().join("partial"));
@@ -761,6 +761,19 @@ fn unfinished_downloads_stay_in_a_linked_folder_unless_it_holds_links() {
     assert!(!said.contains("link"), "{said}");
 
     std::fs::remove_file(disk.join(&part)).unwrap();
+    let cut = disk.join("Youtube").join("vid00000009.mkv");
+    for file in [&cut, &cut.with_extension("flac")] {
+        std::fs::write(file, "media").unwrap();
+    }
+    let said = fetch_into(dir.path(), &partial);
+    assert!(
+        !disk.join(&part).exists(),
+        "yt-dlp is not pointed at a remux cut short, which it takes for finished"
+    );
+    assert!(cut.exists(), "nothing a link leads to is deleted");
+    assert!(said.contains("vid00000009.mkv"), "{said}");
+    std::fs::remove_file(&cut).unwrap();
+
     let mine = dir.path().join("mine");
     std::fs::write(&mine, "mine").unwrap();
     assert!(crate::testing::link(&mine, &disk.join(&part)));

@@ -83,7 +83,6 @@ impl Fetcher<'_> {
         let n = self.runs.get();
         self.runs.set(n + 1);
         let resumed = self.resumes(n == 0, out)?;
-        download::drop_cut_remuxes(self.partial);
         let done = self.temp.join(format!("done-{n}"));
         // Well under Windows' 32,767-character command line, with room
         // for every other argument.
@@ -176,20 +175,32 @@ impl Fetcher<'_> {
 
 impl Fetcher<'_> {
     /// Whether unfinished downloads are kept in [`Self::partial`], its
-    /// links removed ([`download::clear_links`]); where not, said if `say`.
+    /// links and the remuxes cut short there removed
+    /// ([`download::clear_links`], [`download::drop_cut_remuxes`]); where
+    /// not, why is said if `say`.
     fn resumes<W: Write>(&self, say: bool, out: &mut W) -> Result<bool> {
-        let resumes = download::clear_links(self.partial)?;
-        if !resumes && say {
+        let shown = |p: &Path| crate::ui::inline(&p.display().to_string()).into_owned();
+        let why = if download::clear_links(self.partial)? {
+            download::drop_cut_remuxes(self.partial).map(|cut| {
+                format!(
+                    "{} has the look of a copy a stopped run left cut short, and muman deletes \
+                     nothing a link leads to; if it is one, delete it to resume again",
+                    shown(&cut)
+                )
+            })
+        } else {
+            Some("it holds links, which a download could be written through".to_string())
+        };
+        if let Some(why) = why.as_ref().filter(|_| say) {
             crate::ui::warning(
                 out,
                 &format!(
-                    "{} is a link to a folder that holds links, which a download could be written \
-                     through: one left unfinished is not kept to resume",
-                    crate::ui::inline(&self.partial.display().to_string())
+                    "Unfinished downloads are neither resumed nor kept in {}, a link: {why}",
+                    shown(self.partial)
                 ),
             )?;
         }
-        Ok(resumes)
+        Ok(why.is_none())
     }
 
     /// One yt-dlp run, its lines relayed: whether it succeeded, and what
