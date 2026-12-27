@@ -15,7 +15,7 @@ env:
   # The toolchain every gating job runs; toolchain-preview.yml tries the
   # newest stable each week, and raising this is a pull request that
   # also fixes what its lints say.
-  RUST_TOOLCHAIN: "1.99"
+  RUST_TOOLCHAIN: "1.100"
 
 jobs:
   # What a pull request changes, so a job whose inputs it leaves alone
