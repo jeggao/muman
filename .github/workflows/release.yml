@@ -10,7 +10,9 @@ name: Release
 # then, not the tag, which could be moved between two of them. The tag
 # the workflow pushes starts no second run: GITHUB_TOKEN's pushes never
 # do. Each package manager set up for it then gets the release, from the
-# templates in packaging/; AGENTS.md says how to set each up. A pull
+# templates in packaging/; AGENTS.md says how to set each up. An older tag
+# built again leaves the Homebrew, Scoop and AUR packages and the release
+# marked latest as they are, as each of those is one version. A pull
 # request that changes this file or packaging/ builds every archive and
 # installs the Homebrew and AUR packages from them, publishing nothing,
 # so a broken build is found before the release that needs it.
@@ -48,6 +50,7 @@ jobs:
       ref: ${{ steps.decide.outputs.ref }}
       build: ${{ steps.decide.outputs.build }}
       release: ${{ steps.decide.outputs.release }}
+      newest: ${{ steps.decide.outputs.newest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -87,13 +90,19 @@ jobs:
           # A pull request builds its own head; a release builds its tag's
           # commit.
           ref=""
+          newest=false
           if [ "$release" = true ]; then
             ref=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             git merge-base --is-ancestor "$ref" refs/remotes/origin/main \
               || { echo "::error::$tag is not on main"; exit 1; }
+            # What holds one version alone, as a tap does, takes only main's
+            # highest; versionsort.suffix sorts v1.0.0-rc1 below v1.0.0.
+            last=$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=v:refname \
+              --merged refs/remotes/origin/main | tail -1)
+            [ "$tag" = "$last" ] && newest=true || echo "$tag is older than $last"
           fi
-          printf 'tag=%s\nref=%s\nbuild=%s\nrelease=%s\n' "$tag" "$ref" "$build" "$release" \
-            >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nref=%s\nbuild=%s\nrelease=%s\nnewest=%s\n' \
+            "$tag" "$ref" "$build" "$release" "$newest" >> "$GITHUB_OUTPUT"
 
   # What is shipped is compiled here, from locked sources: no cache, as any
   # job that ran on main could have written it, and no third party's
@@ -253,14 +262,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          NEWEST: ${{ needs.version.outputs.newest }}
         run: |
           # What was checksummed and attested, and no other artifact a rerun finds.
           files=(archives/SHA256SUMS archives/muman-*)
           if gh release view "$TAG" > /dev/null; then
             gh release upload "$TAG" "${files[@]}" --clobber
-            gh release edit "$TAG" --draft=false --title "muman $TAG" --notes-file notes.md
+            gh release edit "$TAG" --draft=false --latest="$NEWEST" \
+              --title "muman $TAG" --notes-file notes.md
           else
-            gh release create "$TAG" "${files[@]}" --verify-tag --title "muman $TAG" --notes-file notes.md
+            gh release create "$TAG" "${files[@]}" --verify-tag --latest="$NEWEST" \
+              --title "muman $TAG" --notes-file notes.md
           fi
 
   # The formula is installed and tested from the archive just built, as
@@ -295,7 +307,7 @@ jobs:
 
   homebrew-push:
     needs: [version, homebrew]
-    if: needs.version.outputs.release == 'true' && vars.HOMEBREW_TAP != ''
+    if: needs.version.outputs.newest == 'true' && vars.HOMEBREW_TAP != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -340,7 +352,7 @@ jobs:
             || { echo "::error::the archive has no $dir/$bin"; exit 1; }
           [ "$(jq -er '.architecture."64bit".hash' "$manifest")" = "$(sha256sum archives/*.zip | cut -d' ' -f1)" ] \
             || { echo "::error::the manifest's hash is not the archive's"; exit 1; }
-      - if: needs.version.outputs.release == 'true' && vars.SCOOP_BUCKET != ''
+      - if: needs.version.outputs.newest == 'true' && vars.SCOOP_BUCKET != ''
         env:
           REPO: ${{ vars.SCOOP_BUCKET }}
           TOKEN: ${{ secrets.PACKAGES_TOKEN }}
@@ -380,7 +392,7 @@ jobs:
 
   aur-push:
     needs: [version, aur]
-    if: needs.version.outputs.release == 'true' && vars.PUBLISH_AUR == 'true'
+    if: needs.version.outputs.newest == 'true' && vars.PUBLISH_AUR == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
