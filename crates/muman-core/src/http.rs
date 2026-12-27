@@ -327,8 +327,15 @@ fn failure(e: ureq::Error) -> TransportError {
     }
 }
 
-/// The largest body read: a cover at full size is a few MiB.
+/// The largest body read: a `.torrent` file at an address runs to tens of
+/// MiB.
 const MAX_BODY: u64 = 64 << 20;
+
+/// The largest answer a [`Service`] takes. A search of MusicBrainz's
+/// hundred recordings, each on some of its releases, runs to a few MiB, and
+/// a cover 1200 pixels a side to under 12 as it is decoded; JSON of short
+/// objects takes many times its length once read.
+const MAX_ANSWER: usize = 16 << 20;
 
 /// The most of an error's body read, for its [`excerpt`].
 const ERROR_READ: u64 = 64 << 10;
@@ -522,8 +529,9 @@ impl Service<'_> {
     /// GET `url` on its turn, asking again after a refusal; `None` for a
     /// 404, [`Refusing`] when the refusals outlast the retries, and
     /// [`Unreachable`] when no server is reached. Either of those stops
-    /// the throttle, so a request after it fails alike unsent. Any other
-    /// failure is the [`TransportError`], in the context of `url`.
+    /// the throttle, so a request after it fails alike unsent. An answer
+    /// past `MAX_ANSWER` fails the request alone, and any other failure is
+    /// the [`TransportError`], in the context of `url`.
     pub fn get(
         &self,
         url: &str,
@@ -534,6 +542,13 @@ impl Service<'_> {
         loop {
             self.throttle.wait().map_err(|why| self.error(why))?;
             match self.transport.get(url, headers, timeout) {
+                Ok(body) if body.len() > MAX_ANSWER => {
+                    let limit = MAX_ANSWER >> 20;
+                    return Err(anyhow::anyhow!(
+                        "{}: an answer past {limit} MiB",
+                        shown(url)
+                    ));
+                }
                 Ok(body) => return Ok(Some(body)),
                 Err(TransportError::Status { code: 404, .. }) => return Ok(None),
                 Err(TransportError::Status {
@@ -1017,6 +1032,31 @@ mod tests {
         let long = format!("http://portal.example/{}", "a b".repeat(10_000));
         let e = failure(ureq::Error::RequireHttpsOnly(long)).to_string();
         assert!(e.chars().count() < 300, "{} characters", e.chars().count());
+    }
+
+    /// Answers every request with this many bytes.
+    struct Large(usize);
+
+    impl HttpTransport for Large {
+        fn get(&self, _: &str, _: &[(&str, &str)], _: Duration) -> Result<Vec<u8>, TransportError> {
+            Ok(vec![b' '; self.0])
+        }
+    }
+
+    #[test]
+    fn an_answer_larger_than_any_service_gives_fails_that_request_alone() {
+        let ask = |bytes| {
+            let throttle = Throttle::none();
+            Service {
+                name: "Lumo Lyrics",
+                transport: &Large(bytes),
+                throttle: &throttle,
+            }
+            .get("http://lyrics.test/a", &[], Duration::from_secs(1))
+        };
+        assert!(ask(16 << 20).is_ok());
+        let e = ask((16 << 20) + 1).unwrap_err();
+        assert!(put_off(&e).is_none(), "{e:#}");
     }
 
     #[test]
