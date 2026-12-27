@@ -66,7 +66,7 @@
 //! it, without what it brings, and nothing in its torrent's folder is
 //! unused until the metainfo is back.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1235,21 +1235,9 @@ fn sidecars(
         .collect();
     covers.sort_by_key(|p| p.file_stem() != stem);
     let mut own = here.covers.as_slice();
-    let disc = folder
-        .file_name()
-        .is_some_and(|n| is_disc_folder(&n.to_string_lossy()));
-    // The folder above a disc's is its album's only where it holds discs
-    // and no song file, not a folder of loose songs.
-    let album = || {
-        folder.parent().filter(|p| {
-            (top_is_album || !p.as_os_str().is_empty())
-                && !folders.0.get(p).is_some_and(|f| f.songs_in)
-        })
-    };
     if covers.is_empty()
         && own.is_empty()
-        && disc
-        && let Some(album) = album()
+        && let Some(album) = folders.album_of(folder, top_is_album)
     {
         own = folders
             .0
@@ -1298,6 +1286,19 @@ impl<'a> Folders<'a> {
             }
         }
         Self(folders)
+    }
+
+    /// The album folder of the disc `folder` holds, if it is a disc's: the
+    /// one above, only where that holds no song file, not a folder of
+    /// loose songs. `top_is_album` as [`sidecars`] takes it.
+    fn album_of<'f>(&self, folder: &'f Path, top_is_album: bool) -> Option<&'f Path> {
+        let disc = folder
+            .file_name()
+            .is_some_and(|n| is_disc_folder(&n.to_string_lossy()));
+        folder.parent().filter(|p| {
+            disc && (top_is_album || !p.as_os_str().is_empty())
+                && !self.0.get(p).is_some_and(|f| f.songs_in)
+        })
     }
 
     /// The folders of `files` [`sidecars`] reads for the song file `rel`,
@@ -1383,22 +1384,51 @@ fn in_folder<'a, 'b>(
 /// The `.lrc` and pictures among `files` that the song files `songs` of
 /// them bring, as a manual or torrent song file brings them: `files`
 /// are a torrent's, by their paths in it, or a folder's, by whole paths.
+///
+/// It is what [`sidecars`] gives each song, all together, but a folder's
+/// covers and the files named alike are taken once, not once a song: a
+/// torrent of a megabyte can name thousands of both.
 #[must_use]
 pub fn brought_by(files: &[&Path], songs: &[&Path]) -> BTreeSet<PathBuf> {
-    let listed: std::collections::HashSet<&Path> = songs.iter().copied().collect();
+    let listed: HashSet<&Path> = songs.iter().copied().collect();
     let kinds: BTreeMap<PathBuf, Kind> = files
         .iter()
         .filter_map(|f| Some((f.to_path_buf(), kind_of(f)?)))
         .filter(|(f, k)| *k != Kind::Media || listed.contains(f.as_path()))
         .collect();
     let folders = Folders::new(kinds.iter().map(|(p, k)| (p.as_path(), *k)));
-    songs
-        .iter()
-        .flat_map(|s| {
-            let (lyrics, covers) = sidecars(&folders, s, true);
-            lyrics.into_iter().chain(covers)
-        })
-        .collect()
+    let none = Folder::default();
+    let mut brought: BTreeSet<&Path> = BTreeSet::new();
+    let (mut whole, mut named) = (HashSet::new(), HashMap::new());
+    for song in songs {
+        let folder = song.parent().unwrap_or(Path::new(""));
+        let here = folders.0.get(folder).unwrap_or(&none);
+        if whole.insert(folder) {
+            brought.extend(&here.covers);
+        }
+        // Of the files named as this song but for case, each picture is
+        // some song's; those no song is named as exactly are any's.
+        let folded = folded_stem(song);
+        let (lyrics, picture) = *named.entry((folder, folded.clone())).or_insert_with(|| {
+            let alike = here.alike.get(&folded).map_or(&[][..], Vec::as_slice);
+            let of = |kind: Kind| alike.iter().filter(move |(_, k)| *k == kind);
+            brought.extend(of(Kind::Image).map(|(p, _)| *p));
+            let any_s = |(p, _): &&(&'_ Path, Kind)| !here.songs.contains_key(&p.file_stem());
+            let lyrics = of(Kind::Lyrics).find(any_s).map(|(p, _)| *p);
+            (lyrics, of(Kind::Image).any(|f| any_s(&f)))
+        });
+        let exact = (here.exact.get(&song.file_stem())).map_or(&[][..], Vec::as_slice);
+        let own = |kind: Kind| exact.iter().find(|(_, k)| *k == kind).map(|(p, _)| *p);
+        brought.extend(own(Kind::Lyrics).or(lyrics));
+        if !picture
+            && own(Kind::Image).is_none()
+            && here.covers.is_empty()
+            && let Some(album) = folders.album_of(folder, true).filter(|a| whole.insert(a))
+        {
+            brought.extend(folders.0.get(album).map_or(&[][..], |f| &f.covers));
+        }
+    }
+    brought.into_iter().map(Path::to_path_buf).collect()
 }
 
 /// Files below `dir`, at most `depth` folders down, without hidden ones
@@ -1995,6 +2025,41 @@ mod tests {
         let mut want: BTreeSet<PathBuf> = lyrics.iter().cloned().collect();
         want.insert(picture.clone());
         assert_eq!(brought_by(&all, &songs), want);
+    }
+
+    #[test]
+    fn what_songs_bring_together_is_what_each_brings() {
+        let words = crate::testing::words(60_000, 7);
+        let mut dice = words.iter().map(|w| *w as usize);
+        let mut pick = |of: &[&'static str]| of[dice.next().unwrap() % of.len()];
+        for _ in 0..1000 {
+            let files: BTreeSet<PathBuf> = (0..12)
+                .map(|_| {
+                    let folder = pick(&["", "CD1", "CD2", "Album", "Album/CD1", "Album/cd 2"]);
+                    let stem = pick(&["tide", "Tide", "TIDE", "salt", "cover", "Folder"]);
+                    let ext = pick(&["flac", "mp3", "lrc", "LRC", "jpg", "PNG", "log"]);
+                    [folder, &format!("{stem}.{ext}")].iter().collect()
+                })
+                .collect();
+            let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            let songs: Vec<&Path> = (files.iter().copied())
+                .filter(|f| {
+                    kind_of(f) == Some(Kind::Media) && pick(&["listed", "listed", ""]) != ""
+                })
+                .collect();
+            let kinds = files.iter().filter_map(|f| Some((*f, kind_of(f)?)));
+            let listed = kinds.filter(|(f, k)| *k != Kind::Media || songs.contains(f));
+            let folders = Folders::new(listed);
+            let each = songs.iter().flat_map(|s| {
+                let (lyrics, covers) = sidecars(&folders, s, true);
+                lyrics.into_iter().chain(covers)
+            });
+            assert_eq!(
+                brought_by(&files, &songs),
+                each.collect::<BTreeSet<PathBuf>>(),
+                "{files:?}"
+            );
+        }
     }
 
     #[test]
