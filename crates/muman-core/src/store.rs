@@ -202,11 +202,14 @@ pub fn place_torrent(root: &Path, key: &TorrentKey, from: &Path) -> Result<PathB
     let folder = to.parent().unwrap_or(root);
     std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
     let name = to.file_name().unwrap_or_default();
-    let named = std::fs::read_dir(folder)
-        .with_context(|| format!("reading {}", folder.display()))?
-        .filter_map(|e| Some(e.ok()?.file_name()))
-        .any(|n| same_name(&n, name));
-    if to.exists() && !named {
+    // Read only where a file is there: a torrent may hold thousands in one folder.
+    let named = || -> Result<bool> {
+        Ok(std::fs::read_dir(folder)
+            .with_context(|| format!("reading {}", folder.display()))?
+            .filter_map(|e| Some(e.ok()?.file_name()))
+            .any(|n| same_name(&n, name)))
+    };
+    if to.exists() && !named()? {
         anyhow::bail!(
             "{} holds another file of the torrent, its path differing from {}'s only in case, \
              which this filesystem does not tell apart",
