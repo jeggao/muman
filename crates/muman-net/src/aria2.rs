@@ -62,7 +62,11 @@
 //! same paths, its pieces checked again (`--check-integrity`). Pieces
 //! overlap the files next to a selected one, which aria2c writes in part,
 //! kept beside it until every file is placed, so its pieces can be checked
-//! again. A file aria2c has not finished may have holes where pieces came
+//! again. A home unpacked from an archive may hold a link at one of those
+//! paths, and aria2c would write the torrent's bytes, which may be
+//! anything, over what it leads to: before aria2c or muman writes there,
+//! whatever is neither a file nor a folder is removed, the link alone
+//! (`clear_links`). A file aria2c has not finished may have holes where pieces came
 //! out of order, whatever its size, and aria2c's word that a run finished
 //! is not taken either, as one that exits saying nothing gives it: a file
 //! is placed only once every piece it spans checks against its metainfo
@@ -677,6 +681,39 @@ fn warn<W: Write>(out: &mut W, ended: &[Ended], errors: &[String]) -> Result<()>
     Ok(())
 }
 
+/// Remove what is neither a file nor a folder, a link or a pipe, from
+/// everywhere below `partial` that aria2c or muman writes for the
+/// torrent of `hash`: its own folder, its metainfo and the routing
+/// tables, those two written as `<name>__temp` first. Nothing else of
+/// `partial` is looked at, which may be a link of the user's own to a
+/// folder of other files.
+// Removes links planted among the unfinished fetches, never what they lead to.
+#[expect(clippy::disallowed_methods)]
+fn clear_links(partial: &Path, hash: &str) -> Result<()> {
+    let metainfo = format!("{hash}.torrent");
+    let mut left: Vec<PathBuf> = [hash, &metainfo, "dht.dat", "dht6.dat"]
+        .iter()
+        .flat_map(|name| [(*name).to_string(), format!("{name}__temp")])
+        .map(|name| partial.join(name))
+        .collect();
+    while let Some(path) = left.pop() {
+        let Ok(kind) = std::fs::symlink_metadata(&path).map(|m| m.file_type()) else {
+            continue;
+        };
+        if kind.is_dir() {
+            let below =
+                std::fs::read_dir(&path).with_context(|| format!("reading {}", path.display()))?;
+            left.extend(below.flatten().map(|e| e.path()));
+        } else if !kind.is_file() {
+            // Windows removes a link to a folder as the folder it reads as.
+            std::fs::remove_dir(&path)
+                .or_else(|_| crate::atomic::remove(&path))
+                .with_context(|| format!("removing the link {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The metainfo of the torrent each of `magnets` names, from its peers,
 /// in one run: its bytes, or why they did not arrive.
 // Drops the metainfo a magnet link's peers sent, once read.
@@ -702,6 +739,9 @@ pub fn metainfos<R: Runner, W: Write>(
     let mut ended = Vec::new();
     let mut errors = Vec::new();
     if !asked.is_empty() {
+        for v1 in asked.iter().filter_map(|m| m.v1.as_ref()) {
+            clear_links(places.partial, v1)?;
+        }
         let entries: Vec<Entry> = asked
             .iter()
             .map(|m| Entry {
@@ -814,6 +854,7 @@ pub fn fetch_all<R: Runner, W: Write>(
     let mut entries = Vec::new();
     for &n in &asked {
         let meta = wanted[n].meta;
+        clear_links(places.partial, meta.hash())?;
         let dir = places.partial.join(meta.hash());
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let beside = crate::torrent::sharing(meta, &wanted[n].files);
@@ -986,6 +1027,7 @@ pub fn take_up<W: Write>(
         .folder_in(from)
         .filter(|f| f.is_dir())
         .unwrap_or_else(|| from.to_path_buf());
+    clear_links(places.partial, meta.hash())?;
     let dir = places.partial.join(meta.hash());
     let mut copied = 0;
     let mut outside = Vec::new();
@@ -1218,6 +1260,7 @@ fn wanted_files<'m>(
 // Copies in a damaged copy to be checked.
 #[expect(clippy::disallowed_methods)]
 fn repair_from_store(places: &Places<'_>, meta: &Metainfo, files: &[&File]) -> Result<()> {
+    clear_links(places.partial, meta.hash())?;
     let dir = places.partial.join(meta.hash());
     for file in files
         .iter()
@@ -1423,6 +1466,124 @@ mod tests {
         kept.set_len(crate::given::MOST_READ + 1).unwrap();
         let refused = format!("{:#}", read_kept(&places, &hash, None).unwrap_err());
         assert!(refused.contains("holds more than"), "{refused}");
+    }
+
+    /// A folder of the user's own holding a file of each of `names`, its
+    /// name what it holds.
+    fn own(root: &Path, names: &[&str]) -> PathBuf {
+        let mine = root.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        for name in names {
+            std::fs::write(mine.join(name), name).unwrap();
+        }
+        mine
+    }
+
+    fn untouched(mine: &Path, names: &[&str]) -> bool {
+        std::fs::read_dir(mine).unwrap().count() == names.len()
+            && (names.iter()).all(|n| std::fs::read(mine.join(n)).unwrap() == n.as_bytes())
+    }
+
+    #[test]
+    fn nothing_aria2c_writes_goes_through_a_link_among_the_unfinished_fetches() {
+        let bytes = crate::testing::metainfo("The Glass Orchards", &["a.flac", "b.flac"]);
+        let meta = Metainfo::read(&bytes).unwrap();
+        let hash = meta.hash().to_string();
+        for (at, to) in [
+            (vec![hash.as_str(), "files", "1.flac"], "profile"),
+            (vec![&hash, "files"], ""),
+            (vec![&hash], ""),
+            (vec!["dht.dat__temp"], "profile"),
+            (vec![&format!("{hash}.torrent__temp")], "profile"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let names = ["profile", "1.flac"];
+            let mine = own(dir.path(), &names);
+            let partial = dir.path().join("partial");
+            let link = at.iter().fold(partial.clone(), |p, part| p.join(part));
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let to = if to.is_empty() {
+                mine.clone()
+            } else {
+                mine.join(to)
+            };
+            if !crate::testing::link(&to, &link) {
+                return;
+            }
+            let (fetches, own_hash) = (partial.clone(), hash.clone());
+            let metainfo = bytes.clone();
+            let runner = crate::testing::Fake {
+                on_stream: Some(Box::new(move |cmd: &[String]| {
+                    if cmd.contains(&"--bt-metadata-only=true".to_string()) {
+                        let temp = fetches.join(format!("{own_hash}.torrent__temp"));
+                        std::fs::write(&temp, &metainfo).unwrap();
+                        std::fs::rename(&temp, temp.with_extension("torrent")).unwrap();
+                    } else {
+                        let files = fetches.join(&own_hash).join("files");
+                        std::fs::create_dir_all(&files).unwrap();
+                        for n in 1..=2 {
+                            std::fs::write(files.join(format!("{n}.flac")), "x").unwrap();
+                        }
+                    }
+                    std::fs::write(fetches.join("dht.dat__temp"), "nodes").unwrap();
+                    true
+                })),
+                ..crate::testing::Fake::default()
+            };
+            let options = options();
+            let places = Places {
+                store: &dir.path().join("store"),
+                partial: &partial,
+                options: &options,
+            };
+            let magnet = Magnet::parse(&format!("magnet:?xt=urn:btih:{hash}")).unwrap();
+            let mut out = Vec::new();
+            metainfo_of(&runner, &mut out, &places, &magnet).unwrap();
+            let files: Vec<&File> = meta.files.iter().collect();
+            let fetched = fetch(&runner, &mut out, &places, &meta, &files).unwrap();
+            assert!(untouched(&mine, &names), "through a link at {at:?}");
+            assert_eq!(fetched.arrived.len(), 2, "{at:?}: {:?}", fetched.failure);
+        }
+    }
+
+    #[test]
+    fn a_download_taken_up_or_mended_is_copied_through_no_link() {
+        let bytes = crate::testing::metainfo("The Glass Orchards", &["a.flac", "b.flac"]);
+        let meta = Metainfo::read(&bytes).unwrap();
+        let files: Vec<&File> = meta.files.iter().collect();
+        for mending in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let names = ["1.flac"];
+            let mine = own(dir.path(), &names);
+            let (store, partial) = (dir.path().join("store"), dir.path().join("partial"));
+            let unfinished = partial.join(meta.hash());
+            std::fs::create_dir_all(&unfinished).unwrap();
+            if !crate::testing::link(&mine, &unfinished.join("files")) {
+                return;
+            }
+            let from = if mending {
+                store.join(meta.hash())
+            } else {
+                dir.path().join("downloads")
+            };
+            std::fs::create_dir_all(&from).unwrap();
+            for name in ["a.flac", "b.flac"] {
+                std::fs::write(from.join(name), "x").unwrap();
+            }
+            let options = options();
+            let places = Places {
+                store: &store,
+                partial: &partial,
+                options: &options,
+            };
+            if mending {
+                repair_from_store(&places, &meta, &files).unwrap();
+            } else {
+                take_up(&mut Vec::new(), &places, &meta, &files, &from).unwrap();
+            }
+            assert!(untouched(&mine, &names), "mending: {mending}");
+            assert!(unfinished.join("files").join("2.flac").is_file());
+        }
     }
 
     #[test]
