@@ -83,6 +83,13 @@ pub const MOST_PICTURES: usize = 64;
 /// translates to holds fewer.
 const MOST_SUBTITLES: usize = 256;
 
+/// The rates of the audio read, in Hz: a telephone's is 8000, and DSD at
+/// 1024 times a CD's decodes to 5,644,800. A file may state any, and what
+/// reads audio by its rate follows it: at 1 Hz, one FLAC frame of 14 bytes
+/// plays 18 hours, which ffmpeg resamples for a print in 1.4 GB of memory,
+/// and at 16 MHz the shifts tried between two channels take hours.
+const RATES: std::ops::RangeInclusive<u64> = 1000..=6_144_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Audio {
     /// Absolute stream index, as `-map 0:<index>` takes it.
@@ -291,6 +298,11 @@ struct Stream {
 }
 
 impl Stream {
+    /// The sample rate it states, in Hz, where it states a number.
+    fn rate(&self) -> Option<u64> {
+        self.sample_rate.as_deref()?.parse().ok()
+    }
+
     fn audio(&self) -> Audio {
         let float = matches!(self.sample_fmt.as_str(), "flt" | "fltp" | "dbl" | "dblp");
         let raw = self
@@ -755,10 +767,9 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
     let mut fronts = Vec::new();
     for stream in probe.streams {
         match stream.codec_type.as_str() {
-            // ffprobe gives a sample rate of 0 to a stream it could not
-            // decode a frame of, as a file cut off or misnamed holds.
-            "audio" if stream.sample_rate.as_deref() == Some("0") => {
-                unreadable.get_or_insert(stream.codec_name);
+            "audio" if stream.rate().is_some_and(|hz| !RATES.contains(&hz)) => {
+                let hz = stream.rate().unwrap_or(0);
+                unreadable.get_or_insert((stream.codec_name, hz));
             }
             "audio" => {
                 let audio = stream.audio();
@@ -816,8 +827,16 @@ pub fn parse(json: &[u8]) -> Result<Probed> {
     probed.chapters = (probe.chapters.iter())
         .filter_map(|c| c.chapter(&probed.tags))
         .collect();
-    if let (None, Some(codec)) = (&probed.audio, unreadable) {
-        bail!("its {codec} audio could not be decoded: ffprobe found no sample rate");
+    match (&probed.audio, unreadable) {
+        // ffprobe gives a rate of 0 to a stream it could not decode a frame
+        // of, as a file cut off or misnamed holds.
+        (None, Some((codec, 0))) => {
+            bail!("its {codec} audio could not be decoded: ffprobe found no sample rate")
+        }
+        (None, Some((codec, hz))) => {
+            bail!("its {codec} audio is not read: it states a sample rate of {hz} Hz")
+        }
+        _ => {}
     }
     Ok(probed)
 }
@@ -1345,6 +1364,32 @@ mod tests {
             {"index": 1, "codec_type": "audio", "codec_name": "opus", "sample_rate": "48000",
              "channels": 2}]}"#;
         assert_eq!(parse(json.as_bytes()).unwrap().audio.unwrap().index, 1);
+    }
+
+    #[test]
+    fn audio_at_a_rate_no_song_plays_at_is_not_read() {
+        let audio = |index: u32, rate: &str| {
+            format!(
+                r#"{{"index": {index}, "codec_type": "audio", "codec_name": "flac",
+                    "sample_rate": "{rate}", "channels": 1}}"#
+            )
+        };
+        for rate in ["1", "10", "999", "16777215", "4294967296"] {
+            let alone = format!(r#"{{"streams": [{}]}}"#, audio(0, rate));
+            let said = format!("{:#}", parse(alone.as_bytes()).unwrap_err());
+            assert!(said.contains(&format!("{rate} Hz")), "{said}");
+            let beside = format!(
+                r#"{{"streams": [{}, {}]}}"#,
+                audio(0, rate),
+                audio(1, "8000")
+            );
+            let read = parse(beside.as_bytes()).unwrap().audio.unwrap();
+            assert_eq!((read.index, read.sample_rate), (1, 8000));
+        }
+        for rate in ["8000", "192000", "5644800"] {
+            let json = format!(r#"{{"streams": [{}]}}"#, audio(0, rate));
+            assert!(parse(json.as_bytes()).unwrap().audio.is_some(), "{rate}");
+        }
     }
 
     #[test]
