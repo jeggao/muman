@@ -763,7 +763,11 @@ fn emptied(
     dir: &Path,
     (ours, held): (&BTreeSet<String>, &BTreeSet<String>),
 ) -> bool {
-    let Ok(entries) = std::fs::read_dir(library.join(dir)) else {
+    let folder = library.join(dir);
+    if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return false;
     };
     let mut any = false;
@@ -777,7 +781,7 @@ fn emptied(
             any = true;
             !held.contains(&folded)
         } else {
-            crate::library::is_desktop_clutter(&e.file_name().to_string_lossy())
+            crate::library::is_clutter(&e.path())
         }
     });
     any && all

@@ -29,7 +29,8 @@
 //! removal or a move leaves empty goes too, the files a file manager
 //! leaves in a folder it showed aside: they go with it, not kept for
 //! `undo`, as they hold its thumbnails and view, which it makes again,
-//! and kept, they would leave every emptied album folder in place.
+//! and kept, they would leave every emptied album folder in place. A
+//! folder that is a link stays, with all in the folder it leads to.
 //!
 //! What a run stopped partway leaves, a `.part` it was writing or a
 //! `.moving` it was renaming through, is known by the records it made
@@ -43,7 +44,7 @@
 //! finished, and one that cannot be is left for the user.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
@@ -729,21 +730,39 @@ pub fn remove_empty_folders(library: &Path, removed: &[PathBuf]) {
     folders.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for folder in folders {
         let folder = library.join(folder);
+        // A linked folder stays, so what it leads to keeps its files.
+        if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
         };
-        let names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
-        if names
-            .iter()
-            .all(|n| is_desktop_clutter(&n.to_string_lossy()))
-        {
-            for name in &names {
-                let _ = std::fs::remove_file(folder.join(name));
+        let files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        if files.iter().all(|f| is_clutter(f)) {
+            for file in &files {
+                let _ = std::fs::remove_file(file);
             }
             // A folder that still holds anything stays; the error says so.
             let _ = std::fs::remove_dir(&folder);
         }
     }
+}
+
+/// The bytes macOS begins an `AppleDouble` file with, which it writes as
+/// `._<name>` beside a file on a disk that keeps no attributes of its own.
+const APPLE_DOUBLE: [u8; 4] = [0, 5, 0x16, 7];
+
+/// Whether `file` is one a file manager leaves in a folder it showed: by
+/// its name ([`is_desktop_clutter`]), and one macOS names `._` by its
+/// first bytes too, as a file of the user's own may be named so.
+pub(crate) fn is_clutter(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let begins = || {
+        let mut first = [0; 4];
+        let read = std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut first));
+        read.is_ok() && first == APPLE_DOUBLE
+    };
+    is_desktop_clutter(&name) && (!name.starts_with("._") || begins())
 }
 
 /// Files a file manager leaves in a folder it showed, which keep an
@@ -895,6 +914,41 @@ mod tests {
         assert_eq!(removal.gone, [PathBuf::from("A/B/x.opus")]);
         assert_eq!(removal.held, []);
         assert!(!root.join("A").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_leaves_what_a_linked_folder_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        let mine = dir.path().join("mine");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("desktop.ini"), "mine").unwrap();
+        std::fs::write(mine.join("x.opus"), "x").unwrap();
+        std::os::unix::fs::symlink(&mine, root.join("A")).unwrap();
+        let mut ledger = Ledger::new(&root, &root, None);
+        ledger
+            .remove(&[Ledger::taken(Path::new("A/x.opus"))])
+            .unwrap();
+        assert!(mine.join("desktop.ini").exists());
+    }
+
+    #[test]
+    fn a_file_of_the_user_s_named_as_a_mac_s_is_no_clutter() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        for folder in ["A", "B"] {
+            std::fs::write(root.join(folder).join("x.opus"), "x").unwrap();
+        }
+        std::fs::write(root.join("A/._notes.txt"), "words of my own").unwrap();
+        std::fs::write(root.join("B/._x.opus"), b"\x00\x05\x16\x07\x00\x02").unwrap();
+        let gone = ["A/x.opus", "B/x.opus"].map(|f| Ledger::taken(Path::new(f)));
+        Ledger::new(root, root, None).remove(&gone).unwrap();
+        assert!(root.join("A/._notes.txt").exists());
+        assert!(!root.join("B").exists());
     }
 
     #[test]
