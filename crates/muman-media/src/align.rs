@@ -249,7 +249,13 @@ impl Alignment {
     }
 }
 
-/// One file's first audio stream as 8 kHz mono 16-bit samples on stdout.
+/// The most seconds of a recording compared, 12 hours, the longest video
+/// `YouTube` takes: 1.2 GB held while its envelope is taken. A megabyte of
+/// silence compressed without loss plays for days, and is held whole.
+const LONGEST_S: &str = "43200";
+
+/// One file's first audio stream as 8 kHz mono 16-bit samples on stdout,
+/// up to [`LONGEST_S`].
 #[must_use]
 pub fn pcm_command(path: &Path) -> Vec<OsString> {
     let mut cmd: Vec<OsString> = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -260,7 +266,7 @@ pub fn pcm_command(path: &Path) -> Vec<OsString> {
     let rate = SAMPLE_RATE.to_string();
     cmd.extend(
         [
-            "-map", "0:a:0", "-ac", "1", "-ar", &rate, "-f", "s16le", "-",
+            "-map", "0:a:0", "-t", LONGEST_S, "-ac", "1", "-ar", &rate, "-f", "s16le", "-",
         ]
         .into_iter()
         .map(OsString::from),
@@ -1060,6 +1066,13 @@ mod tests {
                 level
             })
             .collect()
+    }
+
+    #[test]
+    fn a_recording_is_decoded_no_longer_than_the_longest_compared() {
+        let cmd = pcm_command(Path::new("song.flac"));
+        let most = cmd.iter().position(|a| a == "-t").map(|at| &cmd[at + 1]);
+        assert_eq!(most.unwrap(), "43200", "12 hours: 690 MB held");
     }
 
     #[test]
