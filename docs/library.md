@@ -388,7 +388,9 @@ lookup alone.
   uses, which `status` and `info` name: an upload a release replaced, a
   source taken out of its song; and a folder that leaves empty, as a
   torrent's. A removed song's sources stay for `restore`; files of your
-  own never go, nor a copy `add` made once you change it.
+  own never go, nor a copy `add` made once you change it. Where a folder
+  under `sources/`, or `sources/` itself, is a link, what it leads to is
+  counted and left for you to delete there.
 - **`duplicates`** lists songs listed apart that are one recording
   ([duplicates](songs.md#duplicates)).
 

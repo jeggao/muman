@@ -12,8 +12,11 @@
 //! bytes the state recorded as `add` made it, so it is deleted as made
 //! or not at all: one the user changed since, or any file the user put
 //! in `added/`, is the user's, which nothing here could give back. A
-//! copy deleted is forgotten. A folder a purge leaves empty, as a torrent's,
-//! goes with it, up to the folder of its kind of source, which stays.
+//! copy deleted is forgotten. A file a linked folder leads to is said and
+//! left where it is, since it may be anyone's
+//! ([`crate::store::Store::behind_links`]). A folder a purge leaves
+//! empty, as a torrent's, goes with it, up to the folder of its kind of
+//! source, which stays.
 //! Nothing here can be undone, but nothing is lost either: a fetched
 //! source a song lists again is fetched again by the next sync.
 
@@ -42,7 +45,18 @@ pub fn purge<W: Write>(
     prompter: Option<&mut dyn Prompter>,
     out: &mut W,
 ) -> Result<bool> {
-    let doomed = unused_now(dirs)?;
+    let Unused { doomed, behind } = unused_now(dirs)?;
+    if let Some(first) = behind.first() {
+        crate::ui::info(
+            out,
+            &format!(
+                "Left alone, {} reached through a linked folder, as {}: delete there what \
+                 you do not need",
+                crate::change::counted(behind.len(), "unused file"),
+                crate::ui::inline(&first.display().to_string())
+            ),
+        )?;
+    }
     if doomed.is_empty() {
         crate::ui::success(out, "Nothing unused to delete")?;
         return Ok(false);
@@ -65,7 +79,7 @@ pub fn purge<W: Write>(
     // add fetching what no song lists yet, is waited for, and what it made
     // used since the question is kept.
     let _runs = Lock::runs(&dirs.home)?;
-    let still = unused_now(dirs)?;
+    let still = unused_now(dirs)?.doomed;
     let (doomed, kept): (Vec<PathBuf>, Vec<PathBuf>) =
         doomed.into_iter().partition(|f| still.contains(f));
     for file in &kept {
@@ -117,8 +131,16 @@ fn remove_emptied(dirs: &Dirs, files: &[PathBuf]) {
     }
 }
 
+/// What no listed or removed song uses.
+struct Unused {
+    /// What `purge` deletes.
+    doomed: BTreeSet<PathBuf>,
+    /// What a linked folder leads to, left alone ([`Store::behind_links`]).
+    behind: Vec<PathBuf>,
+}
+
 /// What no listed or removed song uses now, by the song list read whole.
-fn unused_now(dirs: &Dirs) -> Result<BTreeSet<PathBuf>> {
+fn unused_now(dirs: &Dirs) -> Result<Unused> {
     let (manifest, state) = {
         let _lock = Lock::folder(&dirs.home)?;
         (Manifest::load(&dirs.home)?, State::load(&dirs.home)?)
@@ -127,10 +149,11 @@ fn unused_now(dirs: &Dirs) -> Result<BTreeSet<PathBuf>> {
     let mut known = manifest.keys();
     known.extend(manifest.removed_keys());
     let named = store.purgeable(dirs, &known, &state.copies);
-    Ok(store
-        .with_their_files(dirs, &known, &named)
-        .into_iter()
-        .collect())
+    let doomed = store.with_their_files(dirs, &known, &named);
+    Ok(Unused {
+        doomed: doomed.into_iter().collect(),
+        behind: store.behind_links(dirs, &known, &state.copies),
+    })
 }
 
 #[cfg(test)]
@@ -291,6 +314,36 @@ mod tests {
             dirs.sources("musicbrainz").is_dir(),
             "a kind's folder stays"
         );
+    }
+
+    #[test]
+    fn files_a_linked_folder_leads_to_are_said_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            home: dir.path().join("home"),
+            library: dir.path().join("lib"),
+            locks: Some(dir.path().to_path_buf()),
+        };
+        let theirs = dir.path().join("Documents");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("letter.odt"), "mine").unwrap();
+        let stray = touch(&dirs, "sources/yt-dlp/youtube.com/vid00000001.vtt");
+        std::fs::write(dirs.manifest(), "version = 4\n").unwrap();
+        if !crate::testing::link(&theirs, &dirs.ytdlp().join("old")) {
+            return;
+        }
+        let confirm = Confirm {
+            yes: true,
+            all: false,
+            dry_run: false,
+        };
+        let mut out = Vec::new();
+        assert!(purge(&dirs, &confirm, None, &mut out).unwrap());
+        let text = String::from_utf8(out).unwrap();
+        assert!(theirs.join("letter.odt").exists(), "{text}");
+        assert!(!stray.exists(), "{text}");
+        assert!(text.contains("Left alone, 1 unused file "), "{text}");
+        assert!(text.contains("Deleting 1 unused file"), "{text}");
     }
 
     #[test]

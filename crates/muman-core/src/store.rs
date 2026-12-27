@@ -30,6 +30,13 @@
 //! a purge deletes them; a part of no record, as a `.json` whose `.lrc`
 //! is gone, is no source.
 //!
+//! A linked folder is read like any other, as a user links the sources to
+//! a larger disk, and a fetch puts its file there; but nothing it leads
+//! to is deleted as unused ([`crate::atomic::through_link`]). A home from
+//! someone else may hold `sources/yt-dlp/old` linked to the user's own
+//! folder, whose every file is no source of a song and so would go as a
+//! leftover.
+//!
 //! A manual song file brings the `.lrc` and pictures named as it is in
 //! any case, as a folder's `COVER.JPG` covers it and as a filesystem
 //! blind to case holds them: one in its own case first, and none named
@@ -67,6 +74,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
+use crate::atomic::through_link;
 use crate::dirs::Dirs;
 use crate::provider::{COVERART, LRCLIB, MUSICBRAINZ, Provider};
 use crate::source::{SourceKey, TorrentKey, id_of};
@@ -564,6 +572,7 @@ pub fn stamp_of_rev(rev: &str) -> Option<(u64, u128)> {
 
 #[derive(Debug, Default)]
 pub struct Store {
+    home: PathBuf,
     manual_root: PathBuf,
     fetched_root: PathBuf,
     /// What yt-dlp fetched, each at its key's place.
@@ -598,6 +607,7 @@ impl Store {
     /// Read both folders; a folder not made yet holds nothing.
     pub fn scan(dirs: &Dirs) -> Result<Self> {
         let mut store = Self {
+            home: dirs.home.clone(),
             manual_root: dirs.manual(),
             fetched_root: dirs.ytdlp(),
             torrent_root: dirs.torrent(),
@@ -946,7 +956,8 @@ impl Store {
     }
 
     /// Delete what yt-dlp fetched for each of `keys` no song in `listed`
-    /// has, as an upload a release took the place of; returns what went.
+    /// has, as an upload a release took the place of, but what a linked
+    /// folder leads to ([`Self::behind_links`]); returns what went.
     // Deletes the fetched files no listed song has.
     #[expect(clippy::disallowed_methods)]
     pub fn discard(
@@ -962,7 +973,8 @@ impl Store {
             if kept(site).is_some() {
                 continue;
             }
-            for file in self.fetched_files(key) {
+            let files = self.fetched_files(key).into_iter();
+            for file in files.filter(|f| !through_link(&self.home, f)) {
                 match crate::atomic::remove(&file) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         return Err(e).with_context(|| format!("deleting {}", file.display()));
@@ -1109,9 +1121,38 @@ impl Store {
     /// `made` holds each copy `add` made, by its key, with the digest of
     /// its bytes as made ([`crate::hash::digest_file`]): a file in
     /// `added/` is a copy while it holds those bytes, and any other there,
-    /// as a file dropped in or a copy changed since, is the user's.
+    /// as a file dropped in or a copy changed since, is the user's. What a
+    /// linked folder leads to is left out ([`Self::behind_links`]).
     #[must_use]
     pub fn purgeable(
+        &self,
+        dirs: &Dirs,
+        known: &BTreeSet<SourceKey>,
+        made: &BTreeMap<SourceKey, String>,
+    ) -> Vec<PathBuf> {
+        let mut unused = self.unnamed(dirs, known, made);
+        unused.retain(|p| !through_link(&self.home, p));
+        unused
+    }
+
+    /// The files [`Self::purgeable`] would name but for a linked folder of
+    /// the home they are reached through: they may be anyone's, as a home
+    /// from someone else may link a folder of its store to the user's own
+    /// files, so nothing deletes them.
+    #[must_use]
+    pub fn behind_links(
+        &self,
+        dirs: &Dirs,
+        known: &BTreeSet<SourceKey>,
+        made: &BTreeMap<SourceKey, String>,
+    ) -> Vec<PathBuf> {
+        let mut unused = self.unnamed(dirs, known, made);
+        unused.retain(|p| through_link(&self.home, p));
+        unused
+    }
+
+    /// The sources no key of `known` names, through whatever links.
+    fn unnamed(
         &self,
         dirs: &Dirs,
         known: &BTreeSet<SourceKey>,
@@ -1156,7 +1197,9 @@ impl Store {
                 }
             }
         }
-        all.into_iter().filter(|p| !in_use(p)).collect()
+        (all.into_iter())
+            .filter(|p| !in_use(p) && !through_link(&self.home, p))
+            .collect()
     }
 }
 
@@ -2003,6 +2046,56 @@ mod tests {
         assert_eq!(gone.len(), 2);
         assert!(upload.iter().all(|p| !p.exists()));
         assert!(listed.exists());
+    }
+
+    #[test]
+    fn what_a_linked_folder_leads_to_is_never_deleted_as_unused() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(&dir.path().join("home"));
+        let theirs = dir.path().join("Documents");
+        let files = [
+            touch(&theirs, "letter.odt"),
+            touch(&theirs, "Report [ooooooooooo].mkv"),
+            touch(&theirs, "7.lrc"),
+        ];
+        let stray = touch(&d.ytdlp(), "youtube.com/vid00000001.vtt");
+        std::fs::create_dir_all(d.sources("torrent")).unwrap();
+        let linked = link_folder(&theirs, &d.ytdlp().join("old"))
+            && link_folder(&theirs, &d.torrent().join("old"))
+            && link_folder(&theirs, &d.sources("lrclib"));
+        if !linked {
+            return;
+        }
+        let store = Store::scan(&d).unwrap();
+        let (none, made) = (BTreeSet::new(), BTreeMap::new());
+        let named = store.purgeable(&d, &none, &made);
+        assert_eq!(named, [stray]);
+        assert_eq!(store.with_their_files(&d, &none, &named), named);
+        let behind = store.behind_links(&d, &none, &made);
+        assert!(behind.contains(&d.ytdlp().join("old").join("letter.odt")));
+        assert!(behind.contains(&d.sources("lrclib").join("7.lrc")));
+        let upload = [SourceKey::youtube("ooooooooooo")];
+        assert_eq!(store.discard(&upload, &none).unwrap(), [] as [PathBuf; 0]);
+        assert!(files.iter().all(|f| f.exists()));
+    }
+
+    #[test]
+    fn sources_linked_to_another_disk_take_a_fetch_and_its_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dirs(&dir.path().join("home"));
+        let disk = dir.path().join("disk");
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::create_dir_all(&d.home).unwrap();
+        if !link_folder(&disk, &d.home.join("sources")) {
+            return;
+        }
+        let key = SourceKey::youtube("vid00000001");
+        let first = place(&d.ytdlp(), &key, &touch(dir.path(), "run/first.mkv")).unwrap();
+        assert!(Store::scan(&d).unwrap().has(&key));
+        let second = place(&d.ytdlp(), &key, &touch(dir.path(), "run/second.webm")).unwrap();
+        assert!(second.exists() && !first.exists());
+        let store = Store::scan(&d).unwrap();
+        assert_eq!(store.locate(&key).unwrap().path, second);
     }
 
     #[test]

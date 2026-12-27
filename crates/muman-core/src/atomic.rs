@@ -312,6 +312,25 @@ fn lock_file(path: &Path, make: bool) -> io::Result<File> {
     options.open(path)
 }
 
+/// Whether a folder between `root` and `path`, `root`'s own child counted
+/// and `root` and `path` themselves not, is a link, so what is at `path`
+/// lies elsewhere; so too where `path` is not below `root`. What muman
+/// deletes of its own accord below the home it deletes through no linked
+/// folder: one in a home unpacked from an archive leads to files of the
+/// user's that muman would take for its own leftovers.
+#[must_use]
+pub fn through_link(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return true;
+    };
+    let mut at = root.to_path_buf();
+    (below.parent().into_iter().flat_map(Path::components)).any(|part| {
+        at.push(part);
+        !matches!(part, std::path::Component::Normal(_))
+            || (at.symlink_metadata()).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 /// An exclusive lock on a folder, held until dropped.
 #[derive(Debug)]
 pub struct Lock {
@@ -752,6 +771,29 @@ mod tests {
         assert!(ends(move || drop(Lock::runs(&home))), "runs");
         let home = dir.path().join("home");
         assert!(ends(move || assert!(!Lock::busy(&home))), "busy");
+    }
+
+    #[test]
+    fn a_file_behind_a_linked_folder_is_told_from_a_link_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, theirs) = (dir.path().join("home"), dir.path().join("theirs"));
+        std::fs::create_dir_all(home.join("a").join("b")).unwrap();
+        std::fs::create_dir_all(theirs.join("c")).unwrap();
+        assert!(!through_link(&home, &home.join("a").join("b").join("x")));
+        assert!(!through_link(&home, &home.join("x")));
+        assert!(through_link(&home, &theirs.join("x")), "not below");
+        let up = home.join("a").join("..").join("..").join("theirs");
+        assert!(through_link(&home, &up.join("x")));
+        let linked = home.join("a").join("linked");
+        if !crate::testing::link(&theirs, &linked) {
+            return;
+        }
+        assert!(!through_link(&home, &linked), "the link itself");
+        assert!(through_link(&home, &linked.join("x")));
+        assert!(through_link(&home, &linked.join("c").join("x")));
+        let whole = dir.path().join("whole");
+        assert!(crate::testing::link(&home, &whole));
+        assert!(!through_link(&whole, &whole.join("a").join("x")));
     }
 
     #[test]
