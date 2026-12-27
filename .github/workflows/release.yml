@@ -232,6 +232,13 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
+    # The sha256 of each package manager's entry, which its push checks:
+    # any job of the run can replace an artifact, the one in Arch's
+    # container among them, but not another job's output.
+    outputs:
+      homebrew: ${{ steps.entries.outputs.homebrew }}
+      scoop: ${{ steps.entries.outputs.scoop }}
+      aur: ${{ steps.entries.outputs.aur }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -256,9 +263,14 @@ jobs:
           sha256sum muman-* > SHA256SUMS
           cat SHA256SUMS
       - name: Package manager entries
+        id: entries
         env:
           TAG: ${{ needs.version.outputs.tag }}
-        run: packaging/render.sh "${TAG#v}" archives/SHA256SUMS packages
+        run: |
+          packaging/render.sh "${TAG#v}" archives/SHA256SUMS packages
+          for entry in homebrew/muman.rb scoop/muman.json aur/PKGBUILD; do
+            echo "${entry%%/*}=$(sha256sum < "packages/$entry" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: packages
@@ -320,7 +332,7 @@ jobs:
           brew test local/muman/muman
 
   homebrew-push:
-    needs: [version, homebrew]
+    needs: [version, publish, homebrew]
     if: needs.version.outputs.newest == 'true' && vars.HOMEBREW_TAP != ''
     runs-on: ubuntu-latest
     steps:
@@ -336,7 +348,10 @@ jobs:
           REPO: ${{ vars.HOMEBREW_TAP }}
           TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: packaging/push.sh "$REPO" packages/homebrew/muman.rb Formula/muman.rb "muman ${TAG#v}"
+          SHA256: ${{ needs.publish.outputs.homebrew }}
+        run: |
+          echo "$SHA256  packages/homebrew/muman.rb" | sha256sum --check
+          packaging/push.sh "$REPO" packages/homebrew/muman.rb Formula/muman.rb "muman ${TAG#v}"
 
   # Scoop needs a Windows install to test, and its downloads cannot be
   # given a local file; the manifest is checked against the archive, then
@@ -371,7 +386,10 @@ jobs:
           REPO: ${{ vars.SCOOP_BUCKET }}
           TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: packaging/push.sh "$REPO" packages/scoop/muman.json bucket/muman.json "muman ${TAG#v}"
+          SHA256: ${{ needs.publish.outputs.scoop }}
+        run: |
+          echo "$SHA256  packages/scoop/muman.json" | sha256sum --check
+          packaging/push.sh "$REPO" packages/scoop/muman.json bucket/muman.json "muman ${TAG#v}"
 
   # The package is built and installed on Arch from the archive just
   # built, then pushed to the AUR as muman-bin when PUBLISH_AUR is `true`,
@@ -406,7 +424,7 @@ jobs:
           overwrite: true
 
   aur-push:
-    needs: [version, aur]
+    needs: [version, publish, aur]
     if: needs.version.outputs.newest == 'true' && vars.PUBLISH_AUR == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -421,7 +439,9 @@ jobs:
       - env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
           TAG: ${{ needs.version.outputs.tag }}
+          SHA256: ${{ needs.publish.outputs.aur }}
         run: |
+          echo "$SHA256  packages/aur/PKGBUILD" | sha256sum --check
           install -d -m 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
