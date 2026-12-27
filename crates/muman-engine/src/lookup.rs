@@ -1206,12 +1206,16 @@ pub fn run<R: Runner, W: Write>(
             });
             // The songs that took another's lookup are done with it.
             step.advance((group.len() - asking.len()) as u64);
-            let found: Vec<Result<Hit>> = (0..group.len())
-                .map(|i| {
-                    let at = asking.binary_search(&first[i]).unwrap_or_default();
-                    again(&asked[at])
-                })
-                .collect();
+            // Copied only where songs share a lookup, as covers alone do: a
+            // round's records and candidates are held once.
+            let found: Vec<Result<Hit>> = if asking.len() == group.len() {
+                asked
+            } else {
+                first
+                    .iter()
+                    .map(|i| again(&asked[asking.binary_search(i).unwrap_or_default()]))
+                    .collect()
+            };
             hits.extend(group.into_iter().cloned().zip(found));
         }
 
