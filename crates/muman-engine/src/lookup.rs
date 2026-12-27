@@ -92,7 +92,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use std::sync::OnceLock;
 
@@ -730,8 +730,9 @@ enum Hit {
     /// A MusicBrainz recording, and every recording AcoustID named when
     /// it found it by a print.
     Tags(Box<musicbrainz::Record>, Vec<acoustid::Candidate>),
-    /// The front of the song's album.
-    Cover(Box<coverart::Cover>),
+    /// The front of the song's album, by its ID, and the file in scratch
+    /// it waits in for its turn: a round may find hundreds.
+    Cover(Mbid, PathBuf),
     Nothing,
 }
 
@@ -918,7 +919,10 @@ fn look<R: Runner>(
                     .coverart()
                     .find(asked.cover.context("the song names no album")?)?,
             };
-            found.map_or(Hit::Nothing, |c| Hit::Cover(Box::new(c)))
+            match found {
+                Some(c) => Hit::Cover(c.id().clone(), coverart::keep(audio, &c)?),
+                None => Hit::Nothing,
+            }
         }
         Provider::Manual => Hit::Nothing,
     })
@@ -1357,7 +1361,11 @@ pub fn run<R: Runner, W: Write>(
                     }
                     Outcome::Found(key)
                 }
-                Ok(Hit::Cover(cover)) => {
+                Ok(Hit::Cover(id, waiting)) => {
+                    let bytes = std::fs::read(&waiting)
+                        .with_context(|| format!("reading {}", waiting.display()))?;
+                    let cover = coverart::Cover::of(id, bytes)
+                        .with_context(|| format!("{} is no image", waiting.display()))?;
                     let key = SourceKey::Remote {
                         site: COVERART.to_string(),
                         id: cover.id().to_string(),

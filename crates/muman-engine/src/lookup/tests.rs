@@ -862,3 +862,57 @@ fn a_rematch_fetches_a_full_record_again_and_asks_acoustid_again_for_its_own() {
     assert_eq!(again(&printed[0].1), Some((record, 0)), "{printed:?}");
     assert!(again(&printed[1].1).is_none(), "{printed:?}");
 }
+
+#[test]
+fn a_cover_found_is_set_down_in_scratch_until_its_turn() {
+    const GROUP: &str = "00000000-0000-4000-8000-0000000000aa";
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xDA\x00\x02\xFF\xD9";
+    let server = lrclib::testing::Server::default().answer_bytes("/front-1200", JPEG);
+    let throttles = Throttles::none();
+    let clients = Clients {
+        lrclib: lrclib::Client {
+            base: "http://lrclib.test",
+            transport: &server,
+            throttle: &throttles.lrclib,
+        },
+        musicbrainz: musicbrainz::Client {
+            base: "http://mb.test",
+            transport: &server,
+            throttle: &throttles.musicbrainz,
+            releases: &throttles.releases,
+        },
+        musicbrainz_on: false,
+        acoustid: acoustid::Client {
+            base: "http://aid.test",
+            key: "k3y",
+            transport: &server,
+            throttle: &throttles.acoustid,
+        },
+        coverart: "http://caa.test",
+        transport: &server,
+        throttle: &throttles.coverart,
+        sites: &crate::sites::Sites::default(),
+        ytdlp: &crate::download::Passed::default(),
+    };
+    let asked = Asked {
+        query: None,
+        cover: Some(&coverart::Query {
+            album: "Rooms of Salt".into(),
+            album_artist: "Paper Comets".into(),
+            release_group: Some(GROUP.into()),
+            release: None,
+        }),
+        print: None,
+        album: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("0-coverart");
+    let due = due_of(1, Provider::CoverArt);
+    let fake = crate::testing::Fake::default();
+    look(&fake, &due, None, &asked, &clients, &scratch).unwrap();
+    let kept = std::fs::read(scratch.join(format!("{GROUP}.jpg")));
+    assert!(
+        kept.is_ok_and(|b| b == JPEG),
+        "a round finding hundreds would hold them all in memory"
+    );
+}
