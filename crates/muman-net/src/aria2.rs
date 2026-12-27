@@ -5,6 +5,9 @@
 //! what is fetched or where; the song list's `[torrent]` is how options
 //! reach it, `args` last so they win. Its DHT routing table is kept with
 //! the unfinished fetches rather than in the user's own aria2 folder.
+//! Nor does it read `~/.netrc` (`--no-netrc`): it sends the login that
+//! holds for a host with every request to it, over plain http too and at
+//! any port, and a torrent names its trackers and web seeds as it likes.
 //!
 //! The command line is any user's to see (`ps`), so an option of `args`
 //! that carries a login, a password, a header or an address that may
@@ -337,6 +340,7 @@ fn common(places: &Places<'_>, downloads: usize, input: &Path) -> Vec<OsString> 
     let mut cmd: Vec<OsString> = vec![
         "aria2c".into(),
         conf,
+        "--no-netrc=true".into(),
         "--console-log-level=warn".into(),
         "--summary-interval=1".into(),
         "--show-console-readout=false".into(),
@@ -1339,6 +1343,25 @@ mod tests {
         assert_eq!(cmd.last().unwrap(), "--input-file=partial/input.txt");
         let args = cmd.iter().position(|a| a == "--listen-port=51413").unwrap();
         assert!(args > cmd.iter().position(|a| a == "--no-conf=true").unwrap());
+    }
+
+    #[test]
+    fn a_login_of_netrc_goes_to_no_host_a_torrent_names_unless_args_say_so() {
+        let options = options();
+        let places = Places {
+            store: Path::new("store"),
+            partial: Path::new("partial"),
+            options: &options,
+        };
+        for cmd in [
+            fetch_command(&places, 1, Path::new("i")),
+            metainfo_command(&places, 1, Path::new("i")),
+        ] {
+            let cmd = text(&cmd);
+            let at = |arg: &str| cmd.iter().position(|a| a == arg);
+            let netrc = at("--no-netrc=true").expect("aria2c reads ~/.netrc unless told not to");
+            assert!(netrc < at("--listen-port=51413").unwrap(), "args win");
+        }
     }
 
     #[test]

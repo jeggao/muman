@@ -159,6 +159,11 @@ proxy or tracker (`--header`, `--http-passwd`, `--bt-tracker` and their
 like) reaches aria2c the same way, and the rest on its command line.
 `--verbose` shows each program's command with these values hidden.
 
+aria2c does not read your `~/.netrc`, whose login for a host it would
+send to any tracker or web seed there that a torrent names, over plain
+`http` too. Where a tracker asks for a login, give it in `[torrent]
+args`, or set `--no-netrc=false` there.
+
 One aria2c run fetches a step's torrents, eight at a time unless
 `[torrent] args` sets `--max-concurrent-downloads`, so a torrent no
 peer seeds stalls beside the others rather than ahead of them.
