@@ -21,6 +21,7 @@ fn defaults(root: &Path) -> Defaults {
         library: root.join("music"),
         cache: None,
         own: None,
+        user: None,
     }
 }
 
@@ -58,7 +59,8 @@ impl Setup {
             library: self.dir.path().join("lib"),
             locks: Some(self.dir.path().to_path_buf()),
             own: Some(self.dir.path().join("own")),
-            };
+            user: None,
+        };
         job
     }
 
@@ -4364,6 +4366,7 @@ fn edit_shows_where_each_tag_comes_from_and_hides_what_was_held() {
         library: s.dir.path().join("lib"),
         locks: Some(s.dir.path().to_path_buf()),
         own: Some(s.dir.path().join("own")),
+        user: None,
     };
     let seen = std::cell::RefCell::new(String::new());
     let mut editor = |path: &std::path::Path| -> anyhow::Result<()> {
@@ -8368,6 +8371,53 @@ fn a_step_that_fetches_refuses_a_song_list_changed_since_it_was_trusted() {
     );
     let e = went.unwrap_err();
     assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_library_folder_programs_read_their_settings_from_is_asked_about() {
+    let s = Setup::new();
+    s.file("home/sources/manual/a.flac");
+    s.written("home/sources/manual/a.lrc", "touch y\n");
+    let shell = s.dir.path().join("user/.shell.d");
+    std::fs::create_dir_all(&shell).unwrap();
+    std::os::unix::fs::symlink(&shell, s.dir.path().join("home/lib")).unwrap();
+    std::fs::write(
+        s.dir.path().join("home/songs.toml"),
+        "version = 1\n[library]\npath = \"lib\"\ntemplate = \"{{ title }}\"\n\
+         [[lyrics.out]]\nto = \"file\"\nformat = \"txt\"\n",
+    )
+    .unwrap();
+    let mut job = s.job(&["sync"]);
+    job.dirs.library = s.dir.path().join("home/lib");
+    job.dirs.user = Some(s.dir.path().join("user"));
+    let mut out = Vec::new();
+    let went = run_with(
+        &job,
+        &flacs(),
+        &Server::default(),
+        None,
+        &mut out,
+        &mut Vec::new(),
+    );
+    let written: Vec<_> = std::fs::read_dir(&shell)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(written.is_empty(), "{written:?}");
+    let e = went.unwrap_err();
+    assert!(e.downcast_ref::<change::Refused>().is_some(), "{e:#}");
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.contains("user/.shell.d"), "{said}");
+    job.trust = true;
+    let (server, mut out) = (Server::default(), Vec::new());
+    run_with(&job, &flacs(), &server, None, &mut out, &mut Vec::new()).unwrap();
+    let lyrics = std::fs::read_dir(&shell)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "txt"));
+    let lyrics = std::fs::read_to_string(lyrics.unwrap()).unwrap();
+    assert_eq!(lyrics, "touch y\n", "text a shell would run");
 }
 
 #[test]

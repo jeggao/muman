@@ -15,6 +15,7 @@ fn home(songs: &str) -> Home {
         library: dir.path().join("lib"),
         locks: Some(dir.path().to_path_buf()),
         own: Some(dir.path().join("own")),
+        user: None,
     };
     for name in ["a", "b", "c"] {
         let file = dirs.manual().join(format!("{name}.flac"));

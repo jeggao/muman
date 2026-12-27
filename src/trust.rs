@@ -40,12 +40,20 @@
 //! [`crate::migrate::HISTORY`] records an edition had, is none of them: a
 //! new home's list holds nothing to trust, nor does one `sync
 //! --update-defaults` moved, nor the new home's list `undo` puts back.
-//! `[library] path` is none either, as it only places the audio, covers
-//! and lyrics muman writes, and muman deletes only files it wrote; but a
-//! hook that takes it as `{library}` is recorded with it, since the path
-//! is then part of what the hook runs. The servers a song's sources and a
-//! torrent's trackers name are what a sync fetches from, songs rather
-//! than settings; the docs say so.
+//! `[library] path` is none either, but in two cases. A hook that takes
+//! it as `{library}` is recorded with it, since the path is then part of
+//! what the hook runs. And lyrics are text as someone wrote it, while
+//! a shell may run each file of a folder such as `~/.bashrc.d` whatever
+//! its name: so a library in a dot-folder of the user's home directory,
+//! or in `/etc`, by the path or by a link on it, is asked about by where
+//! it leads. Asking about every library folder would stop the scheduled
+//! `sync` of each user who sets one; a folder elsewhere that some program
+//! runs every file of is left out, as nothing tells it, and one
+//! `--library` names is the user's own choice. In any other, muman places
+//! only the audio, covers and lyrics it writes, and it deletes only files
+//! it wrote. The servers a song's sources and a torrent's trackers name
+//! are what a sync fetches from, songs rather than settings; the docs say
+//! so.
 //!
 //! The list is trusted while each such setting it holds is recorded with
 //! the value it holds now. One taken out needs no trust, and the record
@@ -87,10 +95,12 @@ use crate::hooks::Due;
 use crate::manifest::Manifest;
 use crate::mark::Key;
 use crate::migrate::{HISTORY, Step};
+use crate::platform;
 use crate::provider::Provider;
 use crate::providers::ProviderRules;
 use crate::redact::{self, PLACEHOLDER, Takes};
 use crate::runner::{ARIA2C_SECRET as ARIA2C, YTDLP_SECRET as YTDLP};
+use crate::settings::Library;
 use crate::state::State;
 use crate::ui::Prompter;
 
@@ -133,7 +143,8 @@ impl Held {
 }
 
 /// What the song list in the home of `dirs` holds that runs a program or
-/// reaches a server; a new home's list when it has none.
+/// reaches a server, and its library folder where programs read their
+/// settings; a new home's list when it has none.
 pub fn held_in(dirs: &Dirs) -> Result<Vec<Held>> {
     let file = dirs.manifest();
     let text = crate::manifest::text_in(&dirs.home)?.unwrap_or_else(|| crate::manifest::NEW.into());
@@ -141,7 +152,30 @@ pub fn held_in(dirs: &Dirs) -> Result<Vec<Held>> {
         .trim_start_matches('\u{feff}')
         .parse()
         .with_context(|| format!("{} is not valid TOML", file.display()))?;
-    held(&doc).with_context(|| format!("reading {}", file.display()))
+    let reading = || format!("reading {}", file.display());
+    let mut held = held(&doc).with_context(reading)?;
+    let settings = crate::settings::read(&doc).with_context(reading)?;
+    held.extend(folder(dirs, &settings.library));
+    Ok(held)
+}
+
+/// The folder `library` sets, by where its links lead, when `dirs` writes
+/// it and programs read their settings from there
+/// ([`platform::read_as_settings`]); none in muman's own home, which by
+/// default lies in such a folder.
+fn folder(dirs: &Dirs, library: &Library) -> Option<Held> {
+    let path = library.folder(&dirs.home)?;
+    let told = platform::same_path(&path, &dirs.library)
+        && !platform::within(&path, &dirs.home)
+        && platform::read_as_settings(&path, dirs.user.as_deref());
+    told.then(|| {
+        let text = canonical(&json!(platform::resolved(&path).to_string_lossy()));
+        Held::new(
+            "[library] path".into(),
+            &text,
+            format!("{text}, where programs read their settings"),
+        )
+    })
 }
 
 /// What the song list `text` holds that runs a program or reaches a
@@ -710,6 +744,7 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
             library: dir.path().join("lib"),
             locks: None,
             own: Some(dir.path().join(own)),
+            user: None,
         };
         let hook = |word: &str| {
             let text = format!("version = 1\n[[hook]]\non = \"changed\"\nrun = [\"{word}\"]\n");
@@ -749,6 +784,7 @@ run = ["curl", "https://marlo:hk0001@hooks.example/"]
             library: dir.path().join("lib"),
             locks: None,
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let hooked = "version = 1\n[[hook]]\non = \"changed\"\nrun = [\"mpc\", \"update\"]\n";
         let held = held_of(hooked).unwrap();

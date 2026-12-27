@@ -240,17 +240,19 @@ a script before you run muman on it.
 
 muman runs none of these until you trust them. It keeps what you trusted
 in the home, by each setting's value, marked by a key of yours in a
-[folder of its own](#folders-and-programs): a home from someone else, or
-from another machine, is asked about. When a command could run a setting
-not trusted as it is, muman lists every one, its secrets hidden as
-`export --redact` hides them, and asks once. A no runs nothing. Without a
-terminal it exits with code 5, unless `--trust` or `MUMAN_TRUST` is given.
+[folder of its own](#folders-and-programs): a home from someone else is
+asked about, and yours once on each machine. When a command could run a
+setting not trusted as it is, muman lists every one, its secrets hidden
+as `export --redact` hides them, and asks once. A no runs nothing.
+Without a terminal it exits with code 5, unless `--trust` or
+`MUMAN_TRUST` is given. It asks alike about a library folder in a
+dot-folder of your home directory, or in `/etc`: a shell may run any
+text put there, and lyrics are text.
 
-A setting at its default needs no trust, so a new home's song list
-never asks. Nor does a setting taken out, which is asked about again
-when put back, by hand or by `undo`. `list`, `duplicates`, `purge`,
+A setting at its default needs no trust, nor does one taken out, which
+is asked about again when put back. `list`, `duplicates`, `purge`,
 `completions`, `check` without `--decode` or `--upstream`, and an
-export that encodes nothing run none of these, and never ask.
+export that encodes nothing never ask.
 
 ## Which lyrics a song takes
 

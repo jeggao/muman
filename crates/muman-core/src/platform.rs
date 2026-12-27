@@ -26,7 +26,7 @@
 //! the default home.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -41,6 +41,8 @@ pub struct Defaults {
     pub cache: Option<PathBuf>,
     /// Where the user's key is kept ([`crate::mark`]).
     pub own: Option<PathBuf>,
+    /// The user's home directory.
+    pub user: Option<PathBuf>,
 }
 
 /// The platform's folders; `None` when it names no home directory.
@@ -59,6 +61,7 @@ pub fn defaults() -> Option<Defaults> {
         library: music.join(NAME),
         cache: Some(project.cache_dir().to_path_buf()),
         own: Some(own_folder(&project).to_path_buf()),
+        user: Some(user.home_dir().to_path_buf()),
     })
 }
 
@@ -126,20 +129,27 @@ pub fn set_modified(path: &Path, time: std::time::SystemTime) -> std::io::Result
 
 /// `path` resolved through links as far as it exists, and the rest as
 /// written: a folder not made yet under a linked one, as macOS's `/var`
-/// is, resolves through that link as the folder made would.
-fn resolved(path: &Path) -> PathBuf {
+/// is, resolves through that link as the folder made would. A `..` in
+/// the rest takes its folder back out, as making the path does.
+#[must_use]
+pub fn resolved(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
-    let mut at = path;
+    let mut at = path.components();
     loop {
-        if let Ok(real) = dunce::canonicalize(at) {
-            return rest.iter().rev().fold(real, |p, name| p.join(name));
+        if let Ok(real) = dunce::canonicalize(at.as_path()) {
+            return rest.iter().rev().fold(real, |mut p, part| {
+                match part {
+                    Component::ParentDir => {
+                        p.pop();
+                    }
+                    part => p.push(part),
+                }
+                p
+            });
         }
-        match (at.parent(), at.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name);
-                at = parent;
-            }
-            _ => return path.to_path_buf(),
+        match at.next_back() {
+            Some(part) => rest.push(part),
+            None => return path.to_path_buf(),
         }
     }
 }
@@ -164,6 +174,32 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
     } else {
         inner.starts_with(outer)
     }
+}
+
+/// Whether files at `path`, links followed, are where programs read
+/// commands or settings from: below a dot-folder of the user's home
+/// directory `user`, or in `/etc`. A shell may run every file of a folder
+/// there, as Fedora's does `~/.bashrc.d`, whatever its extension, so a
+/// folder named by someone else is not one to write text in unasked.
+/// Folders elsewhere a program is set to read are not known, and are
+/// none.
+#[must_use]
+pub fn read_as_settings(path: &Path, user: Option<&Path>) -> bool {
+    let told = |p: &Path| {
+        let p = resolved(p);
+        if cfg!(any(windows, target_os = "macos")) {
+            PathBuf::from(folded(&p))
+        } else {
+            p
+        }
+    };
+    let dotted = |user: &Path| {
+        told(path).strip_prefix(told(user)).is_ok_and(|below| {
+            (below.components().next())
+                .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+        })
+    };
+    user.is_some_and(dotted) || (cfg!(unix) && within(path, Path::new("/etc")))
 }
 
 /// Whether two paths name the same folder: resolved through links and
@@ -208,6 +244,29 @@ mod tests {
         assert!(within(&outer.join("manual").join("not yet made"), &outer));
         assert!(!within(&dir.path().join("home"), &outer));
         assert!(!within(&dir.path().join("homes"), &dir.path().join("home")));
+    }
+
+    #[test]
+    fn a_folder_not_made_yet_is_told_by_where_it_would_be_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let written = user.join("no").join("..").join(".shell.d").join("a");
+        assert!(within(&written, &user.join(".shell.d")));
+        let settings = |p: &Path| read_as_settings(p, Some(&user));
+        assert!(settings(&written));
+        assert!(!settings(&user.join("Music").join(".old")));
+        assert!(!settings(&user));
+        assert!(!settings(&dir.path().join(".other")));
+        assert!(!read_as_settings(&written, None));
+        #[cfg(unix)]
+        {
+            assert!(read_as_settings(Path::new("/etc/cron.d"), None));
+            let link = user.join("Tunes");
+            std::os::unix::fs::symlink(user.join(".shell.d"), &link).unwrap();
+            std::fs::create_dir_all(user.join(".shell.d")).unwrap();
+            assert!(settings(&link.join("a")));
+        }
     }
 
     #[test]

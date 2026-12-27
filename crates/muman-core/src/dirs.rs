@@ -32,6 +32,9 @@ pub struct Dirs {
     /// outside every home; `None` where the platform names no home
     /// directory.
     pub own: Option<PathBuf>,
+    /// The user's home directory; `None` where the platform names none,
+    /// and in tests that need none.
+    pub user: Option<PathBuf>,
 }
 
 impl Dirs {

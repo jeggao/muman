@@ -2366,6 +2366,7 @@ mod tests {
             library: root.join("lib"),
             locks: Some(root.to_path_buf()),
             own: Some(root.join("own")),
+            user: None,
         }
     }
 

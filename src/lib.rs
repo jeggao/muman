@@ -188,6 +188,7 @@ impl Job {
                 library: cli.library.unwrap_or(defaults.library),
                 locks: defaults.cache.as_ref().map(|c| c.join("locks")),
                 own: defaults.own,
+                user: defaults.user,
             },
             command: cli.command,
             verbose: cli.verbose,

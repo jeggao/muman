@@ -929,6 +929,7 @@ fn a_record_answered_under_another_s_id_leaves_the_one_kept_as_it_is() {
         library: dir.path().join("lib"),
         locks: Some(dir.path().join("locks")),
         own: Some(dir.path().join("own")),
+        user: None,
     };
     let record = |words: &str| -> Record {
         serde_json::from_str(&format!(r#"{{"id": 8, "plainLyrics": "{words}"}}"#)).unwrap()

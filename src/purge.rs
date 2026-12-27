@@ -212,6 +212,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let used = touch(&dirs, "sources/lrclib/7.lrc");
         let gone = touch(&dirs, "sources/lrclib/8.lrc");
@@ -241,6 +242,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let listed = crate::testing::metainfo("Lantern Weather", &["a.flac", "b.flac"]);
         let listed_hash = crate::torrent::Metainfo::read(&listed)
@@ -326,6 +328,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let theirs = dir.path().join("Documents");
         std::fs::create_dir_all(&theirs).unwrap();
@@ -357,6 +360,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let listed = touch(&dirs, "sources/yt-dlp/youtube.com/vid00000001.mkv");
         let strays = [
@@ -389,6 +393,7 @@ mod tests {
             library: dir.path().join("lib"),
             locks: Some(dir.path().to_path_buf()),
             own: Some(dir.path().join("own")),
+            user: None,
         };
         let hash = "0123456789abcdef0123456789abcdef01234567";
         let kept = [
