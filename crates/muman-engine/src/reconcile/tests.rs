@@ -3548,6 +3548,68 @@ fn a_library_folder_left_keeps_its_records_while_away_and_the_last_few_only() {
 }
 
 #[test]
+fn a_state_naming_no_library_folder_claims_only_the_files_it_proves() {
+    let h = home();
+    h.songs("");
+    std::fs::create_dir_all(h.lib("A")).unwrap();
+    std::fs::write(h.lib("A/mine.flac"), "mine").unwrap();
+    std::fs::write(h.lib("A/made.flac"), "made").unwrap();
+    let written = |stamp: Option<String>| Written {
+        sources: vec![],
+        sidecars: Vec::new(),
+        plan: None,
+        stamp,
+        digest: None,
+    };
+    let state = State {
+        outputs: BTreeMap::from([
+            ("A/mine.flac".into(), written(None)),
+            (
+                "A/made.flac".into(),
+                written(crate::store::stamp_text(&h.lib("A/made.flac"))),
+            ),
+        ]),
+        ..State::default()
+    };
+    state.save(&h.dirs.home).unwrap();
+    let (_, text) = h.run_plain(&infos(&[]), Options::default());
+    assert!(h.lib("A/mine.flac").exists(), "{text}");
+    assert!(!h.lib("A/made.flac").exists(), "{text}");
+}
+
+#[test]
+fn a_state_claims_no_file_muman_never_writes() {
+    let h = home();
+    h.songs("");
+    let files = ["plan.odt", "A/letter.doc", "A/x.flac"];
+    std::fs::create_dir_all(h.lib("A")).unwrap();
+    for file in files {
+        std::fs::write(h.lib(file), "mine").unwrap();
+    }
+    let written = |beside: &[&str]| Written {
+        sources: vec![],
+        sidecars: (beside.iter())
+            .map(|b| crate::state::Sidecar::at(b.into()))
+            .collect(),
+        plan: None,
+        stamp: None,
+        digest: None,
+    };
+    let state = State {
+        library: Some(h.dirs.library.clone()),
+        outputs: BTreeMap::from([
+            ("plan.odt".into(), written(&[])),
+            ("A/x.flac".into(), written(&["A/letter.doc"])),
+        ]),
+        ..State::default()
+    };
+    state.save(&h.dirs.home).unwrap();
+    let (_, text) = h.run_plain(&infos(&[]), Options::default());
+    assert!(h.lib("plan.odt").exists(), "{text}");
+    assert!(h.lib("A/letter.doc").exists(), "{text}");
+}
+
+#[test]
 fn a_library_that_is_a_file_is_refused_before_the_old_one_is_forgotten() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("lib");

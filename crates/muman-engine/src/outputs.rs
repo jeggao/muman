@@ -19,6 +19,12 @@
 //! where a sync would read it as one. [`crate::state::Sidecar`] records one as it was written, with
 //! its size, time and digest, as an audio file is recorded, so one changed
 //! since is the user's and neither written over nor removed.
+//!
+//! A state or a run's record may come from someone else, with the home it
+//! is in, and one naming `.profile` or a letter under a library that is
+//! the user's whole home would have a sync delete it and an `undo` write
+//! it. So a file either names is muman's only where its extension is one
+//! muman gives a file of the library ([`written_by_name`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -104,6 +110,29 @@ pub fn of_folder(from: &Path, sidecar: &Path) -> bool {
     let mut dotted = stem;
     dotted.push(".");
     !folded(Path::new(name)).starts_with(&folded(Path::new(&dotted)))
+}
+
+/// Whether `rel` has the extension of a file muman writes in the library:
+/// of a codec, of lyrics or of a picture.
+#[must_use]
+pub fn written_by_name(rel: &Path) -> bool {
+    use crate::codec::Codec;
+    use crate::cues::LyricsFormat;
+    use crate::picture::ImageFormat;
+    let lyrics = [
+        LyricsFormat::Lrc,
+        LyricsFormat::Vtt,
+        LyricsFormat::Srt,
+        LyricsFormat::Txt,
+    ];
+    let pictures = [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::Webp];
+    let named = rel.extension().and_then(|e| e.to_str());
+    named.is_some_and(|named| {
+        (Codec::ALL.map(Codec::extension).into_iter())
+            .chain(lyrics.map(LyricsFormat::extension))
+            .chain(pictures.map(ImageFormat::extension))
+            .any(|e| named.eq_ignore_ascii_case(e))
+    })
 }
 
 /// `stem` with `suffix` after it.

@@ -44,6 +44,14 @@
 //! library moved or copied is not taken for the user's; the files in the
 //! old one are left alone.
 //!
+//! A state may come with a home from someone else, naming files of the
+//! user's as outputs. One with a stamp is muman's only while the file has
+//! that size and time, which the one who wrote it cannot know; one with
+//! none is muman's by its place alone, so it is believed only in a state
+//! that names the library folder it is in, as a run names it before it
+//! records its first output. An output not named as muman names a file
+//! ([`crate::outputs::written_by_name`]) is let go of too.
+//!
 //! A source that could not be read is not read again until its revision,
 //! each of its files' size and modification time, changes; one that could
 //! not be fetched again waits an hour, doubling with each failure up to a
@@ -931,6 +939,23 @@ impl State {
                 Ok(state)
             }
             Err(state) => Ok(state),
+        }
+    }
+
+    /// Let go of each file a state just read names as muman's that it
+    /// cannot be: one named as muman names none, and one of no stamp where
+    /// the state names no library folder it is in, as the module's docs
+    /// say. For a command that judges library files, before it judges any.
+    pub fn claim_only_ours(&mut self) {
+        let placed = self.library.as_deref().is_some_and(Path::is_absolute);
+        let ours = |path: &Path, stamp: Option<&String>| {
+            crate::outputs::written_by_name(path) && (placed || stamp.is_some())
+        };
+        for outputs in std::iter::once(&mut self.outputs).chain(self.left.values_mut()) {
+            outputs.retain(|path, written| {
+                (written.sidecars).retain(|s| ours(&s.path, s.stamp.as_ref()));
+                ours(path, written.stamp.as_ref())
+            });
         }
     }
 
