@@ -162,21 +162,18 @@ impl SourceKey {
             bail!("`{text}` names no source: expected `youtube.com:<id>` or `manual:<path>`");
         };
         if scheme.eq_ignore_ascii_case(MANUAL) {
-            if !is_plain_relative(Path::new(rest)) {
+            let Some(path) = path_of(rest) else {
                 bail!("`{text}`: a manual source is a path inside the manual folder");
-            }
-            return Ok(Self::Manual(rest.into()));
+            };
+            return Ok(Self::Manual(path.into()));
         }
         if scheme.eq_ignore_ascii_case(TORRENT) {
             let (hash, path) = rest.split_once('/').unwrap_or((rest, ""));
             let hash = hash.to_ascii_lowercase();
-            if !crate::torrent::is_hash(&hash) || !is_plain_relative(Path::new(path)) {
+            let Some(path) = path_of(path).filter(|_| crate::torrent::is_hash(&hash)) else {
                 bail!("`{text}`: a torrent's file is `torrent:<hash>/<path in the torrent>`");
-            }
-            return Ok(Self::Torrent(TorrentKey::new(
-                &hash,
-                &crate::relpath::from_portable(path),
-            )));
+            };
+            return Ok(Self::Torrent(TorrentKey::new(&hash, &path)));
         }
         let scheme = scheme.to_ascii_lowercase();
         let named = crate::sites::built_in().of_extractor(&scheme);
@@ -298,6 +295,15 @@ fn domain_of_host(host: &str) -> Option<String> {
     let host = host.trim().to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     (host.contains('.') && is_site(host)).then(|| host.to_string())
+}
+
+/// The path a key names its file by, where that stays in its folder: a
+/// relative path, each part of it a plain name by itself too. The second
+/// of `a/C:x`, on Windows, would take the place of the whole path.
+fn path_of(written: &str) -> Option<PathBuf> {
+    is_plain_relative(Path::new(written))
+        .then(|| crate::relpath::recorded(written).ok())
+        .flatten()
 }
 
 /// Letters, digits, `-`, `_` and `.`: a domain, or an extractor's name
@@ -482,6 +488,10 @@ mod tests {
         assert!(SourceKey::parse("manual:../x.flac").is_err());
         assert!(SourceKey::parse("manual:/x.flac").is_err());
         assert!(SourceKey::parse("manual:").is_err());
+        let drive = format!("torrent:{}/CD1/C:x.flac", "1".repeat(40));
+        for key in ["manual:CD1/C:x.flac", &drive] {
+            assert_eq!(SourceKey::parse(key).is_err(), cfg!(windows), "{key}");
+        }
     }
 
     #[test]
