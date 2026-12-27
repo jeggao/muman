@@ -105,6 +105,10 @@ const BUSY_WAIT: Duration = Duration::from_secs(60);
 /// rather than read it as holding no state.
 const STUB: &[u8] = b"{\"version\": 4, \"moved_to\": \"state.db\"}\n";
 
+/// The most of a `state.json` read: that of a large library runs to
+/// hundreds of megabytes.
+const MOST_JSON: u64 = 4 << 30;
+
 /// Where `state.json` is kept once brought over.
 const BACKUP: &str = "state.json.bak";
 
@@ -163,9 +167,8 @@ pub fn written_at(home: &Path) -> Option<SystemTime> {
 #[expect(clippy::disallowed_methods)]
 fn bring_over(home: &Path) -> Result<Option<State>> {
     let file = home.join(crate::dirs::STATE);
-    let text = match std::fs::read(&file) {
-        Ok(text) if !is_stub(&text) => text,
-        Ok(_) => return Ok(None),
+    let text = match std::fs::metadata(&file) {
+        Ok(_) => crate::given::read(&file, MOST_JSON)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Set aside by a run stopped before its stub.
             if exists(home) && home.join(BACKUP).exists() {
@@ -175,6 +178,9 @@ fn bring_over(home: &Path) -> Result<Option<State>> {
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
+    if is_stub(&text) {
+        return Ok(None);
+    }
     if exists(home) {
         clear_import(home)?;
         set_aside(home)?;
@@ -1053,6 +1059,7 @@ impl State {
         if let Some(imported) = bring_over(home)? {
             return Ok(Err(imported));
         }
+        db::leads_somewhere(&home.join(db::FILE))?;
         if !exists(home) {
             return Ok(Err(Self {
                 version: VERSION,
@@ -1101,7 +1108,7 @@ impl State {
     /// muman left is read, not brought over.
     pub fn dump(home: &Path, out: &mut impl std::io::Write) -> Result<()> {
         let file = home.join(crate::dirs::STATE);
-        let state = match std::fs::read(&file) {
+        let state = match crate::given::read(&file, MOST_JSON) {
             Ok(text) if !exists(home) && !is_stub(&text) => json::read(&file, &text)?,
             _ if exists(home) => match opened(home)? {
                 Some(mut db) => db.snapshot()?.0,
@@ -2258,7 +2265,6 @@ mod tests {
             library: dir.path().join("lib"),
             locks: None,
             own: Some(dir.path().join("own")),
-            user: None,
         };
         let about_to_be = Written {
             sources: Vec::new(),
@@ -2304,6 +2310,24 @@ mod tests {
         state.listed.push(SourceKey::Manual("a.flac".into()));
         state.save(&dirs.home).unwrap();
         assert_eq!(claimed(&dirs, &|_| ()), whole);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_that_is_a_pipe_is_refused_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        // Makes the pipe the test reads, which std cannot.
+        #[expect(clippy::disallowed_methods)]
+        let made = std::process::Command::new("mkfifo")
+            .arg(home.join(crate::dirs::STATE))
+            .status();
+        assert!(made.unwrap().success());
+        let (done, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(State::load(&home).map(|_| ())));
+        let read = read.recv_timeout(Duration::from_secs(10));
+        let e = read.expect("waits for the pipe").unwrap_err();
+        assert!(format!("{e:#}").contains("no regular file"), "{e:#}");
     }
 
     #[test]

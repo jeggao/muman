@@ -161,6 +161,7 @@ impl Db {
     /// The store at `file`, as [`Db::open`] opens one.
     pub(crate) fn open_file(file: &Path, wait: Duration) -> Result<Self> {
         let file = file.to_path_buf();
+        leads_somewhere(&file)?;
         let mut conn =
             Connection::open(&file).with_context(|| format!("opening {}", file.display()))?;
         // SQLite reads the file only now, so a damaged one is found here.
@@ -279,6 +280,22 @@ impl Db {
             .with_context(|| format!("reading {}", self.file.display()))?;
         f(&tx).map_err(|e| named(e, &self.file))
     }
+}
+
+/// Refuse a store that is a link leading nowhere, where SQLite would make
+/// one: in a home from someone else it may point anywhere, and one of the
+/// user's own leads to a disk that is not there. A link to a store is
+/// followed.
+pub(crate) fn leads_somewhere(file: &Path) -> Result<()> {
+    let link = std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
+    if link && !file.exists() {
+        bail!(
+            "{} is a link that leads nowhere: put back what it leads to, or delete the link to \
+             start a new state",
+            file.display()
+        );
+    }
+    Ok(())
 }
 
 /// The URI SQLite opens `file` by as immutable: read with no lock and no
@@ -1156,6 +1173,25 @@ mod tests {
             let e = Db::open(dir.path(), WAIT).err().expect(made);
             assert!(format!("{e:#}").contains("is not muman's state"), "{e:#}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_is_a_link_leading_nowhere_makes_none_where_it_points() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, home.join(FILE)).unwrap();
+        let read = State::load(&home).map(|_| ());
+        let opened = Db::open(&home, WAIT).map(|_| ());
+        assert!(!elsewhere.exists());
+        for e in [read.unwrap_err(), opened.unwrap_err()] {
+            assert!(format!("{e:#}").contains("leads nowhere"), "{e:#}");
+        }
+        // One kept on another disk opens as any other.
+        drop(Db::open_file(&elsewhere, WAIT).unwrap());
+        assert!(Db::open(&home, WAIT).is_ok());
     }
 
     #[test]
