@@ -20,6 +20,17 @@
 //! `add --from` names bounds what a torrent is taken up from
 //! (`aria2::take_up`).
 //!
+//! Another user who may write the folder given could put a link in a
+//! file's place between the look at it and the read, minutes later where
+//! `add` asks a question between the two. So a file is looked at again
+//! once it is open ([`Folder::open`]): the one its path names then, inside
+//! the folder, is the one opened, or it is refused. Only a link put there,
+//! taken away and put back, each within the microseconds of one read,
+//! would pass; telling that apart takes a call the standard library does
+//! not offer. A second name for a file, a hard link, is told from no file of
+//! the folder's own; Linux lets a user make one only of a file they own or
+//! may write.
+//!
 //! A copy is whole or not there. It is made under a part's name beside
 //! where it goes, `.<name>.<six characters>.part`, and renamed into
 //! place, so a disk that fills, a kill or a Ctrl-C leaves no half of a
@@ -218,8 +229,68 @@ impl Folder {
         Ok(walked)
     }
 
+    /// The regular file `from` inside the folder, open to read. It is
+    /// looked at again once open: a link someone put in its place, or in
+    /// a folder's on the way, since it was first looked at leads to
+    /// another file than the one there.
+    ///
+    /// # Errors
+    ///
+    /// `from` leading out of the folder, being no regular file, or
+    /// another by the time it was open.
+    fn open(&self, from: &Path) -> Result<File> {
+        if !Self::regular(&self.resolved(from)?) {
+            bail!("{} is no regular file", from.display());
+        }
+        let file = open(from)?;
+        self.still(&file, from)?;
+        Ok(file)
+    }
+
+    /// Whether `file`, opened at `from`, is the file there now, inside the
+    /// folder.
+    fn still(&self, file: &File, from: &Path) -> Result<()> {
+        let now = open(&self.resolved(from)?)?;
+        let same = (|| -> std::io::Result<bool> {
+            let handle = same_file::Handle::from_file;
+            Ok(handle(file.try_clone()?)? == handle(now)?)
+        })();
+        if !same.with_context(|| format!("reading {}", from.display()))? {
+            bail!("{} was replaced as it was read", from.display());
+        }
+        Ok(())
+    }
+
+    /// The real path of `from`, refused where it leads out of the folder.
+    fn resolved(&self, from: &Path) -> Result<PathBuf> {
+        let real =
+            dunce::canonicalize(from).with_context(|| format!("reading {}", from.display()))?;
+        if !self
+            .real
+            .as_ref()
+            .is_some_and(|root| real.starts_with(root))
+        {
+            bail!("{} leads out of {}", from.display(), self.path.display());
+        }
+        Ok(real)
+    }
+
+    fn regular(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    }
+
+    /// The whole of `from`, a regular file inside the folder, as [`read`]
+    /// reads one.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`]'s, or `from` leading out of the folder.
+    pub fn read(&self, from: &Path, most: u64) -> Result<Vec<u8>> {
+        whole(self.open(from)?, from, most)
+    }
+
     /// Copy `from`, a regular file inside the folder, to `to`, replacing
-    /// it, read at its real path so no link is followed out on the way.
+    /// it, read by [`Folder::open`] so no link is followed out on the way.
     /// `to` holds the whole copy or is as it was: the copy is made under
     /// a part's name beside it and renamed into place, and one that
     /// fails removes its part.
@@ -231,29 +302,19 @@ impl Folder {
     // Copies in a file given to `add`, through a part of the copy's own.
     #[expect(clippy::disallowed_methods)]
     pub fn copy(&self, from: &Path, to: &Path) -> Result<()> {
-        let real =
-            dunce::canonicalize(from).with_context(|| format!("reading {}", from.display()))?;
-        if !self
-            .real
-            .as_ref()
-            .is_some_and(|root| real.starts_with(root))
-        {
-            bail!("{} leads out of {}", from.display(), self.path.display());
-        }
-        if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
-            bail!("{} is no regular file", from.display());
-        }
+        let mut file = self.open(from)?;
         (|| -> std::io::Result<()> {
             // What a copy to it stopped short left: one is made at a time.
             clear_parts_of(to);
-            let part = tempfile::Builder::new()
+            let mut part = tempfile::Builder::new()
                 .prefix(&part_prefix(to))
                 .suffix(PART)
-                .tempfile_in(to.parent().unwrap_or(Path::new("")))?
-                .into_temp_path();
-            std::fs::copy(&real, &part)?;
+                .tempfile_in(to.parent().unwrap_or(Path::new("")))?;
+            std::io::copy(&mut file, part.as_file_mut())?;
+            part.as_file()
+                .set_permissions(file.metadata()?.permissions())?;
             // Kept, so a test's kill leaves it as a real kill does.
-            let part = part.keep().map_err(|e| e.error)?;
+            let part = part.into_temp_path().keep().map_err(|e| e.error)?;
             crate::atomic::rename(&part, to).inspect_err(|_| {
                 let _ = std::fs::remove_file(&part);
             })
@@ -271,16 +332,18 @@ impl Folder {
 /// `path` not reading, being no regular file, or holding more than `most`
 /// bytes.
 pub fn read(path: &Path, most: u64) -> Result<Vec<u8>> {
-    whole(path, most).with_context(|| format!("reading {}", path.display()))
+    whole(open(path)?, path, most)
 }
 
-fn whole(path: &Path, most: u64) -> Result<Vec<u8>> {
-    let file = open(path)?;
+/// The whole of `file`, opened at `path`, as [`read`] reads it.
+fn whole(file: File, path: &Path, most: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    (file.take(most.saturating_add(1)).read_to_end(&mut bytes))
+        .with_context(|| format!("reading {}", path.display()))?;
     if bytes.len() as u64 > most {
         bail!(
-            "it holds more than {}, the most muman reads of such a file",
+            "{} holds more than {}, the most muman reads of such a file",
+            path.display(),
             crate::ui::bytes(most)
         );
     }
@@ -294,9 +357,10 @@ fn open(path: &Path) -> Result<File> {
     options.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        bail!("it is no regular file");
+    let opened = (options.open(path)).and_then(|file| Ok((file.metadata()?.is_file(), file)));
+    let (regular, file) = opened.with_context(|| format!("reading {}", path.display()))?;
+    if !regular {
+        bail!("{} is no regular file", path.display());
     }
     Ok(file)
 }
@@ -529,6 +593,27 @@ mod tests {
             .copy(&socket, &dir.path().join("copy.lrc"))
             .unwrap_err();
         assert!(format!("{e:#}").contains("no regular file"), "{e:#}");
+    }
+
+    #[test]
+    fn a_file_another_was_put_in_the_place_of_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let album = dir.path().join("Album");
+        let song = touch(&album, "Paper Comets.lrc");
+        let secret = touch(dir.path(), "secret/notes.txt");
+        let folder = Folder::new(&album);
+        folder.still(&open(&song).unwrap(), &song).unwrap();
+        // The link was there as the file was opened, and is gone again.
+        let e = folder.still(&open(&secret).unwrap(), &song).unwrap_err();
+        assert!(format!("{e:#}").contains("was replaced"), "{e:#}");
+        std::fs::remove_file(&song).unwrap();
+        if !link(&secret, &song) {
+            return;
+        }
+        let e = folder.still(&open(&song).unwrap(), &song).unwrap_err();
+        assert!(format!("{e:#}").contains("leads out of"), "{e:#}");
+        let e = folder.read(&song, MOST_READ).unwrap_err();
+        assert!(format!("{e:#}").contains("leads out of"), "{e:#}");
     }
 
     #[test]
