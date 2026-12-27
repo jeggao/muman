@@ -88,6 +88,23 @@ fn sources() -> BTreeMap<String, String> {
     out
 }
 
+/// Code after a file's inline tests would ship unread by every rule.
+#[test]
+fn a_file_s_inline_tests_are_its_last_item() {
+    let wrong: Vec<String> = files()
+        .into_iter()
+        .filter(|(src, path)| !tests_alone(src, path))
+        .filter(|(_, path)| {
+            let text = std::fs::read_to_string(path).unwrap();
+            text.split_once("#[cfg(test)]\nmod tests {")
+                .and_then(|(_, tests)| tests.split_once("\n}\n"))
+                .is_some_and(|(_, after)| !after.trim().is_empty())
+        })
+        .map(|(_, path)| key(&path))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// Each file that ships is read once, under its own key, so every rule
 /// holds it.
 #[test]
@@ -122,8 +139,9 @@ fn lines_with<'a>(text: &'a str, needles: &[&str]) -> Vec<&'a str> {
 
 /// Every file that may change files, and why it may. A call that changes
 /// a file is one of the std calls clippy's `disallowed-methods` names,
-/// which shipped code makes only where an `#[expect]` says why, or one of
-/// `atomic`'s primitives; a file the list does not name makes none.
+/// which shipped code makes only where an `#[expect]` says why, another
+/// spelling of one, as `File::options`, or one of `atomic`'s primitives;
+/// a file the list does not name makes none.
 const MUTATIONS: &[(&str, &str)] = &[
     (
         "crates/muman-core/src/atomic.rs",
@@ -169,6 +187,10 @@ const MUTATIONS: &[(&str, &str)] = &[
     (
         "src/change.rs",
         "a removed song's fetched source, deleted with `remove --purge`",
+    ),
+    (
+        "crates/muman-core/src/platform.rs",
+        "a file or folder opened on Windows to set its time",
     ),
     (
         "crates/muman-core/src/given.rs",
@@ -217,7 +239,16 @@ fn files_change_only_where_the_change_is_recorded_or_scratch() {
         "fs::remove_dir(",
         "remove_dir_all(",
         "File::create(",
+        "File::create_new(",
+        "File::options(",
         "OpenOptions::new(",
+        "fs::set_permissions(",
+        "fs::symlink(",
+        "symlink_file(",
+        "symlink_dir(",
+        "tempfile::tempdir(",
+        "tempfile::tempfile(",
+        "NamedTempFile::new",
     ];
     let listed: BTreeSet<&str> = MUTATIONS.iter().map(|(f, _)| *f).collect();
     let changing: BTreeSet<String> = sources()
