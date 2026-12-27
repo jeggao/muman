@@ -31,7 +31,9 @@
 //! alike, so it too puts the run's other lookups off. A server that
 //! answers, with an error, a body that does not read, or nothing before
 //! the timeout once connected, fails that request alone, so one request
-//! a service cannot answer never holds the others back run after run.
+//! a service cannot answer never holds the others back run after run; one
+//! that leaves so many unanswered that they pass `MAX_HELD` in all is
+//! [`Unreachable`] too.
 //! Either way the throttle stops: a later request to the service in the
 //! run, one already waiting its turn too, fails alike without being sent.
 //!
@@ -264,7 +266,10 @@ impl HttpTransport for UreqTransport {
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()
-            .map_err(|e| TransportError::Transport(e.to_string()))
+            .map_err(|e| match e {
+                ureq::Error::Timeout(_) => TransportError::Timeout,
+                e => TransportError::Transport(e.to_string()),
+            })
     }
 }
 
@@ -368,7 +373,8 @@ struct Turns {
     next: Option<Instant>,
     /// Until when the last refusal holds requests back.
     held: Option<Instant>,
-    /// How long refusals have held requests back in all.
+    /// How long refusals have held requests back, and requests waited for
+    /// an answer that never came, in all.
     lost: Duration,
     /// Why the service is asked nothing more this run.
     stopped: Option<Stop>,
@@ -452,6 +458,17 @@ impl Throttle {
         Ok(turns.held.is_none_or(|h| h <= now))
     }
 
+    /// Count a request that waited `timeout` for no answer: a service that
+    /// answers none is asked nothing more once they pass [`MAX_HELD`].
+    fn unanswered(&self, timeout: Duration) {
+        let mut turns = self.turns();
+        turns.lost += timeout;
+        if turns.lost > MAX_HELD {
+            let why = Stop::Unreachable("its requests time out".into());
+            turns.stopped.get_or_insert(why);
+        }
+    }
+
     fn hold(&self, now: Instant, times: u32, asked: Option<Duration>) {
         let pause = self
             .backoff
@@ -473,7 +490,8 @@ impl Throttle {
 /// longer is refusing for this run.
 const MAX_ASKED: Duration = Duration::from_secs(120);
 
-/// The longest refusals hold a run back in all. A server that answers
+/// The longest refusals and requests never answered hold a run back in
+/// all, each request counted by its timeout. A server that answers
 /// each request only after refusing it for as long as [`MAX_ASKED`] would
 /// keep a run of a few hundred lookups going for days; one busy, holding
 /// back a request in five for a few seconds, takes thousands to reach it.
@@ -580,6 +598,9 @@ impl Service<'_> {
                     return Err(self.stop(Stop::Unreachable(hidden(url, &why))));
                 }
                 Err(e) => {
+                    if matches!(e, TransportError::Timeout) {
+                        self.throttle.unanswered(timeout);
+                    }
                     return Err(anyhow::Error::new(e.hiding(url)).context(shown(url).to_string()));
                 }
             }
@@ -922,6 +943,44 @@ mod tests {
         let held = now - start;
         assert!(held <= Duration::from_secs(3720), "held for {held:?}");
         assert_eq!(t.take(now), Err(Stop::Refusing));
+    }
+
+    /// Leaves every request unanswered, counting them.
+    #[derive(Default)]
+    struct Silent {
+        asked: Mutex<u32>,
+    }
+
+    impl HttpTransport for Silent {
+        fn get(&self, _: &str, _: &[(&str, &str)], _: Duration) -> Result<Vec<u8>, TransportError> {
+            *self.asked.lock().unwrap() += 1;
+            Err(TransportError::Timeout)
+        }
+    }
+
+    #[test]
+    fn a_service_that_answers_no_request_is_asked_nothing_more_within_the_hour() {
+        let silent = Silent::default();
+        let throttle = Throttle::none();
+        let service = Service {
+            name: "Lumo Lyrics",
+            transport: &silent,
+            throttle: &throttle,
+        };
+        let minute = Duration::from_secs(60);
+        let ask = || {
+            service
+                .get("http://lyrics.test/a", &[], minute)
+                .unwrap_err()
+        };
+        assert!(put_off(&ask()).is_none(), "one request fails alone");
+        let last = (0..500).map(|_| ask()).last().unwrap();
+        let asked = *silent.asked.lock().unwrap();
+        assert!(asked <= 61, "asked {asked} times, a minute each");
+        assert_eq!(
+            put_off(&last).unwrap().to_string(),
+            "Lumo Lyrics cannot be reached (its requests time out)"
+        );
     }
 
     #[test]
